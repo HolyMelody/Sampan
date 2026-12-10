@@ -356,6 +356,7 @@ void LiteApp::startHangWatchdog()
         bool dumped = false;
         bool restarted = false;
         DWORD hungSince = 0;
+        int misses = 0; // consecutive unanswered pings
         while (m_cliAlive.load()) {
             ::Sleep(2000);
             if (!m_cliAlive.load())
@@ -367,13 +368,27 @@ void LiteApp::startHangWatchdog()
                 dumped = false;   // recovered: arm the dump again for the next hang
                 restarted = false;
                 hungSince = 0;
+                misses = 0;
                 continue;
             }
+            ++misses;
             if (!hungSince)
                 hungSince = ::GetTickCount();
+            // One unanswered ping is not proof of a hang: a full-core build, a
+            // disk clone or a queue full of WM_INPUT can starve the thread for
+            // longer than the timeout, and yanking a healthy window off screen
+            // is worse than a 2 s delay. Record the first one, act on the
+            // second — by then the thread has been silent for ~5 s.
+            if (misses < 2) {
+                if (!dumped) {
+                    dumped = true;
+                    writeHangDump();
+                }
+                continue;
+            }
             // The UI thread is dead but the window may still be on top,
             // covering every app. ShowWindow is one of the few calls that is
-            // safe cross-thread: yank it off screen first, then dump.
+            // safe cross-thread: yank it off screen first.
             if (::IsWindowVisible(hwnd)) {
                 ::ShowWindow(hwnd, SW_HIDE);
                 if (shadow && ::IsWindowVisible(shadow))

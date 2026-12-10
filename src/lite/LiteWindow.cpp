@@ -1138,6 +1138,9 @@ void LiteWindow::submitQuery()
         m_helpMode = false;
         m_helpScroll = 0;
         m_helpTarget = 0;
+        // The baked page is ~5 MB and only useful while the page is up; typing
+        // again usually means the user is done with it.
+        releaseHelpPage();
         m_status.clear();
         invalidateStatusStrip();
         invalidateResultsRegion(); // drop the help page now;
@@ -1885,6 +1888,18 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                 suggested->right - suggested->left, suggested->bottom - suggested->top,
                 SWP_NOZORDER | SWP_NOACTIVATE);
+            // A visible box must not sit on the flat fallback until the next
+            // summon just because the display scale changed underneath it.
+            // sampleBackdrop() refuses to photograph a visible box, so drop it
+            // for the ~30 ms the capture takes and put it straight back: one
+            // blink when the user changes a display scale beats a grey box.
+            if (::IsWindowVisible(hwnd)) {
+                ::ShowWindow(hwnd, SW_HIDE);
+                self->sampleBackdrop();
+                ::ShowWindow(hwnd, SW_SHOW);
+                self->updateShadow();
+                ::InvalidateRect(hwnd, nullptr, FALSE); // a resize: every pixel moved
+            }
         }
         return 0;
     }
