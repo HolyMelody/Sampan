@@ -1307,45 +1307,29 @@ void LiteWindow::sampleBackdrop()
     HDC screen = ::GetDC(nullptr);
     if (!screen)
         return;
-    void* shotBits = nullptr;
-    HBITMAP shot = ::CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &shotBits, nullptr, 0);
-    HDC shotDc = shot ? ::CreateCompatibleDC(screen) : nullptr;
-    if (!shot || !shotDc) {
-        if (shot)
-            ::DeleteObject(shot);
-        if (shotDc)
-            ::DeleteDC(shotDc);
-        ::ReleaseDC(nullptr, screen);
-        return;
-    }
-    HGDIOBJ shotOld = ::SelectObject(shotDc, shot);
-    const BOOL grabbed = ::BitBlt(shotDc, 0, 0, w, h, screen, wr.left, wr.top, SRCCOPY | CAPTUREBLT);
-    ::ReleaseDC(nullptr, screen);
-    if (!grabbed) { // locked session, DRM surface, remote desktop: stay solid
-        ::SelectObject(shotDc, shotOld);
-        ::DeleteObject(shot);
-        ::DeleteDC(shotDc);
-        return;
-    }
 
-    // Quarter-scale copy: the downsample already does half the blurring, and
-    // blurring 1/16 of the pixels keeps the whole thing well under a frame.
+    // Capture and downsample in one stretch: the readback is the expensive part
+    // (~20 ms at 150 % DPI), so there is no point staging a full-size copy just
+    // to shrink it afterwards.
     const int sw = std::max(1, w / 4);
     const int sh = std::max(1, h / 4);
     BITMAPINFO blurBi = bmi;
     blurBi.bmiHeader.biWidth = sw;
     blurBi.bmiHeader.biHeight = -sh;
     void* blurBits = nullptr;
-    HBITMAP blurBmp = ::CreateDIBSection(shotDc, &blurBi, DIB_RGB_COLORS, &blurBits, nullptr, 0);
-    HDC blurDc = blurBmp ? ::CreateCompatibleDC(shotDc) : nullptr;
+    HBITMAP blurBmp = ::CreateDIBSection(screen, &blurBi, DIB_RGB_COLORS, &blurBits, nullptr, 0);
+    HDC blurDc = blurBmp ? ::CreateCompatibleDC(screen) : nullptr;
     bool ok = blurBmp && blurDc && blurBits;
     HGDIOBJ blurOld = nullptr;
     if (ok) {
         blurOld = ::SelectObject(blurDc, blurBmp);
         ::SetStretchBltMode(blurDc, HALFTONE);
         ::SetBrushOrgEx(blurDc, 0, 0, nullptr);
-        ok = ::StretchBlt(blurDc, 0, 0, sw, sh, shotDc, 0, 0, w, h, SRCCOPY) != FALSE;
+        // A locked session, a DRM surface or a remote desktop gives nothing
+        // back here; the box then keeps its flat #F5F5F7 and looks intentional.
+        ok = ::StretchBlt(blurDc, 0, 0, sw, sh, screen, wr.left, wr.top, w, h, SRCCOPY) != FALSE;
     }
+    ::ReleaseDC(nullptr, screen);
     if (ok) {
         auto* sp = static_cast<BYTE*>(blurBits);
         blurBox(sp, sw, sh, 3);
@@ -1354,8 +1338,8 @@ void LiteWindow::sampleBackdrop()
     }
 
     void* glassBits = nullptr;
-    HBITMAP glass = ok ? ::CreateDIBSection(shotDc, &bmi, DIB_RGB_COLORS, &glassBits, nullptr, 0) : nullptr;
-    HDC glassDc = glass ? ::CreateCompatibleDC(shotDc) : nullptr;
+    HBITMAP glass = ok ? ::CreateDIBSection(blurDc, &bmi, DIB_RGB_COLORS, &glassBits, nullptr, 0) : nullptr;
+    HDC glassDc = glass ? ::CreateCompatibleDC(blurDc) : nullptr;
     HGDIOBJ glassOld = nullptr;
     if (glass && glassDc) {
         glassOld = ::SelectObject(glassDc, glass);
@@ -1382,9 +1366,6 @@ void LiteWindow::sampleBackdrop()
     }
     if (blurBmp)
         ::DeleteObject(blurBmp);
-    ::SelectObject(shotDc, shotOld);
-    ::DeleteObject(shot);
-    ::DeleteDC(shotDc);
 }
 
 void LiteWindow::paintBackground(HDC dc, const RECT& rc)
