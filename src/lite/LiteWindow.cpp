@@ -210,12 +210,35 @@ public:
         return it->second;
     }
 
-    // Warm the cache off the paint path: SHGetFileInfo on real exe/lnk paths
-    // touches disk and the antivirus, which used to stall WM_PAINT.
+    // Warm the cache off the paint path — but ONLY the expensive lookups:
+    // real exe/lnk paths hit disk and the antivirus. Extension-keyed icons
+    // resolve in memory and need no prefetch. Cap the batch: results stream
+    // in while typing, and an uncapped prefetch becomes a disk storm that
+    // stalls the whole UI (learned the hard way).
     void prefetch(const QList<ws::SearchResult>& rows, bool content)
     {
-        for (const ws::SearchResult& r : rows)
-            get(r, content);
+        Q_UNUSED(content);
+        int fetched = 0;
+        for (const ws::SearchResult& r : rows) {
+            if (fetched >= 40)
+                break;
+            if (r.isDir || r.path.isEmpty())
+                continue;
+            const QString name = r.name.isEmpty() ? r.path : r.name;
+            const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
+            const bool realPath = ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
+                || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico";
+            if (!realPath)
+                continue;
+            const QString key = iconKey(r, false);
+            {
+                std::lock_guard lock(m_mutex);
+                if (m_icons.find(key.toStdWString()) != m_icons.end())
+                    continue; // already warm
+            }
+            get(r, false);
+            ++fetched;
+        }
     }
 
     ~IconCache()
