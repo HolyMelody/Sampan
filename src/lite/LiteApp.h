@@ -53,6 +53,7 @@ private:
     // IndexService / SearchEngine signals (queued to this thread).
     void onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs);
     void onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut);
+    void onTypeCounts(quint64 id, const ws::NameTypeCounts& counts);
     void refreshNameStatus();
     qsizetype m_statusCount = 0;
     qint64 m_statusElapsedUs = 0;

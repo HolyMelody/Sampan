@@ -76,6 +76,12 @@ public:
     // the owner's: it reads this when it submits.
     int typeChip() const noexcept { return m_typeChip; }
     void setTypeChip(int chip);
+    // How many rows each kind would bring, as the engine counted them
+    // (Request::countTypes): drawn after the chip's name, nothing when 0.
+    // Cleared when a new search starts, so the strip never shows a number of
+    // the query before.
+    void setTypeCounts(qint64 all, qint64 folders, const QList<qint64>& types);
+    void clearTypeCounts();
     // 窗口材质总闸: 0 自动 / 1 磨砂(抓屏材质) / 2 关闭(纯色 #F5F5F7).
     // The app owns persistence; the window only applies it.
     void setBackdropMode(int mode);
@@ -164,6 +170,8 @@ private:
         int id = -1;
         RECT rc {};
         QString text;
+        QString count; // "12": how many rows this kind has, empty when unknown
+        int countW = 0;
     };
     std::vector<Chip> m_chips;
     void paintResults(HDC dc, const RECT& rc, const RECT& dirty);
@@ -271,6 +279,7 @@ private:
 
     void createTrayIcon();
     void destroyTrayIcon();
+    HICON appIcon(bool compact) const; // compact: the 16 px tray/title size (rpcndr.h owns "small")
     void showTrayMenu();
 
     HWND m_frame = nullptr;
@@ -297,6 +306,10 @@ private:
     int m_fgRetries = 0;
     bool m_regexMode = false; // Ctrl+R: every word of the query is a regex
     int m_typeChip = -1; // the type strip's choice: -1 none, -2 folders, else a kind
+    // The per-kind numbers behind the chips (setTypeCounts); empty when none.
+    QList<qint64> m_typeCounts;
+    qint64 m_countAll = -1;
+    qint64 m_countFolders = -1;
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
     // Status strip, right end: ⓘ and the clear-history broom, drawn as glyphs
     // from Segoe MDL2 Assets (present on every Windows 10), hit-tested on the
@@ -326,3 +339,4 @@ private:
     HBRUSH m_brushVeil = nullptr;     // 8x8 pattern brush, premultiplied veil pixels
     static constexpr UINT_PTR kMaterialCheckTimer = 5;
 };
+

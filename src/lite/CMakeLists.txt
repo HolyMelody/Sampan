@@ -8,9 +8,10 @@ qt_add_executable(WinShunLite WIN32
     LiteSettings.h LiteSettings.cpp
     LiteQuery.h LiteQuery.cpp
     LiteWindow.h LiteWindow.cpp LiteTheme.h LiteBackdrop.h LiteBackdrop.cpp
-    LiteInlineEdit.h LiteInlineEdit.cpp)
+    LiteInlineEdit.h LiteInlineEdit.cpp
+    ${PROJECT_SOURCE_DIR}/resources/winshunlite.rc)
 target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32 dwmapi) # msimg32: TransparentBlt for the baked help page; dwmapi: the real material
-target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/resources) # resources: the .rc finds app-lite.ico beside itself
 set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON)
 
 # liteprobe: console harness — the query parser on its own (--parse), or one

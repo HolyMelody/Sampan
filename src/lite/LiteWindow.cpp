@@ -3,6 +3,8 @@
 #include "LiteProbe.h"
 #include "LiteQuery.h"
 
+
+
 #include <windowsx.h>
 #include <commctrl.h>
 #include <imm.h>
@@ -244,6 +246,7 @@ std::vector<HelpSection> helpSections()
             {L"空输入", L"底部「最近修改 / 最近打开」：最近写过的、最近开过的"},
             {L"排序条", L"底部「最匹配 / 最新 / 最早」，或「更多」里按名称、文件夹、类型、大小"},
             {L"类型条", L"点顶上一排格子，只留这一类；再点「不限」放开"},
+            {L"格子后面的数字", L"点它会剩多少条（不限、文件夹也算），打字时跟着结果走"},
             {L"空格+类型", L"报告 docx · 报告 文档 · 报告 pdf,docx"},
             {L"文件夹/", L"只在这里面找：book/ · 工作/abc/"},
             {L"内容模式", L"F2 后按文件内容搜索，可再限定类型"},
@@ -926,6 +929,14 @@ bool LiteWindow::create()
         nullptr, nullptr, frame.hInstance, nullptr);    if (!m_frame)
         return false;
     ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    // The shell draws these on the taskbar, Alt+Tab and the window's own
+    // corner: the .rc's icon, not the one Windows picks when the exe carries
+    // none. Set here, not in WM_CREATE: that arrives before GWLP_USERDATA
+    // points at us, i.e. while there is no `self` to ask.
+    if (HICON big = appIcon(false))
+        ::SendMessageW(m_frame, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+    if (HICON compact = appIcon(true))
+        ::SendMessageW(m_frame, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(compact));
 
     // NOTE: DwmExtendFrameIntoClientArea(-1) made the whole window glass on Win10
     // and broke input — do not re-add without the ULW repaint path.
@@ -967,20 +978,45 @@ void LiteWindow::createTrayIcon()
     // proof it is alive — and the only way to quit it without the hotkey.
     // Reuses the frame window for callbacks, so a dead UI thread means a dead
     // tray too; that is what the hang watchdog's auto-hide is for.
-    wchar_t exePath[MAX_PATH] {};
-    ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    HICON icon = ::ExtractIconW(nullptr, exePath, 0);
-    if (!icon || icon == reinterpret_cast<HICON>(1) || icon == reinterpret_cast<HICON>(2))
-        icon = ::LoadIconW(nullptr, IDI_APPLICATION);
+    //
+    // Identity is still (hWnd, uID): a GUID looks tidier but on Windows 10 the
+    // shell does not let a fresh process delete a dead one's slot by GUID, and
+    // an add on a GUID that a stale icon still holds can be refused — losing
+    // the icon is worse than a leftover one. Dead icons from a killed process
+    // are the shell's to clear (they go on the first hover over the tray, or
+    // with an Explorer restart); what we control is that a normal quit deletes
+    // its own.
+    const HICON icon = appIcon(true);
     m_tray = NOTIFYICONDATAW {};
     m_tray.cbSize = sizeof m_tray;
     m_tray.hWnd = m_frame;
     m_tray.uID = 1;
-    m_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    m_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     m_tray.uCallbackMessage = kTrayMessage;
     m_tray.hIcon = icon;
     wcscpy_s(m_tray.szTip, L"WinShunLite — Ctrl+F9 呼出");
-    ::Shell_NotifyIconW(NIM_ADD, &m_tray);
+    // Same slot re-added (a second create(), a reload): clear it first so the
+    // shell replaces rather than appends.
+    ::Shell_NotifyIconW(NIM_DELETE, &m_tray);
+    if (::Shell_NotifyIconW(NIM_ADD, &m_tray)) {
+        // Version 4 hands clicks over as NIN_* and keeps the tooltip alive;
+        // without SETVERSION a replaced slot can stay on the old protocol.
+        m_tray.uVersion = NOTIFYICON_VERSION_4;
+        ::Shell_NotifyIconW(NIM_SETVERSION, &m_tray);
+    }
+}
+
+// The window and tray icon, from the .rc this target now compiles. Falls back
+// to the stock application icon only if the resource is gone, which is what
+// every build before resources/winshunlite.rc looked like.
+HICON LiteWindow::appIcon(bool compact) const
+{
+    const int cx = compact ? ::GetSystemMetrics(SM_CXSMICON) : ::GetSystemMetrics(SM_CXICON);
+    HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
+        IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR));
+    if (!icon)
+        icon = ::LoadIconW(nullptr, IDI_APPLICATION);
+    return icon;
 }
 
 void LiteWindow::destroyTrayIcon()
@@ -1012,6 +1048,10 @@ void LiteWindow::showTrayMenu()
     ::SetForegroundWindow(m_frame); // TrackPopupMenu needs an active window
     const int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, m_frame, nullptr);
     ::DestroyMenu(menu);
+    // The documented tray-menu dance: the shell keeps the menu's message loop
+    // until it sees a message after the menu closes, and without it the next
+    // click on the tray icon does nothing.
+    ::PostMessageW(m_frame, WM_NULL, 0, 0);
     if (cmd == 1) {
         show();
     } else if (cmd >= 10 && cmd <= 12) {
@@ -2248,19 +2288,57 @@ void LiteWindow::layoutTypeChips()
     const int gapX = px(3, m_dpi);
     const int padX = px(12, m_dpi);
     int x = m_typeStripRect.left + px(2, m_dpi);
-    const auto add = [&](const QString& text, int id) {
+    const auto add = [&](const QString& text, int id, qint64 count) {
+        Chip chip;
+        chip.id = id;
+        chip.text = text;
         SIZE sz {};
         ::GetTextExtentPoint32W(dc, u16(text), static_cast<int>(text.size()), &sz);
-        const int w = sz.cx + padX;
-        m_chips.push_back({id, {x, m_typeStripRect.top, x + w, m_typeStripRect.bottom}, text});
+        int w = sz.cx + padX;
+        // The count rides after the name, small and grey: a preview of what
+        // clicking the chip would leave, not part of the name. 0 is shown as
+        // 0: a chip that silently dropped its number would read as "still
+        // counting" and its width would jump when the numbers arrived.
+        if (count >= 0 && m_fontSub) {
+            chip.count = count >= 10000 ? QStringLiteral("9999+") : QString::number(count);
+            HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
+            SIZE cs {};
+            ::GetTextExtentPoint32W(dc, u16(chip.count), static_cast<int>(chip.count.size()), &cs);
+            ::SelectObject(dc, sub);
+            chip.countW = cs.cx;
+            w += px(4, m_dpi) + chip.countW;
+        }
+        chip.rc = RECT {x, m_typeStripRect.top, x + w, m_typeStripRect.bottom};
+        m_chips.push_back(std::move(chip));
         x += w + gapX;
     };
-    add(QStringLiteral("不限"), -1);
-    add(QStringLiteral("文件夹"), -2);
+    add(QStringLiteral("不限"), -1, m_countAll);
+    add(QStringLiteral("文件夹"), -2, m_countFolders);
     for (int i = 0; i < fileTypeCount(); ++i)
-        add(QString::fromWCharArray(fileTypeAt(i)->name), i);
+        add(QString::fromWCharArray(fileTypeAt(i)->name), i,
+            i < m_typeCounts.size() ? m_typeCounts[i] : -1);
     ::SelectObject(dc, oldFont);
     ::ReleaseDC(m_frame, dc);
+}
+
+void LiteWindow::setTypeCounts(qint64 all, qint64 folders, const QList<qint64>& types)
+{
+    m_countAll = all;
+    m_countFolders = folders;
+    m_typeCounts = types;
+    layoutTypeChips();
+    invalidateTypeStrip();
+}
+
+void LiteWindow::clearTypeCounts()
+{
+    if (m_typeCounts.isEmpty() && m_countAll < 0 && m_countFolders < 0)
+        return;
+    m_countAll = -1;
+    m_countFolders = -1;
+    m_typeCounts.clear();
+    layoutTypeChips();
+    invalidateTypeStrip();
 }
 
 int LiteWindow::typeChipAt(int x, int y) const
@@ -2301,8 +2379,25 @@ void LiteWindow::paintTypeStrip(HDC dc)
         }
         ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
         RECT tr = rc;
-        ::DrawTextW(dc, u16(chip.text), -1, &tr,
-            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        if (!chip.count.isEmpty()) {
+            // The name stays centred in what is left of the pill; the number
+            // sits at its right edge in the small font, a shade lighter.
+            tr.right -= px(6, m_dpi) + chip.countW;
+            ::DrawTextW(dc, u16(chip.text), -1, &tr,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
+            RECT cr = rc;
+            cr.left = tr.right;
+            cr.right -= px(4, m_dpi);
+            ::SetTextColor(dc, active ? ltheme::kBadgeBg : ltheme::kSub);
+            ::DrawTextW(dc, u16(chip.count), -1, &cr,
+                DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_NOPREFIX);
+            ::SelectObject(dc, sub);
+            ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
+        } else {
+            ::DrawTextW(dc, u16(chip.text), -1, &tr,
+                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        }
     }
     ::SelectObject(dc, oldPen);
     ::DeleteObject(pen);
@@ -4057,7 +4152,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     case kTrayMessage:
         if (self) {
-            if (lp == WM_LBUTTONUP || lp == WM_CONTEXTMENU)
+            // Version 4 hands the event in lParam as NIN_* (a left click is
+            // NIN_SELECT, not WM_LBUTTONUP) — older shells still send the raw
+            // mouse message, so both are answered here.
+            if (lp == NIN_SELECT || lp == NIN_KEYSELECT || lp == WM_LBUTTONUP || lp == WM_CONTEXTMENU)
                 self->showTrayMenu();
         }
         return 0;
@@ -4102,3 +4200,5 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     }
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
+
+

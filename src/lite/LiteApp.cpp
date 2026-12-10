@@ -248,6 +248,7 @@ bool LiteApp::start()
     connect(m_engine.get(), &SearchEngine::resultsReady, this, &LiteApp::onResultsReady);
     connect(m_engine.get(), &SearchEngine::nameLeftOut, this, &LiteApp::onNameLeftOut);
     connect(m_engine.get(), &SearchEngine::contentResults, this, &LiteApp::onContentResults);
+    connect(m_engine.get(), &SearchEngine::typeCounts, this, &LiteApp::onTypeCounts);
     connect(m_engine.get(), &SearchEngine::contentProgress, this, &LiteApp::onContentProgress);
     connect(m_engine.get(), &SearchEngine::driveResults, this, &LiteApp::onRevealResults);
     connect(m_engine.get(), &SearchEngine::driveProgress, this, &LiteApp::onRevealProgress);
@@ -632,6 +633,20 @@ void LiteApp::doSubmitSearch(const QString& text)
         request.contentThreads = 4;
         request.maxContentResults = 300;
     }
+    // The numbers after the chips: how many rows each kind would bring. One
+    // pass of the name search counts them all (Request::countTypes, tallied on
+    // the extensions table), and they arrive after the rows, so nothing on the
+    // first frame waits for them. Not with 内容 (the numbers would be about
+    // names, not contents) and not on the start list (nothing was typed).
+    // Typing does not blank them first: the strip would jump on every key and
+    // fill back in 100 ms later; the old numbers stand until the new ones
+    // replace them, as the rows do.
+    if (m_contentMode || words.isEmpty())
+        m_window->clearTypeCounts();
+    if (!m_contentMode && !words.isEmpty()) {
+        for (int i = 0; i < fileTypeCount(); ++i)
+            request.countTypes.append({fileTypeExtensions(i), QStringList()});
+    }
     // Kept for 也搜这些 (the empty page's "the index did not look there" link):
     // the same search, run over the excluded folders instead.
     m_lastRequest = request;
@@ -746,6 +761,20 @@ void LiteApp::onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut)
     m_leftOutFolders = leftOut.hiddenFolders;
     m_leftOutFiles = leftOut.excludedFiles;
     refreshNameStatus();
+}
+
+void LiteApp::onTypeCounts(quint64 id, const ws::NameTypeCounts& counts)
+{
+    if (!m_window || id != m_requestId || m_contentMode)
+        return;
+    // An empty list is the engine saying "no numbers for this one": its
+    // counting pass was cancelled by the next keystroke, or nothing was typed
+    // (SearchEngine.cpp emits {} in both). Taking it as zeros would print a
+    // strip full of 0 beside a list of hits, so the numbers stay as they were
+    // until a pass that actually counted replaces them.
+    if (counts.types.isEmpty())
+        return;
+    m_window->setTypeCounts(counts.all, counts.folders, counts.types);
 }
 
 void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)

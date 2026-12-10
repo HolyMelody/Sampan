@@ -317,3 +317,26 @@ DWM 在远控/虚拟机里会把亚克力渲染成近实心，用户看到的就
 - **帮助页的卡片拼装**：`helpSections()` 现在是按值返回（静态键位卡 +
   `excludeCard()` 动态卡）。往里加卡用 `sections.push_back({L"标题", {...}})`，
   漏了 `push_back` 编译会从结构体处一路报语法错，看不出真实原因。
+
+- **引擎的 `typeCounts` 空数组 = "这一轮没数"，不是"全是 0"**。计数那一遍
+  被下一次输入打断时（`SearchEngine.cpp` 末尾那个 `else if`），发的是默认
+  `NameTypeCounts{}`；当成 0 画就会是"一列结果 + 一排 0"。判 `types.isEmpty()`
+  直接忽略。
+- **`small` 是 `rpcndr.h` 的宏（= `char`）**。函数参数、局部变量叫 `small`
+  会得到 C2632「"bool"后面的"char"非法」，报的位置还离真因很远；叫
+  `compact` 之类。
+- **`WM_CREATE` 里拿不到 `self`**。`GWLP_USERDATA` 是在 `CreateWindowEx`
+  返回之后才设的，`WM_CREATE` 早于它；凡是要 `this` 的初始化（设图标、建托盘）
+  放 `create()` 里 `SetWindowLongPtrW` 之后。
+- **lite 目标原先没编任何 `.rc`**，所以 exe 没有图标资源，`ExtractIconW` 拿到
+  空、退回 `IDI_APPLICATION`。加 `.rc` 后还要给 rc 找得到 `.ico`：把
+  `resources` 加进目标的 include 目录（rc 按 include 路径解析 `"app-lite.ico"`）。
+- **托盘图标在 Win10 上删不掉"死进程的那一格"**。`NIF_GUID` 看着能行，实测
+  不行（shell 认 (hWnd, uID)，新进程的 DELETE 打不到旧格，同 GUID 的 ADD 还可能
+  被拒）。被强杀的进程留下的图标只能等鼠标划过托盘、或重启资源管理器。
+- **PowerShell 里 `byte[]` 从函数返回会被展开**。生成 `.ico` 时
+  `return $ms.ToArray()` 到了调用方变成"一堆 byte 对象"，`Length` 是元素个数，
+  拼出来 159 字节的假图标；用 `,$arr` 或干脆每一档先写成临时文件再拼。
+- **量托盘图标用工具栏枚举**（`Shell_TrayWnd`/`NotifyIconOverflowWindow` →
+  `SysPager` → `ToolbarWindow32` → `TB_GETBUTTONTEXTW`）。它只能数"名字对得上
+  的几个"，explorer 刷新的时序会让数在 ±1 之间飘，别拿单次读数当结论。

@@ -433,3 +433,46 @@ Windows 按 96 DPI 程序对待它：窗口按 720×600 逻辑像素绘制，再
 `g_excludeCard`（每行 `键\t值`，目录与名称两类），`helpSections()` 因此改成
 按值返回：静态的四类键位卡 + 动态的这张。点"排除规则…"打开帮助页并直接
 落到末尾（`showHelp(true)`），因为卡在最下面。
+
+
+## 二十、类型条带数字、托盘图标、应用图标
+
+**类型条带上的数字**。上游的类型条每个 chip 后面跟一个数，"点它会剩多少条"。
+引擎本来就支持：`Request::countTypes`（每个类型一组扩展名）+ 名字搜索里的
+`TypeTally`，在同一次扫描里按扩展名归类累加，扫完 `emit typeCounts(job.id, …)`
+（`NameTypeCounts{all, folders, types[]}`）。所以不是"十组扩展名各扫一遍"。
+
+- 窗口侧：`Chip` 多出 `count`/`countW`，`layoutTypeChips()` 量一遍名字、再按
+  `m_fontSub` 量一遍数字，把数字的宽度算进 chip；`paintTypeStrip()` 名字居中在
+  剩下的宽度里、数字右对齐小一号，激活态数字用 `kBadgeBg`。
+- 应用侧：查询非空、不在 内容 模式时给 `request.countTypes` 填八组扩展名，
+  `typeCounts` 信号回来后 `setTypeCounts()`。打字时**不清空**旧数字——
+  清空会让整条 chip 每敲一个键就缩一下再长回来；旧数字站到新数字来为止，
+  和列表里的行一样。切换 内容 / 清空输入才清。
+- 一个坑（见 PITFALLS）：引擎在"这一轮没数成"（计数那一遍被下一次输入打断）
+  时发的是**空** `types`，不是一组 0。当成 0 画就会出现"下面一列结果、
+  上面一排 0"。现在空数组直接忽略。
+
+**托盘：为什么"冒出好多同一个图标"**。`createTrayIcon()` 每个进程只
+`NIM_ADD` 一次，`WM_DESTROY` 里 `NIM_DELETE`；正常退出不会留。留下的是
+**被强杀的进程**：窗口被内核拆掉，shell 里的图标却留在自己的列表里，要等鼠标
+划过托盘区或重启资源管理器才清。试过用 `NIF_GUID`（按实例名派生固定 GUID）来
+"启动先把上一个清掉"，在 Windows 10 上不成立：shell 认的是 (hWnd, uID)，新进程
+既删不掉死进程的那一格，同 GUID 的 ADD 还可能被拒——那会连图标都没有，比留一个
+还糟。所以保留 (hWnd, uID)，把能控的控好：ADD 前先 DELETE 同一格（重复
+`create()` 不会叠加）、`NIM_SETVERSION(NOTIFYICON_VERSION_4)`、菜单关掉后
+`PostMessage(WM_NULL)`（不补这一下，下一次点托盘没反应）、回调同时认
+`NIN_SELECT`（v4 下左键是这个，不是 `WM_LBUTTONUP`）。
+
+**应用图标**。以前 lite 目标一个 `.rc` 都没编（`CMakeLists.txt` 里只有别的目标的
+`WinShunMemReport.rc`），`ExtractIconW` 拿不到东西就退回 `IDI_APPLICATION`——
+默认图标。现在：
+
+- `resources/app-lite.ico`：16/20/24/32/40/48/64/128/256 九档，小尺寸是 32 位
+  DIB、128 以上是 PNG。做法是圆角方块（#609CFF→#2856D6 斜向渐变 + 顶部一层
+  渐隐高光）加白色圆头放大镜，不是拿位图缩放。
+- `resources/winshunlite.rc`：`IDI_ICON1` + 版本块（`Win顺 Lite`、
+  `CompanyName=HolyMelody`、`LegalCopyright = MIT · based on LingCore/WinShun`）。
+- 窗口：`create()` 里 `WM_SETICON` 大/小两个（`LoadImageW(…, 101, …)`）。
+  注意不能写在 `WM_CREATE`——那时 `GWLP_USERDATA` 还没指到自己，`self` 是空。
+- 托盘：`appIcon(true)` 取同一枚 16 px，`LoadIconW` 的内存图标不用释放。
