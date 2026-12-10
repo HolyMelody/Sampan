@@ -607,6 +607,10 @@ void LiteWindow::show(const QString& query)
     const DWORD myThread = ::GetCurrentThreadId();
     const bool attached = fgThread && fgThread != myThread
         && ::AttachThreadInput(myThread, fgThread, TRUE);
+    // A synthesized ALT tap counts as recent user input, which is what
+    // Windows actually checks before granting SetForegroundWindow rights.
+    ::keybd_event(VK_MENU, 0, 0, 0);
+    ::keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
     ::SetForegroundWindow(m_frame);
     ::SetActiveWindow(m_frame);
     if (attached)
@@ -1338,11 +1342,17 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             self->submitQuery();
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
-            if (self->isVisible() && ::GetForegroundWindow() != hwnd && self->m_fgRetries < 25) {
-                ++self->m_fgRetries;
-                ::SetForegroundWindow(hwnd);
-                ::SetFocus(self->m_edit);
-                ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
+            if (self->isVisible() && ::GetForegroundWindow() != hwnd) {
+                if (self->m_fgRetries < 25) {
+                    ++self->m_fgRetries;
+                    ::SetForegroundWindow(hwnd);
+                    ::SetFocus(self->m_edit);
+                    ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
+                } else {
+                    // Gave up grabbing the foreground: a visible box that can
+                    // never be typed into is worse than no box — hide it.
+                    self->hide();
+                }
             }
         }
         return 0;
