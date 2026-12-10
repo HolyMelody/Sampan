@@ -16,6 +16,8 @@
 #include <chrono>
 
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>
 
@@ -620,6 +622,27 @@ void LiteApp::deleteSelected()
 
 namespace {
 constexpr wchar_t kCliPipeName[] = L"\\\\.\\pipe\\WinShunLite";
+
+// Owner-only pipe: any local process could otherwise enumerate filenames
+// through --cli. Same user (elevated or not) keeps working; other users and
+// services are denied.
+SECURITY_ATTRIBUTES* cliPipeSecurity()
+{
+    static SECURITY_ATTRIBUTES sa {};
+    static PSECURITY_DESCRIPTOR sd = [] {
+        PSECURITY_DESCRIPTOR p = nullptr;
+        if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &p, nullptr))
+            return p;
+        return static_cast<PSECURITY_DESCRIPTOR>(nullptr);
+    }();
+    if (!sd)
+        return nullptr;
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    return &sa;
+}
 }
 
 void LiteApp::startCliServer()
@@ -638,7 +661,7 @@ void LiteApp::cliAcceptLoop()
         HANDLE pipe = ::CreateNamedPipeW(kCliPipeName,
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-            PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, nullptr);
+            PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, cliPipeSecurity());
         if (pipe == INVALID_HANDLE_VALUE)
             return;
         if (!::ConnectNamedPipe(pipe, nullptr) && ::GetLastError() != ERROR_PIPE_CONNECTED) {

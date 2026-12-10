@@ -2,7 +2,7 @@
 
 #include <windowsx.h>
 #include <commctrl.h>
-#include <dwmapi.h>
+
 #include <shellapi.h>
 
 #include <algorithm>
@@ -31,10 +31,6 @@ constexpr int kPad = 10;
 constexpr int kInputHeight = 34;
 constexpr int kStatusHeight = 24;
 constexpr int kGap = 6;
-// Window chrome: corner radius for the Win10 region fallback (Win11 gets
-// smooth corners from DWMWA_WINDOW_CORNER_PREFERENCE instead).
-constexpr int kCornerRadius = 10;
-
 // Colors: a light box, Everything-style — dark text on white reads best.
 constexpr COLORREF kBg = RGB(255, 255, 255);
 constexpr COLORREF kBgAlt = RGB(246, 247, 249);
@@ -135,25 +131,6 @@ QString parentPath(const QString& path)
     return cut > 0 ? path.left(cut) : path;
 }
 
-// RtlGetVersion tells the real build (GetVersionEx is manifest-capped).
-bool isWin11OrGreater()
-{
-    struct Osvi {
-        ULONG size;
-        ULONG major, minor, build, platform;
-        wchar_t csd[128];
-    } vi {sizeof vi, 0, 0, 0, 0, {}};
-    using Fn = LONG(WINAPI*)(Osvi*);
-    static const Fn fn = [] {
-        if (HMODULE nt = ::GetModuleHandleW(L"ntdll.dll"))
-            return reinterpret_cast<Fn>(::GetProcAddress(nt, "RtlGetVersion"));
-        return Fn {};
-    }();
-    if (!fn || fn(&vi) != 0)
-        return false;
-    return vi.major > 10 || (vi.major == 10 && vi.build >= 22000);
-}
-
 // GDI painting straight into the window DC flickers when results stream in;
 // draw into a memory DC once and BitBlt — one present per WM_PAINT.
 template <typename Draw>
@@ -208,6 +185,17 @@ public:
         if (!inserted && icon)
             ::DestroyIcon(icon);
         return it->second;
+    }
+
+    // Cache-only probe for the paint path: a real-path miss must NEVER reach
+    // SHGetFileInfo inside WM_PAINT (disk + antivirus = the typing jank).
+    // Prefetch fills these in; a row simply draws no icon until then.
+    HICON tryGet(const ws::SearchResult& r, bool content)
+    {
+        const QString key = iconKey(r, content);
+        std::lock_guard lock(m_mutex);
+        auto it = m_icons.find(key.toStdWString());
+        return it == m_icons.end() ? nullptr : it->second;
     }
 
     // Warm the cache off the paint path — but ONLY the expensive lookups:
@@ -374,8 +362,7 @@ bool LiteWindow::create()
         return false;
     ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-    // NOTE: chrome experiments live in applyRoundRegion()/DWM attrs below;
-    // DwmExtendFrameIntoClientArea(-1) made the whole window glass on Win10
+    // NOTE: DwmExtendFrameIntoClientArea(-1) made the whole window glass on Win10
     // and broke input — do not re-add without the ULW repaint path.
     m_dpi = ::GetDpiForWindow(m_frame);
 
@@ -402,25 +389,10 @@ bool LiteWindow::create()
     return true;
 }
 
-void LiteWindow::applyRoundRegion()
-{
-    if (!m_frame)
-        return;
-    RECT wr {};
-    ::GetWindowRect(m_frame, &wr);
-    const int w = wr.right - wr.left;
-    const int h = wr.bottom - wr.top;
-    const int d = px(kCornerRadius, m_dpi) * 2;
-    // SetWindowRgn takes ownership of the region.
-    ::SetWindowRgn(m_frame, ::CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), TRUE);
-}
-
 void LiteWindow::layout()
 {
     if (!m_frame)
         return;
-    if (m_regionChrome)
-        applyRoundRegion();
     RECT rc {};
     ::GetClientRect(m_frame, &rc);
     const int w = rc.right - rc.left;
@@ -754,7 +726,13 @@ int LiteWindow::rowAt(int y) const
 
 void LiteWindow::selectionChanged()
 {
-    ::InvalidateRect(m_frame, nullptr, FALSE); // the status strip shows the path
+    // Only the bottom strip shows the selected path — repaint just it.
+    if (!m_frame)
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    rc.top = rc.bottom - px(kStatusHeight, m_dpi);
+    ::InvalidateRect(m_frame, &rc, FALSE);
 }
 
 void LiteWindow::invalidateRowRange(int first, int last)
@@ -794,9 +772,12 @@ void LiteWindow::prefetchIcons()
     for (const Row& row : m_rows)
         rows.append(row.result);
     const bool content = !m_rows.isEmpty() && m_rows.first().content;
-    std::thread([rows = std::move(rows), content] {
+    const HWND results = m_results; // raw copy: safe to test with IsWindow later
+    std::thread([rows = std::move(rows), content, results] {
         iconCache().prefetch(rows, content);
         busy = false;
+        if (::IsWindow(results))
+            ::InvalidateRect(results, nullptr, FALSE); // pop the warmed icons in
     }).detach();
 }
 
@@ -892,11 +873,17 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             const int padX = px(8, m_dpi);
             const int iconSize = px(16, m_dpi);
             const int iconY = top + (rh - iconSize) / 2;
-            HICON icon = iconCache().get(row.result, row.content);
+            const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
+            const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
+            const bool realPath = !row.result.isDir
+                && (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
+                    || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr"
+                    || ext == u"ico");
+            HICON icon = realPath ? iconCache().tryGet(row.result, row.content)
+                                  : iconCache().get(row.result, row.content);
             if (icon)
                 ::DrawIconEx(dc, rc.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
             const int textX = rc.left + padX + iconSize + px(8, m_dpi);
-            const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
             RECT titleRc {textX, top + px(3, m_dpi), rc.right - padX, top + px(20, m_dpi)};
             HGDIOBJ oldFont = ::SelectObject(dc, m_fontTitle);
             ::SetTextColor(dc, kTitle);
