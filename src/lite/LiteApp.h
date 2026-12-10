@@ -7,11 +7,18 @@
 #include "SearchEngine.h"
 #include "SystemCatalog.h"
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 // Wires the pieces together on the GUI thread: the index service keeps the
 // FileIndex current, the search engine answers, the window shows. The only
@@ -31,6 +38,7 @@ private:
     void doSubmitSearch(const QString& text); // the request itself; content mode debounces into it
     void resubmit(); // same text, other mode or sort
     void setContentMode(bool on);
+    void updateBadge(); // the mode badge: 内容 and/or the /type suffix
     void cycleSort();
     void applySort(); // write the current mode into the window and the next request
     void updateStatus();
@@ -46,6 +54,33 @@ private:
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
 
+    // CLI queries (WinShunLite --cli): a named pipe serves them through the
+    // same engine, so an AI caller pays no second index. One request at a
+    // time; the rest queue. CliPipeCtx hands the answer back to the pipe
+    // thread, which does the actual WriteFile.
+    struct CliPipeCtx {
+        void* pipe = nullptr;
+        std::mutex mutex;
+        std::condition_variable cv;
+        QByteArray response;
+        bool done = false;
+    };
+    struct CliRequest {
+        std::shared_ptr<CliPipeCtx> ctx;
+        QString text;
+        bool content = false;
+        int limit = 100;
+        quint64 requestId = 0;
+        QList<ws::SearchResult> rows;
+        bool finished = false;
+    };
+    void startCliServer();
+    void cliAcceptLoop();
+    void cliClient(void* pipe);
+    void onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString& line);
+    void pumpCliRequests(); // start the next queued request once the index is Ready
+    void finishCliRequest(bool completed);
+
     LiteSettings& m_settings;
     std::unique_ptr<LiteWindow> m_window;
     std::unique_ptr<ws::IndexService> m_index;
@@ -56,5 +91,10 @@ private:
     int m_sortMode = 0;
     quint64 m_requestId = 0;
     bool m_contentBatches = false; // content rows of the current request arrived
+    QString m_typeLabel; // the "/type" suffix of the current query, for the badge
     QTimer m_contentDebounce; // a content scan costs minutes: one per pause in typing, not per key
+    std::deque<CliRequest> m_cliQueue;
+    std::optional<CliRequest> m_cliActive;
+    QTimer m_cliTimeout;
+    std::atomic<bool> m_cliAlive {true};
 };

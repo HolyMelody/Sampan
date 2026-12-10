@@ -1,18 +1,25 @@
 #include "LiteApp.h"
 
-#include "IndexFolder.h"
 #include "Ntfs.h"
-#include "ServiceVolumeAccess.h"
 #include "Win32Util.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
-#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSet>
 
-#include <knownfolders.h>
+#include <algorithm>
+#include <chrono>
+
+#include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+
+#include <optional>
 
 using namespace ws;
 
@@ -87,18 +94,12 @@ bool processElevated()
     return elevation.TokenIsElevated != 0;
 }
 
-// The MFT/journal path when it is there (service, or an elevated process),
-// else directory walks and ReadDirectoryChangesW, as WinShun falls back.
+// The MFT/journal path when the process is elevated (the scheduled task
+// starts us that way), else directory walks and ReadDirectoryChangesW.
 std::shared_ptr<ntfs::VolumeAccess> pickVolumeAccess()
 {
     if (processElevated())
         return std::make_shared<ntfs::DirectVolumeAccess>();
-    const ntfs::ServiceState state = ntfs::ServiceVolumeAccess::state();
-    if (state != ntfs::ServiceState::NotInstalled && state != ntfs::ServiceState::Disabled) {
-        auto service = std::make_shared<ntfs::ServiceVolumeAccess>();
-        if (service->probe())
-            return service;
-    }
     return std::make_shared<ntfs::NoVolumeAccess>();
 }
 
@@ -152,6 +153,113 @@ const QStringList kContentExtensions {
 const QStringList kPreferredTypes {QStringLiteral("exe"), QStringLiteral("bat"), QStringLiteral("cmd"),
     QStringLiteral("ps1"), QStringLiteral("msi")};
 
+// The "/type" suffix ("dongj/pdf"): kinds of file a query is narrowed to,
+// the same groups WinShun's 文件类型 strip offers, as name + keyword +
+// extensions. A part after the slash that is a type's name or keyword takes
+// its whole extension list; one that is a known extension (or looks like
+// one: 3+ letters/digits) is taken as that extension itself.
+struct LiteFileType {
+    const wchar_t* name;
+    const char* keyword;
+    const char* extensions;
+};
+const LiteFileType kLiteFileTypes[] = {
+    {L"文档",   "documents", "doc docx docm dot dotx rtf odt wps wpd txt md pdf xls xlsx xlsm xlsb csv ods et ppt pptx pptm pps ppsx odp dps vsd vsdx one pages numbers key"},
+    {L"图片",   "pictures",  "jpg jpeg jfif png gif bmp webp heic heif avif tif tiff ico svg psd ai raw cr2 cr3 nef arw dng orf rw2"},
+    {L"视频",   "videos",    "mp4 mkv avi mov wmv flv webm m4v mpg mpeg ts m2ts 3gp rm rmvb vob"},
+    {L"音频",   "audio",     "mp3 wav flac aac m4a ogg opus wma ape aiff alac mid midi amr"},
+    {L"压缩包", "archives",  "zip rar 7z tar gz tgz bz2 xz zst iso cab lzh arj"},
+    {L"程序",   "programs",  "exe msi msix appx bat cmd ps1 vbs com lnk"},
+    {L"电子书", "ebooks",    "epub mobi azw azw3 fb2 djvu chm cbz cbr"},
+    {L"代码",   "code",      "c h cpp hpp cc cxx cs java kt py js mjs ts jsx tsx go rs swift rb php lua html htm css scss json xml yaml yml toml ini sql sh ps1 qml vue"},
+};
+
+const QSet<QString>& knownTypeExtensions()
+{
+    static const QSet<QString> set = [] {
+        QSet<QString> out;
+        for (const LiteFileType& t : kLiteFileTypes)
+            for (const QString& e : QString::fromLatin1(t.extensions).split(u' ', Qt::SkipEmptyParts))
+                out.insert(e);
+        return out;
+    }();
+    return set;
+}
+
+bool plausibleExtension(const QString& word)
+{
+    // Letters and digits only; short ones must be on the list above ("or" in
+    // "and/or" is no extension), longer ones are taken as asked ("/foobar").
+    if (word.isEmpty() || word.size() > 10)
+        return false;
+    for (const QChar c : word) {
+        // ASCII only: extensions are latin; a CJK word after "/" is a name,
+        // not a type ("搜索/文件管理" stays literal).
+        if (c.unicode() >= 128 || !c.isLetterOrNumber())
+            return false;
+    }
+    return word.size() >= 3 || knownTypeExtensions().contains(word);
+}
+
+// "dongj/pdf" -> names "dongj", extensions {pdf}. The slash must not be part
+// of a path (what precedes it holds no ':' or '\'), and every comma-part
+// after it must name a type or an extension; else the query is literal.
+struct TypeSuffix {
+    QString text;
+    QStringList extensions;
+    QString label;
+};
+
+std::optional<TypeSuffix> splitTypeSuffix(const QString& query)
+{
+    const int slash = query.lastIndexOf(u'/');
+    if (slash < 0)
+        return std::nullopt;
+    const QString prefix = query.left(slash);
+    if (prefix.contains(u':') || prefix.contains(u'\\'))
+        return std::nullopt; // a path, not "name/type"
+    QString suffix = query.mid(slash + 1).trimmed();
+    if (suffix.isEmpty())
+        return std::nullopt;
+    TypeSuffix out;
+    out.text = prefix.trimmed();
+    QStringList labels;
+    for (const QString& raw : suffix.split(QRegularExpression(QStringLiteral("[,，、;；]+")), Qt::SkipEmptyParts)) {
+        const QString part = raw.trimmed();
+        if (part.isEmpty())
+            continue;
+        const QString lower = part.toLower();
+        const LiteFileType* type = nullptr;
+        for (const LiteFileType& t : kLiteFileTypes) {
+            if (lower == QString::fromLatin1(t.keyword) || part == QString::fromWCharArray(t.name)) {
+                type = &t;
+                break;
+            }
+        }
+        if (type) {
+            const QStringList exts = QString::fromLatin1(type->extensions).split(u' ', Qt::SkipEmptyParts);
+            for (const QString& e : exts) {
+                if (!out.extensions.contains(e))
+                    out.extensions.append(e);
+            }
+            labels.append(part == QString::fromWCharArray(type->name) ? part : QString::fromWCharArray(type->name));
+            continue;
+        }
+        QString ext = lower;
+        while (ext.startsWith(u'.'))
+            ext.remove(0, 1);
+        if (!plausibleExtension(ext))
+            return std::nullopt; // not a type: the "/" was just a character
+        if (!out.extensions.contains(ext))
+            out.extensions.append(ext);
+        labels.append(ext);
+    }
+    if (out.extensions.isEmpty())
+        return std::nullopt;
+    out.label = labels.join(u',');
+    return out;
+}
+
 // The sort orders Ctrl+Tab cycles through. SortKey::Rank defers to rankBy;
 // the rest are the panel's column sorts (SearchTypes.h SortOrder).
 struct SortMode {
@@ -169,20 +277,6 @@ const SortMode kSortModes[] = {
 };
 constexpr int kSortModeCount = sizeof(kSortModes) / sizeof(kSortModes[0]);
 
-// WinShun's own index folder, to seed ours on the first run:
-// %LOCALAPPDATA%\WinShun holds index.bin and scope.json for the installed
-// and portable copies alike when no custom index folder was chosen.
-QString winshunIndexDir()
-{
-    PWSTR local = nullptr;
-    if (FAILED(::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) || !local)
-        return {};
-    const QString dir = QDir::fromNativeSeparators(QString::fromWCharArray(local))
-        + QStringLiteral("/WinShun");
-    ::CoTaskMemFree(local);
-    return dir;
-}
-
 } // namespace
 
 LiteApp::LiteApp(LiteSettings& settings, QObject* parent)
@@ -193,6 +287,7 @@ LiteApp::LiteApp(LiteSettings& settings, QObject* parent)
 
 LiteApp::~LiteApp()
 {
+    m_cliAlive.store(false);
     if (m_index)
         m_index->shutdown();
 }
@@ -203,16 +298,9 @@ bool LiteApp::start()
     if (!m_window->create())
         return false;
 
-    // First run: borrow WinShun's snapshot so the box is searchable at once;
-    // the startup pass brings it up to date either way.
     installLogHandler();
     const QString indexDir = m_settings.indexDir();
     QDir().mkpath(indexDir);
-    if (!indexfolder::hasIndex(indexDir)) {
-        const QString seed = winshunIndexDir();
-        if (QFileInfo::exists(indexfolder::snapshotPath(seed)))
-            indexfolder::copy(seed, indexDir);
-    }
 
     IndexService::Options options;
     options.rules = liteRules(m_settings.dataDir(), indexDir);
@@ -260,6 +348,7 @@ bool LiteApp::start()
     m_window->setModeBadge({});
     applySort();
     updateStatus();
+    startCliServer();
 
     m_index->start();
     return true;
@@ -274,9 +363,18 @@ void LiteApp::openQuery(const QString& text)
 void LiteApp::setContentMode(bool on)
 {
     m_contentMode = on;
-    if (m_window)
-        m_window->setModeBadge(on ? QStringLiteral("内容") : QString());
+    updateBadge();
     resubmit();
+}
+
+void LiteApp::updateBadge()
+{
+    if (!m_window)
+        return;
+    QString badge = m_contentMode ? QStringLiteral("内容") : QString();
+    if (!m_typeLabel.isEmpty())
+        badge += badge.isEmpty() ? m_typeLabel : QStringLiteral("·") + m_typeLabel;
+    m_window->setModeBadge(badge);
 }
 
 void LiteApp::cycleSort()
@@ -314,8 +412,18 @@ void LiteApp::submitSearch(const QString& text)
 
 void LiteApp::doSubmitSearch(const QString& text)
 {
+    // "dongj/pdf": names for "dongj", only .pdf files (splitTypeSuffix).
+    const std::optional<TypeSuffix> typed = splitTypeSuffix(text);
+    const QString words = typed ? typed->text : text;
+    if (typed && typed->label != m_typeLabel) {
+        m_typeLabel = typed->label;
+        updateBadge();
+    } else if (!typed && !m_typeLabel.isEmpty()) {
+        m_typeLabel.clear();
+        updateBadge();
+    }
     SearchEngine::Request request;
-    request.text = text;
+    request.text = words;
     request.scope = m_contentMode ? Scope::Content : Scope::Files;
     request.limit = 300;
     const SortMode& sort = kSortModes[m_sortMode];
@@ -323,7 +431,13 @@ void LiteApp::doSubmitSearch(const QString& text)
     request.rankBy = sort.rankBy;
     request.fuzzyMode = fuzzyModeFromName(m_settings.fuzzyMode());
     request.preferredTypes = kPreferredTypes;
-    if (text.isEmpty()) {
+    if (typed) {
+        if (m_contentMode)
+            request.contentTypes = typed->extensions;
+        else
+            request.extensions = typed->extensions;
+    }
+    if (words.isEmpty()) {
         request.startList = StartList::Modified; // with nothing typed: what was written last
         request.limit = 100;
     }
@@ -347,6 +461,12 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
 {
     Q_UNUSED(total);
     debugLog(QStringLiteral("resultsReady id=%1 n=%2 contentMode=%3").arg(id).arg(results.size()).arg(m_contentMode));
+    if (m_cliActive && id == m_cliActive->requestId && !m_cliActive->content) {
+        m_cliActive->rows = results;
+        m_cliActive->finished = true;
+        finishCliRequest(true);
+        return;
+    }
     if (id != m_requestId || m_contentMode)
         return;
     m_window->setNameResults(results);
@@ -357,6 +477,13 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
 void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 {
     debugLog(QStringLiteral("contentResults id=%1 n=%2").arg(id).arg(results.size()));
+    if (m_cliActive && id == m_cliActive->requestId) {
+        for (const ws::SearchResult& r : results) {
+            if (m_cliActive->rows.size() < 1000)
+                m_cliActive->rows.append(r);
+        }
+        return;
+    }
     if (id != m_requestId || !m_contentMode)
         return;
     if (!m_contentBatches) {
@@ -369,6 +496,13 @@ void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 void LiteApp::onContentProgress(quint64 id, int scanned, int total, bool finished)
 {
     debugLog(QStringLiteral("contentProgress id=%1 %2/%3 fin=%4").arg(id).arg(scanned).arg(total).arg(finished));
+    if (m_cliActive && id == m_cliActive->requestId) {
+        if (finished) {
+            m_cliActive->finished = true;
+            finishCliRequest(true);
+        }
+        return;
+    }
     if (id != m_requestId || !m_contentMode)
         return;
     m_window->setStatus(finished ? QStringLiteral("内容搜索完成 · 已检查 %1 个文件").arg(scanned)
@@ -378,6 +512,7 @@ void LiteApp::onContentProgress(quint64 id, int scanned, int total, bool finishe
 void LiteApp::onIndexStateChanged()
 {
     updateStatus();
+    pumpCliRequests();
 }
 
 void LiteApp::updateStatus()
@@ -477,3 +612,203 @@ void LiteApp::deleteSelected()
     // The index watcher will drop the row; re-running the query refreshes now.
     resubmit();
 }
+
+
+// ---- CLI queries ------------------------------------------------------------
+// WinShunLite --cli talks to the resident instance over a named pipe, so an
+// AI caller gets answers from the already-loaded index instead of paying for
+// a second one. One request at a time; the rest queue, and wait for the index
+// to be Ready. The pipe thread only does IO; the search runs here on the
+// GUI thread like the box's own queries.
+
+namespace {
+constexpr wchar_t kCliPipeName[] = L"\\\\.\\pipe\\WinShunLite";
+}
+
+void LiteApp::startCliServer()
+{
+    // Detached on purpose: the accept loop blocks in ConnectNamedPipe for the
+    // process's lifetime; ~LiteApp only flips m_cliAlive so queued lambdas
+    // stop touching members, and Qt drops posted events for the dead object.
+    std::thread([this] { cliAcceptLoop(); }).detach();
+    connect(&m_cliTimeout, &QTimer::timeout, this, [this] { finishCliRequest(false); });
+    debugLog(QStringLiteral("cli pipe listening"));
+}
+
+void LiteApp::cliAcceptLoop()
+{
+    for (;;) {
+        HANDLE pipe = ::CreateNamedPipeW(kCliPipeName,
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, nullptr);
+        if (pipe == INVALID_HANDLE_VALUE)
+            return;
+        if (!::ConnectNamedPipe(pipe, nullptr) && ::GetLastError() != ERROR_PIPE_CONNECTED) {
+            ::CloseHandle(pipe);
+            return;
+        }
+        std::thread([this, pipe] { cliClient(pipe); }).detach();
+    }
+}
+
+void LiteApp::cliClient(void* pipe)
+{
+    auto ctx = std::make_shared<CliPipeCtx>();
+    ctx->pipe = pipe;
+    // One request per connection: a single JSON line.
+    std::string bytes;
+    char buf[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(pipe, buf, sizeof buf, &got, nullptr) || got == 0)
+            break;
+        bytes.append(buf, got);
+        if (bytes.find('\n') != std::string::npos)
+            break;
+        if (bytes.size() > 1024 * 1024) // a request is small; don't buffer forever
+            break;
+    }
+    const auto nl = bytes.find('\n');
+    if (nl == std::string::npos) {
+        ::CloseHandle(pipe);
+        return;
+    }
+    const QString line = QString::fromUtf8(bytes.data(), static_cast<qsizetype>(nl));
+    if (!m_cliAlive.load()) {
+        ::CloseHandle(pipe);
+        return;
+    }
+    QMetaObject::invokeMethod(this, [this, ctx, line] { onCliRequest(ctx, line); }, Qt::QueuedConnection);
+    {
+        std::unique_lock lock(ctx->mutex);
+        ctx->cv.wait_for(lock, std::chrono::seconds(320), [&] { return ctx->done; });
+    }
+    QByteArray out;
+    {
+        std::lock_guard lock(ctx->mutex);
+        out = ctx->response;
+    }
+    if (!out.isEmpty()) {
+        DWORD written = 0;
+        ::WriteFile(pipe, out.constData(), static_cast<DWORD>(out.size()), &written, nullptr);
+    }
+    ::CloseHandle(pipe);
+}
+
+void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString& line)
+{
+    if (!m_cliAlive.load())
+        return;
+    const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+    CliRequest req;
+    req.ctx = ctx;
+    req.text = obj.value(QStringLiteral("text")).toString();
+    req.content = obj.value(QStringLiteral("content")).toBool();
+    req.limit = std::clamp(obj.value(QStringLiteral("limit")).toInt(100), 1, 1000);
+    if (m_cliQueue.size() >= 8) {
+        {
+            std::lock_guard lock(ctx->mutex);
+            ctx->response = QByteArrayLiteral("{\"ok\":false,\"error\":\"busy\"}\n");
+            ctx->done = true;
+        }
+        ctx->cv.notify_one();
+        return;
+    }
+    m_cliQueue.push_back(req);
+    pumpCliRequests();
+}
+
+void LiteApp::pumpCliRequests()
+{
+    if (m_cliActive || m_cliQueue.empty() || !m_engine || !m_index || !m_cliAlive.load())
+        return;
+    if (m_index->state() != IndexService::State::Ready)
+        return; // onIndexStateChanged calls again
+    CliRequest req = std::move(m_cliQueue.front());
+    m_cliQueue.pop_front();
+    if (!req.ctx) {
+        pumpCliRequests();
+        return;
+    }
+    // The same request the box builds, minus its window state; the "/type"
+    // suffix works here too.
+    const std::optional<TypeSuffix> typed = splitTypeSuffix(req.text);
+    SearchEngine::Request request;
+    request.text = typed ? typed->text : req.text;
+    request.scope = req.content ? Scope::Content : Scope::Files;
+    request.limit = req.content ? std::min(req.limit * 4, 1000) : req.limit;
+    const SortMode& sort = kSortModes[m_sortMode];
+    request.order = sort.order;
+    request.rankBy = sort.rankBy;
+    request.fuzzyMode = fuzzyModeFromName(m_settings.fuzzyMode());
+    request.preferredTypes = kPreferredTypes;
+    if (typed) {
+        if (req.content)
+            request.contentTypes = typed->extensions;
+        else
+            request.extensions = typed->extensions;
+    }
+    if (request.text.isEmpty() && !req.content) {
+        request.startList = StartList::Modified;
+        request.limit = std::min(req.limit, 200);
+    }
+    if (req.content) {
+        request.contentExtensions = kContentExtensions;
+        request.contentDocuments = true;
+        request.contentThreads = 4;
+        request.maxContentResults = req.limit;
+    }
+    req.requestId = m_engine->submit(std::move(request));
+    m_cliActive = std::move(req);
+    m_cliTimeout.setSingleShot(true);
+    m_cliTimeout.start(m_cliActive->content ? 300000 : 90000);
+    debugLog(QStringLiteral("cli submit id=%1 text='%2' content=%3")
+        .arg(m_cliActive->requestId).arg(m_cliActive->text).arg(m_cliActive->content));
+}
+
+void LiteApp::finishCliRequest(bool completed)
+{
+    if (!m_cliActive)
+        return;
+    CliRequest req = std::move(*m_cliActive);
+    m_cliActive.reset();
+    m_cliTimeout.stop();
+    if (req.ctx) {
+        QByteArray out;
+        QJsonArray results;
+        const qsizetype shown = std::min<qsizetype>(req.rows.size(), 500);
+        for (qsizetype i = 0; i < shown; ++i) {
+            const ws::SearchResult& r = req.rows.at(i);
+            QJsonObject row;
+            row.insert(QStringLiteral("name"), r.name);
+            row.insert(QStringLiteral("path"), r.path);
+            row.insert(QStringLiteral("isDir"), r.isDir);
+            row.insert(QStringLiteral("size"), r.size);
+            row.insert(QStringLiteral("modified"), qint64(r.modified));
+            if (r.line > 0)
+                row.insert(QStringLiteral("line"), r.line);
+            if (!r.snippet.isEmpty()) {
+                QString snippet = r.snippet;
+                if (snippet.size() > 200)
+                    snippet.truncate(200);
+                row.insert(QStringLiteral("snippet"), snippet);
+            }
+            results.append(row);
+        }
+        QJsonObject root;
+        root.insert(QStringLiteral("ok"), true);
+        root.insert(QStringLiteral("completed"), completed && req.finished);
+        root.insert(QStringLiteral("total"), qint64(req.rows.size()));
+        root.insert(QStringLiteral("results"), results);
+        out = QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
+        {
+            std::lock_guard lock(req.ctx->mutex);
+            req.ctx->response = std::move(out);
+            req.ctx->done = true;
+        }
+        req.ctx->cv.notify_one();
+    }
+    pumpCliRequests();
+}
+
