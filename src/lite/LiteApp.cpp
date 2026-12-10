@@ -449,7 +449,6 @@ void LiteApp::doSubmitSearch(const QString& text)
         request.maxContentResults = 300;
     }
     m_requestId = m_engine->submit(std::move(request));
-    debugLog(QStringLiteral("submit id=%1 text='%2' content=%3").arg(m_requestId).arg(text).arg(m_contentMode));
     m_contentBatches = false;
     if (m_contentMode)
         m_window->clearResults();
@@ -461,7 +460,6 @@ void LiteApp::doSubmitSearch(const QString& text)
 void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs)
 {
     Q_UNUSED(total);
-    debugLog(QStringLiteral("resultsReady id=%1 n=%2 contentMode=%3").arg(id).arg(results.size()).arg(m_contentMode));
     if (m_cliActive && id == m_cliActive->requestId && !m_cliActive->content) {
         m_cliActive->rows = results;
         m_cliActive->finished = true;
@@ -477,7 +475,6 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
 
 void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 {
-    debugLog(QStringLiteral("contentResults id=%1 n=%2").arg(id).arg(results.size()));
     if (m_cliActive && id == m_cliActive->requestId) {
         for (const ws::SearchResult& r : results) {
             if (m_cliActive->rows.size() < 1000)
@@ -496,7 +493,6 @@ void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 
 void LiteApp::onContentProgress(quint64 id, int scanned, int total, bool finished)
 {
-    debugLog(QStringLiteral("contentProgress id=%1 %2/%3 fin=%4").arg(id).arg(scanned).arg(total).arg(finished));
     if (m_cliActive && id == m_cliActive->requestId) {
         if (finished) {
             m_cliActive->finished = true;
