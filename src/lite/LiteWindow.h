@@ -74,6 +74,9 @@ private:
     void paintStatus(HDC dc, const RECT& rc);
     void paintResults(HDC dc, const RECT& rc);
     void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
+    void drawHelpCards(HDC dc, int originX, int originY); // the page's cards only
+    void buildHelpPage();   // bake the page once: a frame then costs one blit
+    void releaseHelpPage();
     int helpMaxScroll() const; // logical px the help page overflows by
     void scrollHelp(int dy);
     void armQueryDebounce();
@@ -116,6 +119,15 @@ private:
     int m_helpScroll = 0;    // the help page is taller than the list: scroll offset
     int m_helpTarget = 0;    // where the smooth scroll is heading
     int m_wheelRest = 0;     // sub-notch wheel delta carried to the next event
+    // The help page baked to a keyed bitmap (see kHelpPageKey in the .cpp).
+    HDC m_helpPageDc = nullptr;
+    HBITMAP m_helpPageBmp = nullptr;
+    HGDIOBJ m_helpPageOld = nullptr;
+    int m_helpPageW = 0, m_helpPageH = 0;
+    UINT m_helpPageDpi = 0;
+    // Click-away: the mouse button is sampled every frame, so a press that lands
+    // outside the frame closes it at once — regardless of who owns the foreground.
+    bool m_clickDown = false;
     int m_hotkeyId = 0;
     UINT m_hotkeyMods = 0;
     UINT m_hotkeyVk = 0;

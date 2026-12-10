@@ -34,8 +34,10 @@ UI 线程上**禁止**出现可能阻塞的调用：
 ## 生命周期/焦点（最容易复发的坑）
 
 - `SetForegroundWindow` 会被 Windows 前台锁拒绝。现有三层兜底：
-  `AttachThreadInput` + `SendInput` ALT 注入 + 25 次重试；
-  重试耗尽**必须 `hide()`**，绝不能留一个"看得见但打不了字"的死窗口。
+  `AttachThreadInput` + `SendInput` ALT 注入 + 8 次重试（80ms 一轮，
+  共约 640ms）；重试耗尽**必须 `hide()`**，绝不能留一个
+  "看得见但打不了字"的死窗口。早先这里是 25 次 / 2 秒，用户的原话是
+  "点了没反应，过两秒它才自己收"——宽限期别再放大。
 - `m_everActive`/`m_shownTick`/`m_fgRetries` 是焦点弹跳宽恕逻辑，
   别删。`WA_INACTIVE` 只在"真正激活过又失活"时才隐藏。
 - 完整性级别：管理员实例创建的互斥锁/命名管道带高 IL 标签，
@@ -44,6 +46,33 @@ UI 线程上**禁止**出现可能阻塞的调用：
 - 挂死看门狗（`LiteApp::startHangWatchdog`）：UI 线程死 >1.5s 自动
   跨线程隐藏窗口 + 写 `%TEMP%\winshunlite_hang_*.dmp`，死满 60s 自动
   重启。排查卡死先看有没有 dump 文件。
+
+## 输入与滚动：三处踩过的坑（2026-12-10）
+
+用户报了两次、每次都点名"最核心"的两个问题，当时的错判值得写死在这里。
+
+**一、点窗外收不起来，不能只看前台。** 只有"前台不等于我"和"鼠标按钮按下"
+两种信号，前者在点桌面空白、任务栏空白、拒绝激活的窗口、提权进程时都可能
+不变，于是框就一直盖着。现在两条并行：`RIDEV_INPUTSINK` 的 raw mouse
+（`setRawMouseSink`，`show()` 注册、`hide()` 注销）负责"按下就收"，
+16ms 一次的 `kOutsideTimer` 负责"前台变了就收"。几条不能改的地方：
+`WM_INPUT` 处理完必须 `break` 到 `DefWindowProcW`，否则 raw input 缓冲不释放；
+`PtInRect(GetWindowRect())` 判内外，别再引入别的坐标口径；
+`m_clickDown` 用来吃掉"按下时框才被唤出"的旧按键状态。
+
+**二、别用注入结果给修复下结论。** 本机 64 位下 `INPUT` 是 40 字节
+（`type` 后要补 4 字节对齐）。结构体写窄了 `SendInput` 直接返回 0、
+`GetLastError` 87，窗口毫无反应，很容易误判成"钩子/raw input 没生效"。
+另外快速点击（按下即抬起）16ms 轮询必然漏——这正是必须上 raw input 的理由，
+测的时候也别用"按下-抬起同一瞬间"去验轮询。
+
+**三、帮助页卡顿的真因不在缓动。** 每帧重画 4 张圆角卡 + 23 行 `DrawText`，
+外加每帧 `CreateCompatibleBitmap(1080x900)`，UI 线程基本跑满。现在整页在
+`buildHelpPage()` 里烘到一张位图上（底色用洋红 `kHelpPageKey`，靠
+`TransparentBlt` 抠掉），每帧只剩一次 blit；后缓冲位图也在 `paintBuffered`
+里缓存，`hide()` 时随 `releasePaintSurface()`/`releaseHelpPage()` 释放。
+改动时注意：key 色不能出现在卡片内容里；`buildHelpPage` 的失效条件是
+宽度 / 内容高 / DPI，任一变了要重建。
 
 ## 功能契约（用户已验收，别改行为）
 

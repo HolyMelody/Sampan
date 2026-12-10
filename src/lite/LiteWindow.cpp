@@ -35,8 +35,29 @@ constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
-constexpr UINT kOutsidePollMs = 120;
-constexpr UINT kScrollFrameMs = 16;
+constexpr UINT kOutsidePollMs = 16;  // click-away: one tick per frame while shown
+constexpr UINT kScrollFrameMs = 10;  // help-page scroll: ~100 fps
+constexpr UINT kForegroundGraceMs = 700; // summon may spend this long grabbing focus
+constexpr int kForegroundRetries = 8;
+// Text and shapes cannot express "leave this pixel alone" in GDI, so the cached
+// help page is drawn on this colour and blitted with TransparentBlt.
+constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
+
+// Mouse sink for the click-away rule: register the frame for raw mouse input
+// while the box is on screen, so every button press reaches us as WM_INPUT
+// whether or not we hold the focus and however briefly the button is held.
+// (A 16 ms poll can walk straight past a quick click; a low-level hook would
+// work too but puts our process in the input path of every app on the desktop.
+// Raw input neither injects nor chains, and unregisters with the box.)
+void setRawMouseSink(HWND hwnd, bool on)
+{
+    RAWINPUTDEVICE rid {};
+    rid.usUsagePage = 0x01; // generic desktop
+    rid.usUsage = 0x02;     // mouse
+    rid.dwFlags = on ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+    rid.hwndTarget = on ? hwnd : nullptr;
+    ::RegisterRawInputDevices(&rid, 1, sizeof rid);
+}
 
 // Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
 // light palette, 12px window corners, generous padding. All sizes are 96-DPI
@@ -263,6 +284,30 @@ QString parentPath(const QString& path)
 
 // GDI painting straight into the window DC flickers when results stream in;
 // draw into a memory DC once and BitBlt — one present per WM_PAINT.
+//
+// The surface is kept between paints. Scrolling repaints the list area every
+// 10 ms, and allocating a 1080x900 compatible bitmap per frame was itself a
+// visible part of the jank. Freed when the box hides, so idle memory is not
+// affected.
+struct PaintSurface {
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    int w = 0;
+    int h = 0;
+};
+PaintSurface g_paintSurface;
+
+void releasePaintSurface()
+{
+    if (!g_paintSurface.dc)
+        return;
+    ::SelectObject(g_paintSurface.dc, g_paintSurface.old);
+    ::DeleteObject(g_paintSurface.bmp);
+    ::DeleteDC(g_paintSurface.dc);
+    g_paintSurface = PaintSurface {};
+}
+
 template <typename Draw>
 void paintBuffered(HWND hwnd, Draw&& draw)
 {
@@ -270,20 +315,31 @@ void paintBuffered(HWND hwnd, Draw&& draw)
     HDC dc = ::BeginPaint(hwnd, &ps);
     RECT rc {};
     ::GetClientRect(hwnd, &rc);
-    HDC mem = ::CreateCompatibleDC(dc);
-    HBITMAP bmp = ::CreateCompatibleBitmap(dc, rc.right, rc.bottom);
-    HGDIOBJ old = ::SelectObject(mem, bmp);
-    draw(mem, rc);
+    if (!g_paintSurface.dc || g_paintSurface.w != rc.right || g_paintSurface.h != rc.bottom) {
+        releasePaintSurface();
+        g_paintSurface.dc = ::CreateCompatibleDC(dc);
+        g_paintSurface.bmp = ::CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        if (g_paintSurface.dc && g_paintSurface.bmp) {
+            g_paintSurface.old = ::SelectObject(g_paintSurface.dc, g_paintSurface.bmp);
+            g_paintSurface.w = rc.right;
+            g_paintSurface.h = rc.bottom;
+        } else {
+            releasePaintSurface();
+        }
+    }
+    if (!g_paintSurface.dc) { // no buffer: paint straight into the window
+        draw(dc, rc);
+        ::EndPaint(hwnd, &ps);
+        return;
+    }
+    draw(g_paintSurface.dc, rc);
     // Present only what Windows asked for. A hover move dirties two rows; the
     // old code blitted the whole surface for that.
     RECT dirty = ps.rcPaint;
     if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
         dirty = rc;
     ::BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
-        mem, dirty.left, dirty.top, SRCCOPY);
-    ::SelectObject(mem, old);
-    ::DeleteObject(bmp);
-    ::DeleteDC(mem);
+        g_paintSurface.dc, dirty.left, dirty.top, SRCCOPY);
     ::EndPaint(hwnd, &ps);
 }
 
@@ -831,6 +887,7 @@ void LiteWindow::show(const QString& query)
         return;
     m_everActive = false;
     m_fgRetries = 0;
+    m_clickDown = false; // a button held from before the summon is not a click
     m_shownTick = ::GetTickCount();
     if (!query.isNull())
         setQuery(query);
@@ -882,9 +939,10 @@ void LiteWindow::show(const QString& query)
     // Click-away watchdog. WM_ACTIVATE/WA_INACTIVE is not enough on its own:
     // clicking the desktop, the taskbar, or a window that refuses activation
     // leaves us active-but-unnotified, and the box just sits there covering the
-    // screen. Poll the foreground instead — 120 ms is invisible to the user and
-    // costs one API call.
+    // screen. One tick per frame samples the mouse button and the foreground —
+    // two cheap API calls, and the press closes the box the moment it happens.
     ::SetTimer(m_frame, kOutsideTimer, kOutsidePollMs, nullptr);
+    setRawMouseSink(m_frame, true);
 }
 
 void LiteWindow::hide() noexcept
@@ -898,7 +956,14 @@ void LiteWindow::hide() noexcept
         ::KillTimer(m_frame, kCaretTimer);
         ::KillTimer(m_frame, kOutsideTimer);
         ::KillTimer(m_frame, kScrollTimer);
+        ::KillTimer(m_frame, kForegroundTimer);
+        setRawMouseSink(m_frame, false);
+        m_clickDown = false;
         m_helpTarget = m_helpScroll;
+        // The back buffer and the baked help page are only worth their memory
+        // while the box is on screen; both are rebuilt on the next summon.
+        releasePaintSurface();
+        releaseHelpPage();
         m_input.setFocused(false);
         // Hand the trimmed working set back: a burst of searching inflates
         // RSS and Windows only reclaims it lazily, so the idle footprint
@@ -1587,6 +1652,106 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
     ::RestoreDC(dc, save);
 }
 
+// Draws every card at (originX, originY) in device pixels. Used both to paint
+// the page straight to the back buffer (fallback) and to bake the cached page.
+void LiteWindow::drawHelpCards(HDC dc, int originX, int originY)
+{
+    const int pageW = m_resultsRect.right - m_resultsRect.left;
+    const int keyW = px(104, m_dpi);
+    const int padX = px(14, m_dpi);
+    const int radius = px(10, m_dpi) * 2;
+    ::SetBkMode(dc, TRANSPARENT);
+    HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
+    HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
+    int y = originY + px(4, m_dpi);
+    for (const HelpSection& sec : helpSections()) {
+        const int cardH = px(helpCardHeight(sec), m_dpi);
+        RECT card {originX, y, originX + pageW, y + cardH};
+        HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
+        ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
+            radius, radius); // white card + hairline border on the gray bg
+        ::SelectObject(dc, oldBrush);
+        int cy = card.top + px(12, m_dpi);
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
+        ::SetTextColor(dc, ltheme::kTitle);
+        RECT tr {card.left + padX, cy, card.right - padX, cy + px(26, m_dpi)};
+        ::DrawTextW(dc, sec.title, -1, &tr,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        cy += px(26, m_dpi);
+        ::SelectObject(dc, m_fontSub);
+        for (const HelpItem& item : sec.items) {
+            RECT kr {card.left + padX, cy, card.left + padX + keyW, cy + px(24, m_dpi)};
+            ::SetTextColor(dc, ltheme::kTitle);
+            ::DrawTextW(dc, item.key, -1, &kr,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+            RECT dr {kr.right + px(10, m_dpi), cy, card.right - padX, cy + px(24, m_dpi)};
+            ::SetTextColor(dc, ltheme::kSub);
+            ::DrawTextW(dc, item.text, -1, &dr,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+            cy += px(24, m_dpi);
+        }
+        ::SelectObject(dc, oldFont);
+        y += cardH + px(10, m_dpi);
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(borderPen);
+    ::DeleteObject(cardBrush);
+}
+
+// The page is static: text, shapes and colours never change while it is open.
+// Bake it once onto a keyed bitmap, then a frame of scrolling is one
+// TransparentBlt instead of four rounded rects and 23 DrawText calls.
+void LiteWindow::buildHelpPage()
+{
+    releaseHelpPage();
+    if (!m_frame)
+        return;
+    RECT area = m_resultsRect;
+    const int w = area.right - area.left;
+    const int h = helpContentHeight(m_dpi);
+    if (w <= 0 || h <= 0)
+        return;
+    HDC ref = ::GetDC(m_frame);
+    HDC dc = ::CreateCompatibleDC(ref);
+    HBITMAP bmp = ::CreateCompatibleBitmap(ref, w, h);
+    ::ReleaseDC(m_frame, ref);
+    if (!dc || !bmp) {
+        if (dc)
+            ::DeleteDC(dc);
+        if (bmp)
+            ::DeleteObject(bmp);
+        return;
+    }
+    HGDIOBJ old = ::SelectObject(dc, bmp);
+    RECT all {0, 0, w, h};
+    HBRUSH key = ::CreateSolidBrush(kHelpPageKey);
+    ::FillRect(dc, &all, key);
+    ::DeleteObject(key);
+    drawHelpCards(dc, 0, 0);
+    m_helpPageDc = dc;
+    m_helpPageBmp = bmp;
+    m_helpPageOld = old;
+    m_helpPageW = w;
+    m_helpPageH = h;
+    m_helpPageDpi = m_dpi;
+}
+
+void LiteWindow::releaseHelpPage()
+{
+    if (m_helpPageDc) {
+        ::SelectObject(m_helpPageDc, m_helpPageOld);
+        ::DeleteObject(m_helpPageBmp);
+        ::DeleteDC(m_helpPageDc);
+    }
+    m_helpPageDc = nullptr;
+    m_helpPageBmp = nullptr;
+    m_helpPageOld = nullptr;
+    m_helpPageW = 0;
+    m_helpPageH = 0;
+    m_helpPageDpi = 0;
+}
+
 void LiteWindow::paintHelp(HDC dc, const RECT& rc)
 {
     Q_UNUSED(rc);
@@ -1600,51 +1765,24 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
     if (m_helpScroll < 0)
         m_helpScroll = 0;
     m_helpTarget = std::clamp(m_helpTarget, 0, maxScroll);
+    const int viewW = area.right - area.left;
+    const int viewH = area.bottom - area.top;
+    const int pageH = helpContentHeight(m_dpi);
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
-    ::SetBkMode(dc, TRANSPARENT);
-    const int keyW = px(104, m_dpi);
-    const int padX = px(14, m_dpi);
-    const int radius = px(10, m_dpi) * 2;
-    HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
-    HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
-    HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
-    int y = area.top + px(4, m_dpi) - m_helpScroll;
-    for (const HelpSection& sec : helpSections()) {
-        const int cardH = px(helpCardHeight(sec), m_dpi);
-        RECT card {area.left, y, area.right, y + cardH};
-        if (y < area.bottom && y + cardH > area.top) { // skip cards fully scrolled out
-            HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
-            ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
-                radius, radius); // white card + hairline border on the gray bg
-            ::SelectObject(dc, oldBrush);
-            int cy = card.top + px(12, m_dpi);
-            HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
-            ::SetTextColor(dc, ltheme::kTitle);
-            RECT tr {card.left + padX, cy, card.right - padX, cy + px(26, m_dpi)};
-            ::DrawTextW(dc, sec.title, -1, &tr,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-            cy += px(26, m_dpi);
-            ::SelectObject(dc, m_fontSub);
-            for (const HelpItem& item : sec.items) {
-                RECT kr {card.left + padX, cy, card.left + padX + keyW, cy + px(24, m_dpi)};
-                ::SetTextColor(dc, ltheme::kTitle);
-                ::DrawTextW(dc, item.key, -1, &kr,
-                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-                RECT dr {kr.right + px(10, m_dpi), cy, card.right - padX, cy + px(24, m_dpi)};
-                ::SetTextColor(dc, ltheme::kSub);
-                ::DrawTextW(dc, item.text, -1, &dr,
-                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
-                cy += px(24, m_dpi);
-            }
-            ::SelectObject(dc, oldFont);
-        }
-        y += cardH + px(10, m_dpi);
+    if (!m_helpPageDc || m_helpPageW != viewW || m_helpPageH != pageH || m_helpPageDpi != m_dpi)
+        buildHelpPage();
+    if (m_helpPageDc) {
+        const int sliceH = std::min(viewH, pageH - m_helpScroll);
+        if (sliceH > 0)
+            ::TransparentBlt(dc, area.left, area.top, viewW, sliceH,
+                m_helpPageDc, 0, m_helpScroll, viewW, sliceH, kHelpPageKey);
+    } else {
+        drawHelpCards(dc, area.left, area.top - m_helpScroll); // no cache: draw it
     }
     // Scroll indicator: a 3px rail flush with the right edge, shown only when the
     // page actually overflows, so the page does not claim to scroll when it fits.
     if (maxScroll > 0) {
-        const int viewH = area.bottom - area.top;
         const int total = viewH + maxScroll;
         const int thumbH = std::max(px(28, m_dpi), viewH * viewH / total);
         const int thumbY = area.top + (viewH - thumbH) * m_helpScroll / maxScroll;
@@ -1658,9 +1796,6 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
         ::SelectObject(dc, oldBrush);
         ::DeleteObject(railBrush);
     }
-    ::SelectObject(dc, oldPen);
-    ::DeleteObject(borderPen);
-    ::DeleteObject(cardBrush);
     ::RestoreDC(dc, save);
 }
 
@@ -1988,6 +2123,32 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         }
         return 0;
     }
+    case WM_INPUT: {
+        // Raw mouse, see setRawMouseSink: a button pressed outside the frame
+        // closes the box immediately. It does not matter who owns the
+        // foreground — the desktop, the taskbar's bare strip, a window that
+        // refuses activation, an elevated app — and it does not matter how
+        // short the press was.
+        if (!self)
+            break; // fall through: DefWindowProc frees the raw input buffer
+        RAWINPUT ri {};
+        UINT size = sizeof ri;
+        const UINT got = ::GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT,
+            &ri, &size, sizeof(RAWINPUTHEADER));
+        if (got != static_cast<UINT>(-1) && ri.header.dwType == RIM_TYPEMOUSE) {
+            const USHORT flags = ri.data.mouse.usButtonFlags;
+            if (flags
+                & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN)) {
+                POINT pt {};
+                ::GetCursorPos(&pt);
+                RECT wr {};
+                ::GetWindowRect(hwnd, &wr);
+                if (!::PtInRect(&wr, pt))
+                    self->hide();
+            }
+        }
+        break;
+    }
     case WM_TIMER:
         if (wp == kDebounceTimer && self) {
             ::KillTimer(hwnd, kDebounceTimer);
@@ -1998,7 +2159,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd) {
-                if (self->m_fgRetries < 25) {
+                if (self->m_fgRetries < kForegroundRetries) {
                     ++self->m_fgRetries;
                     ::SetForegroundWindow(hwnd);
                     ::SetFocus(hwnd);
@@ -2010,19 +2171,42 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 }
             }
         } else if (wp == kOutsideTimer && self) {
-            // Anything other than ourselves holding the foreground means the
-            // user moved on — hide, whatever the activation messages said.
-            // The first ~2 s belong to the foreground-grab retry loop above:
-            // until then an inactive window may still be an in-flight summon.
             if (!self->isVisible()) {
                 ::KillTimer(hwnd, kOutsideTimer);
                 return 0;
             }
+            // Belt: the mouse button itself. A press that lands outside the frame
+            // closes it right here, so it works even when the click changes
+            // nothing about the foreground — the desktop, the taskbar's empty
+            // strip, a window that refuses activation, an elevated app. Polling
+            // the button at frame rate means the reaction is prompt on every
+            // press, not just the first one that happened to steal focus.
+            const bool down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
+                || (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
+                || (::GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+            if (down && !self->m_clickDown) {
+                self->m_clickDown = true;
+                POINT pt {};
+                ::GetCursorPos(&pt);
+                RECT wr {};
+                ::GetWindowRect(hwnd, &wr);
+                if (!::PtInRect(&wr, pt)) {
+                    self->hide();
+                    return 0;
+                }
+            } else if (!down) {
+                self->m_clickDown = false;
+            }
+            // Braces: the foreground. Anything other than ourselves holding it
+            // means the user moved on — hide, whatever the activation messages
+            // said. The grace window belongs to the foreground-grab retry loop:
+            // until it expires an inactive window may still be a summon in
+            // flight, and hiding mid-grab would eat the keystroke.
             const HWND fg = ::GetForegroundWindow();
             if (fg == hwnd || (self->m_shadow && fg == self->m_shadow)) {
                 self->m_everActive = true; // we do own the foreground
-            } else if (self->m_everActive || self->m_fgRetries >= 25
-                || ::GetTickCount() - self->m_shownTick > 2000) {
+            } else if (self->m_everActive || self->m_fgRetries >= kForegroundRetries
+                || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs) {
                 self->hide();
             }
         } else if (wp == kScrollTimer && self) {
