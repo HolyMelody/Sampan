@@ -29,6 +29,7 @@ constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
 constexpr UINT kShowMessage = WM_APP + 1;
+constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kDebounceMs = 80;
 
 // Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
@@ -363,6 +364,7 @@ LiteWindow::~LiteWindow()
         ::DeleteObject(m_brushHover);
     if (m_shadow)
         ::DestroyWindow(m_shadow);
+    destroyTrayIcon();
 }
 
 bool LiteWindow::create()
@@ -437,7 +439,56 @@ bool LiteWindow::create()
     m_brushHover = ::CreateSolidBrush(ltheme::kRowHover);
     layout();
     fitWindowHeight();
+    createTrayIcon();
     return true;
+}
+
+void LiteWindow::createTrayIcon()
+{
+    // The resident box is invisible 99% of the time; a tray icon is the only
+    // proof it is alive — and the only way to quit it without the hotkey.
+    // Reuses the frame window for callbacks, so a dead UI thread means a dead
+    // tray too; that is what the hang watchdog's auto-hide is for.
+    wchar_t exePath[MAX_PATH] {};
+    ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    HICON icon = ::ExtractIconW(nullptr, exePath, 0);
+    if (!icon || icon == reinterpret_cast<HICON>(1) || icon == reinterpret_cast<HICON>(2))
+        icon = ::LoadIconW(nullptr, IDI_APPLICATION);
+    m_tray = NOTIFYICONDATAW {};
+    m_tray.cbSize = sizeof m_tray;
+    m_tray.hWnd = m_frame;
+    m_tray.uID = 1;
+    m_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    m_tray.uCallbackMessage = kTrayMessage;
+    m_tray.hIcon = icon;
+    wcscpy_s(m_tray.szTip, L"WinShunLite — Ctrl+F9 呼出");
+    ::Shell_NotifyIconW(NIM_ADD, &m_tray);
+}
+
+void LiteWindow::destroyTrayIcon()
+{
+    if (m_tray.hWnd)
+        ::Shell_NotifyIconW(NIM_DELETE, &m_tray);
+}
+
+void LiteWindow::showTrayMenu()
+{
+    HMENU menu = ::CreatePopupMenu();
+    if (!menu)
+        return;
+    ::AppendMenuW(menu, MF_STRING, 1, L"显示搜索框");
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING, 2, L"退出 WinShunLite");
+    POINT pt {};
+    ::GetCursorPos(&pt);
+    ::SetForegroundWindow(m_frame); // TrackPopupMenu needs an active window
+    const int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, m_frame, nullptr);
+    ::DestroyMenu(menu);
+    if (cmd == 1) {
+        show();
+    } else if (cmd == 2 && onQuit) {
+        onQuit();
+    }
 }
 
 void LiteWindow::layout()
@@ -660,8 +711,14 @@ void LiteWindow::show(const QString& query)
         && ::AttachThreadInput(myThread, fgThread, TRUE);
     // A synthesized ALT tap counts as recent user input, which is what
     // Windows actually checks before granting SetForegroundWindow rights.
-    ::keybd_event(VK_MENU, 0, 0, 0);
-    ::keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+    // SendInput is the supported injection API (keybd_event is legacy).
+    INPUT alt[2] {};
+    alt[0].type = INPUT_KEYBOARD;
+    alt[0].ki.wVk = VK_MENU;
+    alt[1].type = INPUT_KEYBOARD;
+    alt[1].ki.wVk = VK_MENU;
+    alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    ::SendInput(2, alt, sizeof(INPUT));
     ::SetForegroundWindow(m_frame);
     ::SetActiveWindow(m_frame);
     if (attached)
@@ -683,6 +740,11 @@ void LiteWindow::hide() noexcept
         if (m_shadow)
             ::ShowWindow(m_shadow, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
+        // Hand the trimmed working set back: a burst of searching inflates
+        // RSS and Windows only reclaims it lazily, so the idle footprint
+        // otherwise sits at whatever peak the last session reached.
+        ::SetProcessWorkingSetSize(::GetCurrentProcess(),
+            static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         if (onHidden)
             onHidden();
     }
@@ -1482,6 +1544,12 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     self->hide();
                 }
             }
+        }
+        return 0;
+    case kTrayMessage:
+        if (self) {
+            if (lp == WM_LBUTTONUP || lp == WM_CONTEXTMENU)
+                self->showTrayMenu();
         }
         return 0;
     case WM_HOTKEY:

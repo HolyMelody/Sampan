@@ -9,6 +9,7 @@
 #include <atomic>
 #include <functional>
 #include <windows.h>
+#include <shellapi.h>
 
 // The lite box: a borderless topmost popup with a query line, a result list
 // and a status strip, all plain Win32/GDI (no Qt Gui). It owns no engine:
@@ -22,6 +23,7 @@ public:
 
     bool create(); // registers the window classes and makes the window (hidden)
     HWND hwnd() const noexcept { return m_frame; }
+    HWND shadowHwnd() const noexcept { return m_shadow; } // for cross-thread hide
 
     void show(const QString& query = {});
     void hide() noexcept;
@@ -53,6 +55,7 @@ public:
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
     std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
     std::function<void()> onHidden;
+    std::function<void()> onQuit; // tray menu "退出"
 
 private:
     struct Row {
@@ -115,10 +118,15 @@ private:
     HBRUSH m_brushSel = nullptr;
     HBRUSH m_brushHover = nullptr;
 
+    void createTrayIcon();
+    void destroyTrayIcon();
+    void showTrayMenu();
+
     HWND m_frame = nullptr;
     HWND m_edit = nullptr;
     HWND m_results = nullptr;
     HWND m_shadow = nullptr; // layered window that paints the soft drop shadow
+    NOTIFYICONDATAW m_tray {}; // resident tray icon: alive indicator + quit path
     int m_shadowX = 0, m_shadowY = 0, m_shadowW = 0, m_shadowH = 0; // last ULW geometry
     HHOOK m_kbHook = nullptr;
     bool m_doubleTap = false;

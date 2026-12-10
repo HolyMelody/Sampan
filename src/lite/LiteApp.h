@@ -76,6 +76,8 @@ private:
         bool finished = false;
     };
     void startCliServer();
+    void startHangWatchdog();
+    void writeHangDump();
     void cliAcceptLoop();
     void cliClient(void* pipe);
     void onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString& line);
@@ -98,4 +100,5 @@ private:
     std::optional<CliRequest> m_cliActive;
     QTimer m_cliTimeout;
     std::atomic<bool> m_cliAlive {true};
+    std::thread m_watchdog;
 };

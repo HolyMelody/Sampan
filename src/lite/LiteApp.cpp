@@ -4,6 +4,7 @@
 #include "Win32Util.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -18,6 +19,7 @@
 
 #include <windows.h>
 #include <aclapi.h>
+#include <dbghelp.h>
 #include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -267,6 +269,8 @@ LiteApp::LiteApp(LiteSettings& settings, QObject* parent)
 LiteApp::~LiteApp()
 {
     m_cliAlive.store(false);
+    if (m_watchdog.joinable())
+        m_watchdog.join();
     if (m_index)
         m_index->shutdown();
 }
@@ -320,6 +324,7 @@ bool LiteApp::start()
     m_window->onReveal = [this] { revealSelected(); };
     m_window->onTerminal = [this] { openTerminal(); };
     m_window->onDelete = [this] { deleteSelected(); };
+    m_window->onQuit = [] { QCoreApplication::quit(); };
     // No cancel on hide: a content scan takes minutes, and hiding the box must
     // not kill it — the rows are there when the box comes back.
     m_window->setHotkey(m_settings.hotkey());
@@ -329,7 +334,65 @@ bool LiteApp::start()
     startCliServer();
 
     m_index->start();
+    startHangWatchdog();
     return true;
+}
+
+// A hung GUI thread is invisible from inside: every timer and signal rides
+// the same thread that is stuck. This worker pings the frame window with
+// SendMessageTimeout; a timeout means the UI thread has not pumped messages
+// for >1.5 s, which is the "not responding" state users report. On the first
+// hang of an episode it writes a minidump so the stall can be diagnosed
+// after the fact instead of guessed at.
+void LiteApp::startHangWatchdog()
+{
+    const HWND hwnd = m_window ? m_window->hwnd() : nullptr;
+    const HWND shadow = m_window ? m_window->shadowHwnd() : nullptr;
+    if (!hwnd)
+        return;
+    m_watchdog = std::thread([this, hwnd, shadow] {
+        bool dumped = false;
+        while (m_cliAlive.load()) {
+            ::Sleep(2000);
+            if (!m_cliAlive.load())
+                break;
+            DWORD_PTR result = 0;
+            const BOOL answered = ::SendMessageTimeoutW(
+                hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result);
+            if (answered) {
+                dumped = false; // recovered: arm the dump again for the next hang
+                continue;
+            }
+            // The UI thread is dead but the window may still be on top,
+            // covering every app. ShowWindow is one of the few calls that is
+            // safe cross-thread: yank it off screen first, then dump.
+            if (::IsWindowVisible(hwnd)) {
+                ::ShowWindow(hwnd, SW_HIDE);
+                if (shadow && ::IsWindowVisible(shadow))
+                    ::ShowWindow(shadow, SW_HIDE);
+            }
+            if (dumped)
+                continue;
+            dumped = true;
+            writeHangDump();
+        }
+    });
+}
+
+void LiteApp::writeHangDump()
+{
+    const QString path = QDir::tempPath() + QStringLiteral("/winshunlite_hang_%1.dmp")
+        .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
+    const std::wstring wpath = path.toStdWString();
+    HANDLE file = ::CreateFileW(wpath.c_str(), GENERIC_WRITE, 0, nullptr,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    ::MiniDumpWriteDump(::GetCurrentProcess(), ::GetCurrentProcessId(), file,
+        static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithThreadInfo
+            | MiniDumpWithUnloadedModules),
+        nullptr, nullptr, nullptr);
+    ::CloseHandle(file);
 }
 
 void LiteApp::openQuery(const QString& text)
