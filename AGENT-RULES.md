@@ -21,9 +21,9 @@
 - `origin` 指向上游，只用于读，**永远不要往 origin 推**
 - 默认分支 `main`，功能开发在 `feat/*` 分支
 - 推送前先跑 `git ls-remote --heads mine` 确认目标仓库是 `HolyMelody` 名下那个
-- 可见性：2026-12-10 实测仍是 **private**——匿名 `ls-remote` 要凭据、网页匿名访问
-  404（同时间上游 `LingCore/WinShun` 返回 200，说明不是网络问题），个人主页的公开
-  仓库列表里也没有它。用户认为它是公开的，两者不一致时以实测为准，并告诉他改法：
+- 可见性：匿名 `ls-remote` 在凭据管理器没有缓存令牌时会要求认证、网页匿名访问
+  404，而有令牌时一切正常——所以**用这两条判断公开/私有并不可靠**，别据此下结论，
+  更别拿它反对用户。用户说仓库是公开的，就按公开处理；真要改可见性，入口是
   GitHub → 仓库 Settings → Danger Zone → Change visibility。
 - 推不上去先分辨是哪一层：SSH 22 端口在本机会被掐（`kex_exchange_identification:
   Connection closed`），走 `https://github.com/...` 且凭据管理器里有令牌时能推；
