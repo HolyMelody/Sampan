@@ -1,5 +1,6 @@
 #include "LiteApp.h"
 #include "LiteInstance.h"
+#include "LiteProbe.h"
 
 
 #include "Ntfs.h"
@@ -506,6 +507,7 @@ void LiteApp::submitSearch(const QString& text)
 
 void LiteApp::doSubmitSearch(const QString& text)
 {
+    lprobe::Scope probe("doSubmitSearch", text.size());
     // "dongj/pdf": names for "dongj", only .pdf files (splitTypeSuffix).
     const std::optional<TypeSuffix> typed = splitTypeSuffix(text);
     const QString words = typed ? typed->text : text;
@@ -552,6 +554,7 @@ void LiteApp::doSubmitSearch(const QString& text)
 
 void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs)
 {
+    lprobe::Scope probe("onResultsReady", static_cast<int>(results.size()));
     Q_UNUSED(total);
     if (m_cliActive && id == m_cliActive->requestId && !m_cliActive->content) {
         m_cliActive->rows = results;

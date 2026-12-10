@@ -2,6 +2,7 @@
 // content search) behind a small Win32 box. See docs or README.lite.md.
 #include "LiteApp.h"
 #include "LiteInstance.h"
+#include "LiteProbe.h"
 #include "LiteSettings.h"
 
 #include <QCoreApplication>
@@ -24,6 +25,26 @@
 #include <algorithm>
 
 namespace {
+
+// 探针用的事件派发外壳：队列信号的参数拷贝（几百条结果的路由串）发生在
+// Qt 派发里，不在我们自己的窗口过程里，所以这一层也要能计时。
+// 关闭时只是每个事件一次布尔判断。
+class ProbeApp : public QCoreApplication {
+public:
+    ProbeApp(int& argc, char** argv) : QCoreApplication(argc, argv) {}
+
+    bool notify(QObject* receiver, QEvent* event) override
+    {
+        if (!lprobe::on())
+            return QCoreApplication::notify(receiver, event);
+        const long long start = lprobe::nowUs();
+        const bool done = QCoreApplication::notify(receiver, event);
+        const long long spent = lprobe::nowUs() - start;
+        if (spent >= 5000)
+            lprobe::line("event", spent, static_cast<int>(event->type()), false);
+        return done;
+    }
+};
 
 // Both names come from LiteInstance.h: unchanged unless WINSHUNLITE_INSTANCE
 // is set, which scopes them so a development build can run beside the
@@ -235,8 +256,7 @@ int runCli(const QStringList& args)
 int main(int argc, char** argv)
 {
     // Only --help-like text; everything else is the hotkey's business.
-    QCoreApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("WinShun"));
+    ProbeApp app(argc, argv);    QCoreApplication::setOrganizationName(QStringLiteral("WinShun"));
     QCoreApplication::setApplicationName(QStringLiteral("WinShunLite"));
     QCoreApplication::setApplicationVersion(QStringLiteral(WINSHUN_VERSION));
 

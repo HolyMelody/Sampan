@@ -1,5 +1,7 @@
 #include "LiteWindow.h"
 
+#include "LiteProbe.h"
+
 #include <windowsx.h>
 #include <commctrl.h>
 #include <imm.h>
@@ -11,11 +13,15 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <deque>
 #include <list>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -33,12 +39,17 @@ constexpr UINT_PTR kOutsideTimer = 5; // click-away watchdog; see WM_TIMER
 constexpr UINT_PTR kScrollTimer = 6;  // help-page scroll animation, ~60 fps
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
+constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 constexpr UINT kOutsidePollMs = 16;  // click-away: one tick per frame while shown
 constexpr UINT kScrollFrameMs = 10;  // help-page scroll: ~100 fps
 constexpr UINT kForegroundGraceMs = 700; // summon may spend this long grabbing focus
 constexpr int kForegroundRetries = 8;
+// The card carries the placeholder, so the list only teaches the keys that are
+// not discoverable from the field.
+constexpr wchar_t kHintText[] =
+    L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索";
 // Text and shapes cannot express "leave this pixel alone" in GDI, so the cached
 // help page is drawn on this colour and blitted with TransparentBlt.
 constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
@@ -198,6 +209,25 @@ int helpContentHeight(UINT dpi)
 // QString::utf16() is const ushort*; the W APIs want wchar_t* (same 16 bits).
 LPCWSTR u16(const QString& s) { return reinterpret_cast<LPCWSTR>(s.utf16()); }
 
+// DrawText with DT_END_ELLIPSIS lays the whole string out twice — it measures
+// every glyph run to find where the "+" belongs. On a 150% display a path line
+// costs about a millisecond that a row only needs to pay when the text really
+// is too long. So measure once (one GetTextExtent, a fraction of that) and drop
+// the ellipsis flag when the text fits, which is the common case.
+void drawFittedText(HDC dc, const QString& text, const RECT& rc, UINT flags)
+{
+    const int len = static_cast<int>(text.size());
+    SIZE sz {0, 0};
+    if (len > 0 && ::GetTextExtentPoint32W(dc, u16(text), len, &sz)
+        && sz.cx <= rc.right - rc.left) {
+        RECT fitted = rc;
+        ::DrawTextW(dc, u16(text), len, &fitted, flags & ~static_cast<UINT>(DT_END_ELLIPSIS));
+        return;
+    }
+    RECT clipped = rc;
+    ::DrawTextW(dc, u16(text), len, &clipped, flags);
+}
+
 struct HotkeySpec {
     UINT mods = 0;
     UINT vk = 0;
@@ -311,10 +341,17 @@ void releasePaintSurface()
 template <typename Draw>
 void paintBuffered(HWND hwnd, Draw&& draw)
 {
+    lprobe::Scope probe("paint");
     PAINTSTRUCT ps;
     HDC dc = ::BeginPaint(hwnd, &ps);
     RECT rc {};
     ::GetClientRect(hwnd, &rc);
+    // What Windows actually asked for, handed down to the drawing: a one-row
+    // hover move then repaints one row instead of twelve, and a row is a fill,
+    // an icon and up to three text lines on a 150% display.
+    RECT dirty = ps.rcPaint;
+    if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+        dirty = rc;
     if (!g_paintSurface.dc || g_paintSurface.w != rc.right || g_paintSurface.h != rc.bottom) {
         releasePaintSurface();
         g_paintSurface.dc = ::CreateCompatibleDC(dc);
@@ -328,16 +365,12 @@ void paintBuffered(HWND hwnd, Draw&& draw)
         }
     }
     if (!g_paintSurface.dc) { // no buffer: paint straight into the window
-        draw(dc, rc);
+        draw(dc, rc, dirty);
         ::EndPaint(hwnd, &ps);
         return;
     }
-    draw(g_paintSurface.dc, rc);
-    // Present only what Windows asked for. A hover move dirties two rows; the
-    // old code blitted the whole surface for that.
-    RECT dirty = ps.rcPaint;
-    if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
-        dirty = rc;
+    draw(g_paintSurface.dc, rc, dirty);
+    // Present only what Windows asked for.
     ::BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
         g_paintSurface.dc, dirty.left, dirty.top, SRCCOPY);
     ::EndPaint(hwnd, &ps);
@@ -407,70 +440,151 @@ public:
 
     HICON get(const ws::SearchResult& r, bool content)
     {
+        return peek(r, content);
+    }
+
+    // Paint only ever peeks. A hit returns the icon; a miss returns nothing and
+    // queues the lookup, and the row draws the fallback glyph until the answer
+    // arrives. The shell call itself reads no disk (USEFILEATTRIBUTES) but still
+    // costs 0.5-1 ms per extension and up to ~100 ms when the shell's icon map is
+    // cold: measured inside WM_PAINT it was 8.8 ms for one 11-row list, 118 ms
+    // at worst — the single largest thing the UI thread ever did. It belongs on
+    // a thread that is allowed to be slow.
+    HICON peek(const ws::SearchResult& r, bool content)
+    {
         const QString key = iconKey(r, content);
-        {
-            std::lock_guard lock(m_mutex);
-            auto it = m_icons.find(key.toStdWString());
-            if (it != m_icons.end()) {
-                m_lru.splice(m_lru.end(), m_lru, it->second.lru);
-                return it->second.icon;
-            }
-        }
-        // Extension-keyed icons only: SHGetFileInfo with USEFILEATTRIBUTES
-        // resolves in memory — no disk, no antivirus, safe inside WM_PAINT.
-        // Real per-file icons (exe/lnk) were dropped on purpose: they needed
-        // disk access, got blank past the prefetch cap, and cost a whole
-        // background pipeline to half-work.
+        std::lock_guard lock(m_mutex);
+        auto it = m_icons.find(key.toStdWString());
+        if (it == m_icons.end())
+            return nullptr;
+        m_lru.splice(m_lru.end(), m_lru, it->second.lru);
+        return it->second.icon;
+    }
+
+    // Ask for a missing icon; the answer arrives as a posted message.
+    void request(const ws::SearchResult& r, bool content)
+    {
+        const QString key = iconKey(r, content);
         const QString name = r.name.isEmpty() ? r.path : r.name;
         const bool isDir = r.isDir;
         const QString ext = isDir ? QString() : name.mid(name.lastIndexOf(u'.') + 1).toLower();
         const QString probe = isDir ? QStringLiteral("folder")
             : (ext.isEmpty() ? QStringLiteral("noext") : QStringLiteral("x.") + ext);
-        const DWORD attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-        shellIconsReady();
-        SHFILEINFOW sfi {};
-        ::SHGetFileInfoW(u16(probe), attr, &sfi, sizeof sfi,
-            SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-        // SHGetFileInfo returns "non-zero on success", NOT the icon: reading the
-        // return value as an HICON gave every row a bogus handle, DrawIconEx
-        // failed on it and the icon column stayed empty on every row, always.
-        HICON icon = sfi.hIcon;
-        if (!icon) {
-            // USEFILEATTRIBUTES resolves through the shell's extension map and
-            // comes back empty on machines where that map is not populated —
-            // which is why the list had an empty icon slot on every row. The
-            // stock icon set is in-memory, needs no disk and no shell session.
-            const SHSTOCKICONID id = isDir ? SIID_FOLDER
-                : (ext == u"exe" || ext == u"msi" || ext == u"bat" || ext == u"cmd"
-                          ? SIID_APPLICATION
-                          : (ext == u"lnk" || ext == u"url" ? SIID_LINK : SIID_DOCASSOC));
-            SHSTOCKICONINFO sii {sizeof sii};
-            if (SUCCEEDED(::SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &sii)))
-                icon = sii.hIcon;
+        {
+            std::lock_guard lock(m_mutex);
+            if (m_icons.count(key.toStdWString()))
+                return;
+            if (!m_waiting.insert(key.toStdWString()).second)
+                return; // already queued
+            m_queue.emplace_back();
+            m_queue.back().key = key.toStdWString();
+            m_queue.back().probe = probe;
+            m_queue.back().attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            m_queue.back().ext = ext;
+            ensureWorkerLocked();
         }
+        m_cv.notify_one();
+    }
+
+    void setNotify(HWND hwnd, UINT message)
+    {
         std::lock_guard lock(m_mutex);
-        // Another thread may have filled the same key while we looked it up.
-        auto [it, inserted] = m_icons.try_emplace(key.toStdWString());
-        if (!inserted) {
-            if (icon)
-                ::DestroyIcon(icon);
-            m_lru.splice(m_lru.end(), m_lru, it->second.lru);
-            return it->second.icon;
-        }
-        it->second.icon = icon;
-        it->second.lru = m_lru.insert(m_lru.end(), it->first);
-        evictLocked();
-        return icon;
+        m_notifyHwnd = hwnd;
+        m_notifyMessage = message;
     }
 
     ~IconCache()
     {
+        {
+            std::lock_guard lock(m_mutex);
+            m_quit = true;
+        }
+        m_cv.notify_all();
+        if (m_worker.joinable())
+            m_worker.join();
         for (auto& [k, e] : m_icons)
             if (e.icon)
                 ::DestroyIcon(e.icon);
     }
 
 private:
+    struct Job {
+        std::wstring key;
+        QString probe;
+        DWORD attr = FILE_ATTRIBUTE_NORMAL;
+        QString ext;
+    };
+
+    void ensureWorkerLocked()
+    {
+        if (m_worker.joinable())
+            return;
+        m_worker = std::thread([this] { run(); });
+    }
+
+    void run()
+    {
+        for (;;) {
+            Job job;
+            HWND notify = nullptr;
+            UINT message = 0;
+            {
+                std::unique_lock lock(m_mutex);
+                m_cv.wait(lock, [this] { return m_quit || !m_queue.empty(); });
+                if (m_quit)
+                    return;
+                job = std::move(m_queue.front());
+                m_queue.pop_front();
+                notify = m_notifyHwnd;
+                message = m_notifyMessage;
+            }
+            const HICON icon = resolve(job);
+            {
+                std::lock_guard lock(m_mutex);
+                m_waiting.erase(job.key);
+                auto [it, inserted] = m_icons.try_emplace(job.key);
+                if (inserted) {
+                    it->second.icon = icon;
+                    it->second.lru = m_lru.insert(m_lru.end(), it->first);
+                    evictLocked();
+                } else if (icon) {
+                    ::DestroyIcon(icon);
+                }
+            }
+            if (notify && message)
+                ::PostMessageW(notify, message, 0, 0);
+        }
+    }
+
+    // The shell lookups, on the worker. Extension-keyed only:
+    // SHGetFileInfo with USEFILEATTRIBUTES resolves through the shell's
+    // extension map without touching the file (no disk, no antivirus).
+    static HICON resolve(const Job& job)
+    {
+        shellIconsReady();
+        SHFILEINFOW sfi {};
+        ::SHGetFileInfoW(u16(job.probe), job.attr, &sfi, sizeof sfi,
+            SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+        // SHGetFileInfo returns "non-zero on success", NOT the icon: reading the
+        // return value as a HICON gave every row a bogus handle, DrawIconEx
+        // failed on it and the icon column stayed empty on every row, always.
+        HICON icon = sfi.hIcon;
+        if (icon)
+            return icon;
+        // USEFILEATTRIBUTES resolves through the shell's extension map and comes
+        // back empty on machines where that map is not populated — which is why
+        // the list had an empty icon slot on every row. The stock icon set is
+        // in-memory, needs no disk and no shell session.
+        const SHSTOCKICONID id = job.attr == FILE_ATTRIBUTE_DIRECTORY ? SIID_FOLDER
+            : (job.ext == u"exe" || job.ext == u"msi" || job.ext == u"bat" || job.ext == u"cmd"
+                      ? SIID_APPLICATION
+                      : (job.ext == u"lnk" || job.ext == u"url" ? SIID_LINK : SIID_DOCASSOC));
+        SHSTOCKICONINFO sii {sizeof sii};
+        if (SUCCEEDED(::SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &sii)))
+            icon = sii.hIcon;
+        return icon;
+    }
+
     // m_mutex held. Front of m_lru is the oldest entry.
     void evictLocked()
     {
@@ -498,6 +612,13 @@ private:
     std::unordered_map<std::wstring, Entry> m_icons;
     std::list<std::wstring> m_lru; // front = oldest; mirrors m_icons keys
     std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<Job> m_queue;
+    std::set<std::wstring> m_waiting; // queued, not yet resolved
+    std::thread m_worker;
+    bool m_quit = false;
+    HWND m_notifyHwnd = nullptr;
+    UINT m_notifyMessage = 0;
 };
 
 IconCache& iconCache()
@@ -630,10 +751,13 @@ bool LiteWindow::create()
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         kShadowClass, L"", WS_POPUP, 0, 0, 10, 10,
         nullptr, nullptr, frame.hInstance, nullptr);
+    // Icons resolve on a worker thread; it pings this window when one is ready.
+    iconCache().setNotify(m_frame, kIconMessage);
 
     m_brushBg = ::CreateSolidBrush(ltheme::kBg);
     m_brushSel = ::CreateSolidBrush(ltheme::kRowSelected);
     m_brushHover = ::CreateSolidBrush(ltheme::kRowHover);
+    rebuildFonts();
     layout();
     fitWindowHeight();
     createTrayIcon();
@@ -690,6 +814,7 @@ void LiteWindow::showTrayMenu()
 
 void LiteWindow::layout()
 {
+    lprobe::Scope probe("layout");
     if (!m_frame)
         return;
     RECT rc {};
@@ -704,7 +829,20 @@ void LiteWindow::layout()
     m_inputRect = {padx, pady, w - padx, pady + inputH};
     // Results fill the space between the query card and the status strip.
     m_resultsRect = {padx, pady + inputH + gap, w - padx, h - pady - statusH};
-    // Fonts follow the dpi: input/title, result names, sub-lines, status strip.
+    // Editing the line and getting results both resize the box, and this used
+    // to rebuild all four fonts on every one of those resizes: four
+    // DeleteObject/CreateFontW round trips inside the UI thread, ~10 ms before
+    // the shadow was even touched. Fonts follow the scale, not the size, so
+    // they are rebuilt in setDpi() and only handed over here.
+    m_input.setDpi(m_dpi);
+    m_input.setFont(m_fontTitle);
+    m_input.setCard(m_inputRect);
+    applyRoundRegion();
+    updateShadow();
+}
+
+void LiteWindow::rebuildFonts()
+{
     if (m_fontTitle)
         ::DeleteObject(m_fontTitle);
     if (m_fontName)
@@ -726,12 +864,8 @@ void LiteWindow::layout()
     m_fontStatus = ::CreateFontW(-px(ltheme::kStatusSize, m_dpi), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-    // The query field follows the same dpi: hand it the new font and card.
-    m_input.setDpi(m_dpi);
     m_input.setFont(m_fontTitle);
-    m_input.setCard(m_inputRect);
-    applyRoundRegion();
-    updateShadow();
+    m_hintWrapW = 0; // the wrap was measured with the old faces
 }
 
 void LiteWindow::applyRoundRegion()
@@ -749,6 +883,7 @@ void LiteWindow::applyRoundRegion()
 
 void LiteWindow::fitWindowHeight()
 {
+    lprobe::Scope probe("fitWindowHeight", static_cast<int>(m_rows.size()));
     if (!m_frame)
         return;
     const int chrome = px(ltheme::kWindowPadY * 2 + ltheme::kInputHeight
@@ -784,8 +919,103 @@ void LiteWindow::fitWindowHeight()
     }
 }
 
+// The soft shadow's alpha, built the way the shape actually decomposes:
+// a solid interior, four straight bands whose alpha varies along one axis
+// only, and four corner patches — the only pixels that need a distance.
+// It is the same image as the per-pixel loop it replaces, to the byte
+// (see shadowSelfCheck), but a 900x470 canvas stops being 420k square roots:
+// the interior becomes a memcpy of one precomputed row and the corners cost
+// a few thousand sqrt calls. That loop took 13-21 ms per rebuild, and the
+// box rebuilds on every keystroke's resize.
+struct ShadowShape {
+    float cx = 0, cy = 0, hw = 0, hh = 0, radius = 0, peak = 0, fade = 1;
+    BYTE alpha(float qx, float py) const
+    {
+        const float ox = qx > 0 ? qx : 0.0f;
+        const float oy = py > 0 ? py : 0.0f;
+        // Not `far`: windows.h still has that as an empty macro.
+        const float outer = qx > py ? qx : py;
+        const float d = std::sqrt(ox * ox + oy * oy) + (outer < 0 ? outer : 0.0f) - radius;
+        float t = 1.0f - d / fade;
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        const float a = peak * t * t * (3.0f - 2.0f * t); // smoothstep falloff
+        return static_cast<BYTE>(a * 255.0f + 0.5f);
+    }
+};
+
+ShadowShape shadowShape(int w, int h, int margin, int offset, float radiusPx)
+{
+    ShadowShape s;
+    s.cx = margin + w / 2.0f;
+    s.cy = margin - offset + h / 2.0f;
+    s.hw = w / 2.0f;
+    s.hh = h / 2.0f;
+    s.radius = std::min<float>(radiusPx, std::min(s.hw, s.hh));
+    s.peak = static_cast<float>((ltheme::kShadowColor >> 24) & 0xFF) / 255.0f;
+    s.fade = margin > 0 ? static_cast<float>(margin) : 1.0f;
+    return s;
+}
+
+void fillShadowAlpha(BYTE* pxls, int sw, int sh, const ShadowShape& s)
+{
+    // One row for the straight middle band: there the alpha depends on x
+    // alone (py <= 0 makes the y term vanish), so every such row is this row.
+    std::vector<uint32_t> midRow(static_cast<size_t>(sw));
+    for (int x = 0; x < sw; ++x) {
+        const float qx = std::fabs(x + 0.5f - s.cx) - (s.hw - s.radius);
+        // -1e9 stands in for "py far inside": the same arithmetic the full
+        // formula does, without a second pass over the row.
+        const BYTE a = s.alpha(qx, -1e9f);
+        midRow[static_cast<size_t>(x)] = static_cast<uint32_t>(a) << 24;
+    }
+    // The span where qx <= 0: its alpha comes from py alone.
+    const int xFirst = static_cast<int>(std::ceil(s.cx - (s.hw - s.radius) - 0.5f));
+    const int xLast = static_cast<int>(std::floor(s.cx + (s.hw - s.radius) - 0.5f));
+    const int bandFirst = std::max(0, xFirst);
+    const int bandLast = std::min(sw - 1, xLast);
+
+    for (int y = 0; y < sh; ++y) {
+        auto* row = reinterpret_cast<uint32_t*>(pxls + static_cast<size_t>(y) * sw * 4);
+        const float py = std::fabs(y + 0.5f - s.cy) - (s.hh - s.radius);
+        if (py <= 0.0f) {
+            std::memcpy(row, midRow.data(), static_cast<size_t>(sw) * 4);
+            continue;
+        }
+        // Above or below the straight band: the middle is one value, the two
+        // sides are the rounded corners.
+        if (bandLast >= bandFirst) {
+            const uint32_t flat = static_cast<uint32_t>(s.alpha(-1e9f, py)) << 24;
+            for (int x = bandFirst; x <= bandLast; ++x)
+                row[x] = flat;
+        }
+        for (int x = 0; x < bandFirst; ++x) {
+            const float qx = std::fabs(x + 0.5f - s.cx) - (s.hw - s.radius);
+            row[x] = static_cast<uint32_t>(s.alpha(qx, py)) << 24;
+        }
+        for (int x = bandLast + 1; x < sw; ++x) {
+            const float qx = std::fabs(x + 0.5f - s.cx) - (s.hw - s.radius);
+            row[x] = static_cast<uint32_t>(s.alpha(qx, py)) << 24;
+        }
+    }
+}
+
+// The loop this replaced, kept so the decomposition can prove itself: with
+// WINSHUNLITE_SHADOW_CHECK=1 every rebuild also builds this and compares.
+void fillShadowAlphaReference(BYTE* pxls, int sw, int sh, const ShadowShape& s)
+{
+    for (int y = 0; y < sh; ++y) {
+        BYTE* row = pxls + static_cast<size_t>(y) * sw * 4;
+        const float py = std::fabs(y + 0.5f - s.cy) - (s.hh - s.radius);
+        for (int x = 0; x < sw; ++x) {
+            const float qx = std::fabs(x + 0.5f - s.cx) - (s.hw - s.radius);
+            row[x * 4 + 3] = s.alpha(qx, py);
+        }
+    }
+}
+
 void LiteWindow::updateShadow()
 {
+    lprobe::Scope probe("updateShadow");
     if (!m_shadow)
         return;
     if (!m_frame || !::IsWindowVisible(m_frame)) {
@@ -831,33 +1061,23 @@ void LiteWindow::updateShadow()
     // The window rect inside the canvas: the canvas is shifted down by
     // `offset`, so the object sits `offset` px above center — the shadow
     // visually hangs below the window like a real drop shadow.
-    // float, not double: this loop runs ~500k times per resize and double
-    // precision buys nothing a shadow alpha channel can show.
-    const float cx = margin + w / 2.0f;
-    const float cy = margin - offset + h / 2.0f;
-    const float hw = w / 2.0f;
-    const float hh = h / 2.0f;
-    const float radius = std::min<float>(px(ltheme::kCornerRadius, m_dpi), std::min(hw, hh));
-    const float peak = static_cast<float>((ltheme::kShadowColor >> 24) & 0xFF) / 255.0f;
-    const float fade = static_cast<float>(margin);
-
-    for (int y = 0; y < sh; ++y) {
-        BYTE* row = pxls + static_cast<size_t>(y) * sw * 4;
-        const float py = std::fabs(y + 0.5f - cy) - (hh - radius);
-        for (int x = 0; x < sw; ++x) {
-            const float qx = std::fabs(x + 0.5f - cx) - (hw - radius);
-            const float ox = std::max(qx, 0.0f);
-            const float oy = std::max(py, 0.0f);
-            const float d = std::sqrt(ox * ox + oy * oy)
-                + std::min(std::max(qx, py), 0.0f) - radius;
-            float t = 1.0f - d / fade;
-            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            const float a = peak * t * t * (3.0f - 2.0f * t); // smoothstep falloff
-            row[x * 4 + 0] = 0;
-            row[x * 4 + 1] = 0;
-            row[x * 4 + 2] = 0;
-            row[x * 4 + 3] = static_cast<BYTE>(a * 255.0f + 0.5f);
+    const ShadowShape shape = shadowShape(w, h, margin, offset,
+        static_cast<float>(px(ltheme::kCornerRadius, m_dpi)));
+    fillShadowAlpha(pxls, sw, sh, shape);
+    if (lprobe::flag(L"WINSHUNLITE_SHADOW_CHECK")) {
+        std::vector<BYTE> reference(static_cast<size_t>(sw) * sh * 4);
+        fillShadowAlphaReference(reference.data(), sw, sh, shape);
+        int wrong = 0;
+        int worst = 0;
+        for (size_t i = 3; i < reference.size(); i += 4) {
+            const int diff = std::abs(static_cast<int>(pxls[i]) - static_cast<int>(reference[i]));
+            if (diff) {
+                ++wrong;
+                worst = std::max(worst, diff);
+            }
         }
+        lprobe::line("shadowcheck-mismatch", 0, wrong, false);
+        lprobe::line("shadowcheck-worst", 0, worst, false);
     }
 
     HDC scr = ::GetDC(nullptr);
@@ -993,6 +1213,7 @@ QString LiteWindow::query() const
 
 void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
 {
+    lprobe::Scope probe("setNameResults", static_cast<int>(results.size()));
     if (m_helpMode)
         return; // a late reply to the pre-'?' query must not cover the help page
     m_rows.clear();
@@ -1381,6 +1602,7 @@ void LiteWindow::releaseBackdrop()
 // dirty rect, so the material costs nothing per frame and nothing per keystroke.
 void LiteWindow::sampleBackdrop()
 {
+    lprobe::Scope glassProbe("glass");
     releaseBackdrop();
     if (!m_frame || ::IsWindowVisible(m_frame))
         return; // a visible box would photograph itself
@@ -1411,9 +1633,11 @@ void LiteWindow::sampleBackdrop()
     if (!screen)
         return;
 
-    // Capture and downsample in one stretch: the readback is the expensive part
-    // (~20 ms at 150 % DPI), so there is no point staging a full-size copy just
-    // to shrink it afterwards.
+    // Capture and downsample in one stretch: the readback is the expensive part,
+    // so there is no point staging a full-size copy just to shrink it afterwards.
+    // HALFTONE here cost 26 ms against 5 ms for a plain nearest sample — and the
+    // result is smeared by two box passes anyway, so the filtering bought
+    // nothing but aliasing-free pixels nobody can see behind a 72 % veil.
     const int sw = std::max(1, w / 4);
     const int sh = std::max(1, h / 4);
     BITMAPINFO blurBi = bmi;
@@ -1426,14 +1650,15 @@ void LiteWindow::sampleBackdrop()
     HGDIOBJ blurOld = nullptr;
     if (ok) {
         blurOld = ::SelectObject(blurDc, blurBmp);
-        ::SetStretchBltMode(blurDc, HALFTONE);
-        ::SetBrushOrgEx(blurDc, 0, 0, nullptr);
+        ::SetStretchBltMode(blurDc, COLORONCOLOR);
         // A locked session, a DRM surface or a remote desktop gives nothing
         // back here; the box then keeps its flat #F5F5F7 and looks intentional.
+        lprobe::Scope cap("glass.capture");
         ok = ::StretchBlt(blurDc, 0, 0, sw, sh, screen, wr.left, wr.top, w, h, SRCCOPY) != FALSE;
     }
     ::ReleaseDC(nullptr, screen);
     if (ok) {
+        lprobe::Scope bl("glass.blur");
         auto* sp = static_cast<BYTE*>(blurBits);
         blurBox(sp, sw, sh, 3);
         blurBox(sp, sw, sh, 3);
@@ -1446,9 +1671,13 @@ void LiteWindow::sampleBackdrop()
     HGDIOBJ glassOld = nullptr;
     if (glass && glassDc) {
         glassOld = ::SelectObject(glassDc, glass);
-        ::SetStretchBltMode(glassDc, HALFTONE);
-        ::SetBrushOrgEx(glassDc, 0, 0, nullptr);
-        if (::StretchBlt(glassDc, 0, 0, w, h, blurDc, 0, 0, sw, sh, SRCCOPY)) {
+        ::SetStretchBltMode(glassDc, COLORONCOLOR);
+        bool upOk = false;
+        {
+            lprobe::Scope up("glass.upscale");
+            upOk = ::StretchBlt(glassDc, 0, 0, w, h, blurDc, 0, 0, sw, sh, SRCCOPY) != FALSE;
+        }
+        if (upOk) {
             m_glassDc = glassDc;
             m_glassBmp = glass;
             m_glassOld = glassOld;
@@ -1565,7 +1794,7 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
     }
 }
 
-void LiteWindow::paintResults(HDC dc, const RECT& rc)
+void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
 {
     if (m_helpMode) {
         paintHelp(dc, rc);
@@ -1575,31 +1804,62 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
     // clipped to it, so a half-scrolled row never bleeds into the query card
     // above or the status strip below.
     const RECT area = m_resultsRect;
+    const long long enterAt = lprobe::on() ? lprobe::nowUs() : 0;
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
     int top = area.top - m_scroll;
     int rowIndex = 0;
+    // Probe-only split: what a row actually costs. Three QPC pairs a row when
+    // the probe is on, nothing when it is off.
+    const bool timed = lprobe::on();
+    long long spentFill = 0, spentIcon = 0, spentGlyph = 0, spentText = 0, mark = 0;
+    const long long loopStart = timed ? lprobe::nowUs() : 0;
+    int rowsPainted = 0;
     for (int i = 0; i < m_rows.size(); ++i) {
         const Row& row = m_rows[i];
         const int rh = rowHeight(row);
-        const bool visible = top + rh > area.top && top < area.bottom;
+        const bool visible = top + rh > area.top && top < area.bottom
+            && top + rh > dirty.top && top < dirty.bottom; // and inside the dirty rect
         if (visible) {
+            ++rowsPainted;
+            if (timed)
+                mark = lprobe::nowUs();
             const RECT rowRc {area.left, top, area.right, top + rh};
             if (i == m_selected)
                 ::FillRect(dc, &rowRc, m_brushSel);
             else if (i == m_hover)
                 ::FillRect(dc, &rowRc, m_brushHover);
+            if (timed) {
+                const long long now = lprobe::nowUs();
+                spentFill += now - mark;
+                mark = now;
+            }
             const int padX = px(ltheme::kPadX, m_dpi);
             const int iconSize = px(ltheme::kIconSize, m_dpi);
             const int iconY = top + (rh - iconSize) / 2;
             const int textX = area.left + padX + iconSize + px(8, m_dpi);
             const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
-            const HICON icon = iconCache().get(row.result, row.content);
+            HICON icon = iconCache().peek(row.result, row.content);
+            if (!icon) {
+                // Not cached yet: draw the glyph now, let the shell answer on
+                // its own thread, repaint when it does.
+                iconCache().request(row.result, row.content);
+            }
+            if (timed) {
+                const long long now = lprobe::nowUs();
+                spentIcon += now - mark;
+                mark = now;
+            }
             if (icon) {
                 ::DrawIconEx(dc, area.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
             } else {
                 drawRowGlyph(dc, area.left + padX, iconY, iconSize, row.result.isDir,
                     i == m_selected ? ltheme::kSub : ltheme::kHintText);
+            }
+            if (timed) {
+                const long long now = lprobe::nowUs();
+                spentGlyph += now - mark;
+                mark = now;
             }
             // Text bands (px, relative to row top): name 4-23 (19px for the
             // 14px font), then 12px lines of 16px each. Two-line rows are
@@ -1607,7 +1867,7 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             RECT titleRc {textX, top + px(4, m_dpi), area.right - padX, top + px(23, m_dpi)};
             HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
             ::SetTextColor(dc, ltheme::kTitle);
-            ::DrawTextW(dc, u16(name), -1, &titleRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+            drawFittedText(dc, name, titleRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
             ::SelectObject(dc, oldFont);
             const QString dir = parentPath(row.result.path);
             if (row.content) {
@@ -1619,11 +1879,11 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
                 QString sub = dir;
                 if (!where.isEmpty())
                     sub += QStringLiteral("  ·  ") + where;
-                ::DrawTextW(dc, u16(sub), -1, &sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                drawFittedText(dc, sub, sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 if (!row.result.snippet.isEmpty()) {
                     RECT sub2 {textX, top + px(41, m_dpi), area.right - padX, top + rh - px(3, m_dpi)};
                     ::SetTextColor(dc, ltheme::kSnippet);
-                    ::DrawTextW(dc, u16(row.result.snippet), -1, &sub2,
+                    drawFittedText(dc, row.result.snippet, sub2,
                         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 }
                 ::SelectObject(dc, oldFont);
@@ -1631,28 +1891,93 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
                 RECT sub {textX, top + px(24, m_dpi), area.right - padX, top + rh - px(4, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
                 ::SetTextColor(dc, ltheme::kSub);
-                ::DrawTextW(dc, u16(dir), -1, &sub, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                drawFittedText(dc, dir, sub, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 ::SelectObject(dc, oldFont);
             }
+            if (timed)
+                spentText += lprobe::nowUs() - mark;
         }
         top += rh;
         ++rowIndex;
         if (top > area.bottom + rh)
             break;
     }
-    if (m_rows.isEmpty()) {
-        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
-        ::SetTextColor(dc, ltheme::kSub);
-        RECT hint {area.left + px(ltheme::kPadX, m_dpi), area.top + px(10, m_dpi),
-            area.right - px(ltheme::kPadX, m_dpi), area.bottom};
-        // The card itself carries the placeholder, so the list only teaches the
-        // keys that are not discoverable from the field.
-        ::DrawTextW(dc,
-            L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索",
-            -1, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
-        ::SelectObject(dc, oldFont);
+    if (timed) {
+        lprobe::line("rows.pre", loopStart - enterAt, rowsPainted, false);
+        lprobe::line("rows.loop", lprobe::nowUs() - loopStart, rowsPainted, false);
+        lprobe::line("rows.sum", spentFill + spentIcon + spentGlyph + spentText, rowsPainted, false);
     }
+    if (timed) {
+        lprobe::line("rows.fill", spentFill, rowsPainted, false);
+        lprobe::line("rows.icon", spentIcon, rowsPainted, false);
+        lprobe::line("rows.glyph", spentGlyph, rowsPainted, false);
+        lprobe::line("rows.text", spentText, rowsPainted, false);
+    }
+    if (m_rows.isEmpty())
+        paintHint(dc);
     ::RestoreDC(dc, save);
+}
+
+// What the list says when there is nothing in it. One payload of mixed CJK and
+// Latin runs through DT_WORDBREAK measured 13.4 ms per paint here — every
+// keystroke of a fruitless query paid it. The wrap points belong to a width,
+// not to a frame, so they are found once and the lines are drawn single-line.
+void LiteWindow::wrapHint(int boxW)
+{
+    m_hintWrapW = boxW;
+    m_hintLines.clear();
+    const std::wstring text = kHintText;
+    HDC dc = m_frame ? ::GetDC(m_frame) : nullptr;
+    HGDIOBJ oldFont = dc ? ::SelectObject(dc, m_fontSub) : nullptr;
+    std::wstring line;
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t sep = text.find(L" · ", start);
+        const std::wstring chunk =
+            text.substr(start, sep == std::wstring::npos ? std::wstring::npos : sep - start);
+        const std::wstring candidate = line.empty() ? chunk : line + L" · " + chunk;
+        SIZE size {};
+        if (dc)
+            ::GetTextExtentPoint32W(dc, candidate.c_str(), static_cast<int>(candidate.size()), &size);
+        if (!line.empty() && size.cx > boxW) { // this chunk starts a new line
+            m_hintLines.push_back(line);
+            line = chunk;
+        } else {
+            line = candidate;
+        }
+        if (sep == std::wstring::npos)
+            break;
+        start = sep + 3; // past " · "
+    }
+    if (!line.empty())
+        m_hintLines.push_back(line);
+    if (dc) {
+        ::SelectObject(dc, oldFont);
+        ::ReleaseDC(m_frame, dc);
+    }
+}
+
+void LiteWindow::paintHint(HDC dc)
+{
+    lprobe::Scope hintProbe("rows.hint");
+    const int padX = px(ltheme::kPadX, m_dpi);
+    const int boxW = m_resultsRect.right - m_resultsRect.left - 2 * padX;
+    if (boxW <= 0)
+        return;
+    if (m_hintWrapW != boxW || m_hintLines.empty())
+        wrapHint(boxW);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+    const int oldMode = ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, ltheme::kSub);
+    int y = m_resultsRect.top + px(10, m_dpi);
+    const int lineH = px(21, m_dpi);
+    for (const std::wstring& line : m_hintLines) {
+        RECT rc {m_resultsRect.left + padX, y, m_resultsRect.right - padX, y + lineH};
+        ::DrawTextW(dc, line.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        y += lineH;
+    }
+    ::SetBkMode(dc, oldMode);
+    ::SelectObject(dc, oldFont);
 }
 
 // Draws every card at (originX, originY) in device pixels. Used both to paint
@@ -1871,6 +2196,9 @@ void LiteWindow::imeMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
 
 LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    // Only a slow message is worth a line: this is what turns "the box did not
+    // answer for 400 ms" into a message number.
+    lprobe::Scope probe("msg", static_cast<int>(msg), 20000, true);
     LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
     case WM_CREATE:
@@ -1883,6 +2211,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self) {
             self->m_dpi = HIWORD(wp);
             self->releaseBackdrop(); // resample at the new scale on the next show
+            self->rebuildFonts();
             self->layout();
             RECT* suggested = reinterpret_cast<RECT*>(lp);
             ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
@@ -1918,14 +2247,32 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_PAINT:
         // One surface: background (the material), the query card, the list,
         // then the strip.
-        paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
+        paintBuffered(hwnd, [self](HDC dc, const RECT& rc, const RECT& dirty) {
             if (!self)
                 return;
-            self->paintBackground(dc, rc);
-            self->m_input.paint(dc);
-            self->paintResults(dc, rc);
-            self->paintStatus(dc, rc);
+            {
+                lprobe::Scope stage("paint.bg");
+                self->paintBackground(dc, rc);
+            }
+            {
+                lprobe::Scope stage("paint.input");
+                self->m_input.paint(dc);
+            }
+            {
+                lprobe::Scope stage("paint.results");
+                self->paintResults(dc, rc, dirty);
+            }
+            {
+                lprobe::Scope stage("paint.status");
+                self->paintStatus(dc, rc);
+            }
         });
+        return 0;
+    case kIconMessage:
+        // An icon resolved off-thread: the rows that asked for it are on screen,
+        // so the list redraws once with the real icon instead of the glyph.
+        if (self && ::IsWindowVisible(hwnd))
+            self->invalidateResultsRegion();
         return 0;
     case WM_SETFOCUS:
         if (self) {
@@ -1933,8 +2280,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             ::SetTimer(hwnd, kCaretTimer, kCaretBlinkMs, nullptr);
             self->m_input.positionIme();
         }
-        return 0;
-    case WM_KILLFOCUS:
+        return 0;    case WM_KILLFOCUS:
         if (self) {
             self->m_input.setFocused(false);
             ::KillTimer(hwnd, kCaretTimer);

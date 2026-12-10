@@ -9,6 +9,8 @@
 
 #include <atomic>
 #include <functional>
+#include <string>
+#include <vector>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -67,12 +69,16 @@ private:
     static LRESULT CALLBACK frameProc(HWND, UINT, WPARAM, LPARAM);
 
     void layout();
+    void rebuildFonts(); // on create and on a scale change, never on a resize
     void paintBackground(HDC dc, const RECT& rc); // the window material
     // P4.2-A: sample + blur + veil what sits behind the box, once per show.
     void sampleBackdrop();
     void releaseBackdrop();
     void paintStatus(HDC dc, const RECT& rc);
-    void paintResults(HDC dc, const RECT& rc);
+    void paintResults(HDC dc, const RECT& rc, const RECT& dirty);
+    // The empty-list hint: wrapped once per width, then drawn line by line.
+    void paintHint(HDC dc);
+    void wrapHint(int boxW);
     void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
     void drawHelpCards(HDC dc, int originX, int originY); // the page's cards only
     void buildHelpPage();   // bake the page once: a frame then costs one blit
@@ -125,6 +131,10 @@ private:
     HGDIOBJ m_helpPageOld = nullptr;
     int m_helpPageW = 0, m_helpPageH = 0;
     UINT m_helpPageDpi = 0;
+    // The empty-list hint, wrapped for one width and reused until it changes:
+    // DT_WORDBREAK on this mixed CJK/Latin run costs ~13 ms per paint.
+    std::vector<std::wstring> m_hintLines;
+    int m_hintWrapW = 0;
     // Click-away: the mouse button is sampled every frame, so a press that lands
     // outside the frame closes it at once — regardless of who owns the foreground.
     bool m_clickDown = false;

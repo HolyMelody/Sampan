@@ -163,7 +163,35 @@ schtasks /run /tn WinShunLite
 滚轮增量按余数累加（触控板零碎增量不会被整除吞掉），动画 10ms 一帧、
 每帧走剩余距离的 1/3、最小 1px。
 
-## 十、还没做
+## 十、偶发卡顿清零（后补）
+
+用户的原话是"打字、滚帮助页时整机顿一下"，外部只量到 UI 线程不应答了 350–430 ms。
+为此加了阶段计时探针 `src/lite/LiteProbe.h`（`WINSHUNLITE_PROBE=1` 才开，
+写 `%TEMP%\winshunlite-probe-<pid>.log`），把结果到达、改高、重算阴影、重画、
+Qt 事件派发分别计时，一次复现就能指认。
+
+五处开销，全部是"每次都要付"的固定成本，不是参数调优：
+
+| 位置 | 之前 | 之后 | 手段 |
+|---|---|---|---|
+| 字体 | `layout()` 每次 `DeleteObject` + 4×`CreateFontW` | 只在 `create()`/`WM_DPICHANGED` | `rebuildFonts()` |
+| 阴影 | 50 万像素逐像素 `sqrt` ≈ 12 ms | 中间整行 `memcpy`、四角才用距离公式 | `ShadowShape` + 逐字节自检 |
+| 行文本 | `DT_END_ELLIPSIS` 整串排两遍 | 量宽放得下就撤该 flag | `drawFittedText()` |
+| 行图标 | `WM_PAINT` 内同步 `SHGetFileInfo`（8.8 ms，最坏 118 ms） | `peek()` 只查表，miss 入队，worker `WM_APP+3` 回来重画 | `IconCache::peek/request/run` |
+| 空列表提示 | `DT_WORDBREAK` 每帧 13.4 ms | 按宽度折行一次，逐行 `DT_SINGLELINE` | `wrapHint()`/`paintHint()` |
+
+呼出路径的抓屏也降级了一次：4 倍下采样 `HALFTONE` → `COLORONCOLOR`（26 → 18.5 ms），
+回贴放大 9.7 → 1.6 ms，整段 38 → 24 ms。画面在 72% 白纱 + 两遍方框模糊之后看不出差别。
+
+实测（3 轮 × 6 次呼出/输入/帮助/滚轮/Esc，`SendMessageTimeout(WM_NULL)` 打点）：
+停顿中位数 0.2 ms、p90 0.3–3.8 ms、最坏 12.7–35.9 ms，**没有一次 ≥100 ms**；
+此前最坏 430 ms。呼出整条路径 ~55 ms，其中抓屏 20 ms 是 GDI 读回屏的硬底。
+
+量法本身的三个坑写在 `src/lite/PITFALLS.md`：`Scope` 默认只记 ≥5 ms 的段落
+（拿它的 p50 当典型值会读错优先级）、日志耗时不能按字符串排序、
+解析标签的正则不能用贪婪 `\S+`。
+
+## 十一、还没做
 
 - 真毛玻璃（DWM 实时背景材质）：四档降级链、上线自检、粘性降级、用户总闸，
   以及必须先做的阴影环化与圆角处理

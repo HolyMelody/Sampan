@@ -74,6 +74,59 @@ UI 线程上**禁止**出现可能阻塞的调用：
 改动时注意：key 色不能出现在卡片内容里；`buildHelpPage` 的失效条件是
 宽度 / 内容高 / DPI，任一变了要重建。
 
+## 偶发卡顿：五处真凶与量法的坑（2026-12-10 第二轮）
+
+现象是"打字、滚帮助页时整机顿一下，几百毫秒"。外部只能测到"UI 线程不应答
+了多久"，测不到是谁吃的，所以先加 `LiteProbe.h`（`WINSHUNLITE_PROBE=1`
+才开，写 `%TEMP%\winshunlite-probe-<pid>.log`，只记超过阈值的段落，
+关闭时代价是一次环境变量读取 + 一次分支）。五处改动，缺一处指标都不降：
+
+**一、字体不该在 `layout()` 里重建。** 每次改高都 `DeleteObject` + 4 次
+`CreateFontW`（含字宽测量）≈ 4–6 ms。字体只跟 DPI 有关，挪进
+`rebuildFonts()`，只有 `create()` 和 `WM_DPICHANGED` 调。**新加字体/字号
+校验一律走 `rebuildFonts`，不要在 `layout` 里碰字体。**
+
+**二、浮动阴影不要逐像素算平方根。** 每次改高重建 50 万像素、每像素
+`sqrt` ≈ 12 ms。改成按形状分解：中间整行 `memcpy`、四角才用距离公式
+（`ShadowShape`/`shadowShape()`/`fillShadowAlpha()`），旧的逐像素实现
+保留为 `fillShadowAlphaReference()`，`WINSHUNLITE_SHADOW_CHECK=1` 时逐字节
+自检（实测 51 次重建 mismatch=0）。注意 `far` 是 `windows.h` 的空宏，
+局部变量不能起这个名字（`C2513`）。
+
+**三、`DrawTextW` 的 `DT_END_ELLIPSIS` 会把整串排布两遍。** 行内文本先
+`GetTextExtentPoint32W` 量宽，放得下就撤掉该 flag 再画（`drawFittedText()`）。
+省下的是每行 0.5–1 ms，单看不致命，但它和第四条叠在一起才看得出差别。
+
+**四、`WM_PAINT` 里同步问 shell 要图标——最大的元凶。** `SHGetFileInfo` +
+`SHGetStockIconInfo` 单次 0.5–1 ms，图标映射冷时 118 ms，一次 11 行列表
+就是 8.8 ms。`IconCache` 现在分三件事：`peek()` 只查表（绘制路径唯一允许
+的调用）、`request()` 去重入队并懒启动工作线程、worker 解析完
+`PostMessage(WM_APP+3)` 回来重画结果区。**绘制路径永远不许出现 shell 调用，
+也不许等锁里做 I/O。**
+
+**五、空列表提示语的 `DT_WORDBREAK` 每帧 13.4 ms。** 一句中英混排的
+"Enter 打开 · Ctrl+Enter …"，带 `DT_WORDBREAK` 排版一次 13.4 ms——搜索词
+没有结果的每一次重画都在付这笔钱。按宽度折行一次（`wrapHint()`，用
+`GetTextExtentPoint32W` 逐块量），之后逐行 `DT_SINGLELINE` 画，降到 1.4 ms。
+**凡是常量文案又要换行的，先折行缓存，不要交给 `DrawText` 每帧排。**
+
+顺带把呼出路径的抓屏降级：`sampleBackdrop()` 里 4 倍下采样的
+`HALFTONE` 26 ms → `COLORONCOLOR` 18.5 ms，回贴放大 9.7 ms → 1.6 ms，
+整段 38 ms → 24 ms。画面在 72% 白纱 + 两遍方框模糊之后看不出差别，
+但别把这个结论推广到需要保真的缩略图。
+
+**量法本身的三个坑（比结论更容易重犯）**：
+
+1. `Scope` 默认阈值 5 ms，只记录慢的那部分。拿它的 p50 当"典型值"会把
+   中位数读成慢尾的中位数，误判优先级。要分布就把阈值临时调 0 跑一轮。
+2. 日志里的耗时不能用字符串排序：`175430us` 会排在 `89095us` 前面。
+   必须转数值再排。
+3. 解析标签的正则别用贪婪 `\S+`，`rows.loop=11` 会被整段吃成标签名，
+   分组后一个都匹配不上——一度以为"探针没生效"，其实是解析错了。
+
+改完必须**重测同一指标**：第三条改完 `paint.results` 的 p50 纹丝不动，
+说明归因错了，真凶是第四条。一次只改一处、一次只认一个数。
+
 ## 功能契约（用户已验收，别改行为）
 
 - `?`/`？` 开头 = 帮助页（`m_helpMode`），不提交引擎；
