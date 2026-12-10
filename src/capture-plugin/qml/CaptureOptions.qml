@@ -1,0 +1,1395 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import WinShun
+
+// The screen capture's options (CaptureSettings: [Capture] in capture.ini),
+// the page of the plugin's settings window: one tab (group) at a time, its
+// options in cards as on Win顺's settings window (SettingsSection holding
+// SettingRows). Up to 0.16 they were the folded part of the 截图 card on
+// Win顺's 插件 page.
+//
+// The column the sections read (see SettingsSection.qml): one page, whose
+// tabs are the groups; no search (SettingsSearch.qml here is a stand-in).
+Column {
+    id: card
+
+    objectName: "captureOptions"
+    required property CaptureSettings editor
+    property int currentGroup: 0
+    property real dpr: Screen.devicePixelRatio
+    readonly property int currentPage: 0
+    readonly property int currentTab: currentGroup
+    readonly property var groups: [
+        { title: qsTr("快捷键") },
+        { title: qsTr("按键") },
+        { title: qsTr("截图") },
+        { title: qsTr("鼠标") },
+        { title: qsTr("贴图") },
+        { title: qsTr("打码") },
+        { title: qsTr("工具条") }
+    ]
+
+    spacing: 20
+
+    // The hotkey box records: the plugin lets go of its hotkeys meanwhile (CaptureApp).
+    readonly property bool recordingHotkey: !!group0.page?.recordingHotkey || !!group4.page?.recordingHotkey || keyRecording !== null
+    // The key box (KeyRow) recording now: the plugin's hotkeys are let go of
+    // then too, so that one of them pressed there is refused, not acted on.
+    property Item keyRecording: null
+    Binding {
+        target: card.editor
+        property: "recordingHotkey"
+        value: card.recordingHotkey
+    }
+
+    // The mouse buttons' choices (Settings::captureMouse*), the right button's with 后退 besides.
+    readonly property var mouseChoices: [
+        { value: "none", text: qsTr("无") },
+        { value: "copy", text: qsTr("复制并关闭") },
+        { value: "copypin", text: qsTr("复制并贴图") },
+        { value: "save", text: qsTr("保存") },
+        { value: "pin", text: qsTr("贴图") },
+        { value: "hang", text: qsTr("挂到晾衣绳") },
+        { value: "ocr", text: qsTr("识别文字") },
+        { value: "ocrcopy", text: qsTr("识别文字并复制") },
+        { value: "ocrsearch", text: qsTr("识别文字并搜索") },
+        { value: "ocrweb", text: qsTr("识别文字并网页搜索") },
+        { value: "ocrtranslate", text: qsTr("识别文字并翻译") },
+        { value: "cancel", text: qsTr("取消截图") }
+    ]
+    readonly property var rightChoices: [mouseChoices[0], { value: "back", text: qsTr("后退（重新框选）") }].concat(mouseChoices.slice(1))
+    readonly property var mouseValues: [editor.captureMouseDoubleLeft, editor.captureMouseRight, editor.captureMouseMiddle,
+        editor.captureMouseBack, editor.captureMouseForward]
+
+    // The five mouse-action drop-downs share one width, the widest option's
+    // (rightChoices holds them all): text + gap + chevron + FlatButton's padding.
+    readonly property int pickWidth: Math.ceil(Math.max(...rightChoices.map(c => pickMetrics.advanceWidth(c.text)))) + 6 + 10 + 24
+
+    FontMetrics { id: pickMetrics; font.pixelSize: Theme.fontBody }
+
+    // The toolbar's buttons left off (CaptureSettings.captureToolbarHidden).
+    readonly property var hiddenButtons: editor.captureToolbarHidden.split(",")
+    function setButtonShown(id, shown) {
+        const left = hiddenButtons.filter(h => h.length > 0 && h !== id)
+        if (!shown)
+            left.push(id)
+        editor.captureToolbarHidden = left.join(",")
+    }
+
+    // An option that is on or off.
+    component ToggleRow: SettingRow {
+        id: toggleRow
+
+        property string key
+
+        ToggleSwitch {
+            objectName: "toggleRowSwitch"
+            dpr: card.dpr
+            checked: card.editor[toggleRow.key]
+            onToggled: (on) => card.editor[toggleRow.key] = on
+        }
+    }
+
+    // A shortcut the user records (no default: PixPin and Snipaste have the usual ones), with what went wrong registering it.
+    component HotkeyRow: SettingRow {
+        id: row
+
+        property string hotkey
+        property string error
+        readonly property bool recording: recorder.recording
+        signal recorded(string hotkey)
+
+        FlatButton {
+            dpr: card.dpr
+            visible: row.hotkey.length > 0 && !recorder.recording
+            flat: true
+            text: qsTr("清除")
+            onClicked: row.recorded("")
+        }
+        HotkeyRecorder {
+            id: recorder
+            hotkey: row.hotkey
+            onRecorded: (hotkey) => row.recorded(hotkey)
+        }
+
+        bodyShown: row.error.length > 0
+        body: Text {
+            width: parent.width
+            text: row.error
+            color: Theme.danger
+            font.pixelSize: Theme.fontCaption
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // A key inside the capture or a pin (#187; CaptureSettings.captureKeys):
+    // any key, Esc and Space too; one refused says why underneath and the box
+    // goes on listening. 恢复默认 shows while it is not the default, 清除 while
+    // the pointer is on the row (or the keyboard in the box).
+    component KeyRow: SettingRow {
+        id: keyRow
+
+        required property string keyId
+        property bool capture: false // the capture's: Esc stops recording there (it is never one of them)
+        readonly property var info: card.editor.captureKeys[keyId]
+        property string error
+
+        // A click takes no focus: the box goes on recording until it is done here.
+        FlatButton {
+            dpr: card.dpr
+            visible: keyRow.info.text.length > 0 && (keyRow.hovered || keyRecorder.recording || activeFocus)
+            flat: true
+            text: qsTr("清除")
+            onClicked: {
+                keyRecorder.stop()
+                keyRow.error = ""
+                card.editor.clearCaptureKey(keyRow.keyId)
+            }
+        }
+        FlatButton {
+            dpr: card.dpr
+            visible: keyRow.info.changed
+            flat: true
+            text: qsTr("恢复默认")
+            onClicked: {
+                keyRecorder.stop()
+                keyRow.error = ""
+                card.editor.resetCaptureKey(keyRow.keyId)
+            }
+        }
+        HotkeyRecorder {
+            id: keyRecorder
+            objectName: "captureKey" + keyRow.keyId
+            keyMode: true
+            // Ctrl+Shift+F12 and the like fit (about 170): the boxes line up; only three modifiers grow one.
+            keyMinimumWidth: 180
+            hotkey: keyRow.info.text
+            prompt: qsTr("请按下按键…")
+            placeholder: qsTr("未设置")
+            onKeyPressed: (key, modifiers, scanCode) => {
+                if (keyRow.capture && key === Qt.Key_Escape && modifiers === Qt.NoModifier) {
+                    stop()
+                    return
+                }
+                keyRow.error = card.editor.setCaptureKey(keyRow.keyId, key, modifiers, scanCode)
+                if (keyRow.error.length === 0)
+                    stop()
+            }
+            onRecordingChanged: {
+                if (recording) {
+                    keyRow.error = ""
+                    card.keyRecording = keyRow
+                } else if (card.keyRecording === keyRow) {
+                    card.keyRecording = null
+                }
+            }
+        }
+
+        bodyShown: keyRow.error.length > 0 || keyRow.info.conflict.length > 0
+        body: Text {
+            width: parent.width
+            text: keyRow.error.length > 0 ? keyRow.error : keyRow.info.conflict
+            color: Theme.danger
+            font.pixelSize: Theme.fontCaption
+            wrapMode: Text.Wrap
+        }
+    }
+
+    // Keys that cannot be changed, a keycap column and what they do beside
+    // it, as the toolbar's 全部按键 list shows them (CaptureKeyList, #342).
+    component FixedKeys: Item {
+        id: fixed
+
+        property var rows: [] // [keys, what they do] flattened
+        readonly property real keyWidth: {
+            let widest = 0
+            for (let i = 0; i < rows.length; i += 2)
+                widest = Math.max(widest, keyMetrics.advanceWidth(rows[i]))
+            return Math.min(Math.ceil(widest), Math.round(width * 0.4))
+        }
+
+        FontMetrics {
+            id: keyMetrics
+            font.pixelSize: Theme.fontCaption
+            font.weight: Theme.fontStrong
+        }
+
+        width: parent ? parent.width : 0
+        implicitHeight: keyGrid.implicitHeight + 24
+
+        Grid {
+            id: keyGrid
+            x: 18
+            y: 12
+            width: parent.width - 36
+            columns: 2
+            columnSpacing: 20
+            rowSpacing: 8
+
+            Repeater {
+                model: fixed.rows
+
+                Text {
+                    required property string modelData
+                    required property int index
+                    readonly property bool isKey: index % 2 === 0
+
+                    width: isKey ? fixed.keyWidth : keyGrid.width - fixed.keyWidth - keyGrid.columnSpacing
+                    text: modelData
+                    color: isKey ? Theme.text : Theme.subtext
+                    font.pixelSize: Theme.fontCaption
+                    font.weight: isKey ? Theme.fontStrong : Font.Normal
+                    wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+
+    // A tab's cards are made the first time it is shown, the other tabs' once
+    // the window is up, one per turn (fill), not all with the window: all
+    // seven at once were the largest part of the first opening (80 of its
+    // 190 ms of the GUI thread before the first frame, measured 2026-11-04),
+    // many times longer on a busy computer, the window already showing.
+    component GroupSlot: Item {
+        id: slot
+
+        required property int group
+        required property Component content
+        property GroupPage page: null
+
+        function make() {
+            if (!slot.page)
+                slot.page = slot.content.createObject(slot) as GroupPage
+        }
+
+        width: parent ? parent.width : 0
+        implicitHeight: slot.page ? slot.page.implicitHeight : 0
+        visible: card.currentGroup === slot.group
+    }
+
+    // A tab's cards: the column its sections read (SettingsSection.qml).
+    component GroupPage: Column {
+        readonly property int currentPage: card.currentPage
+        readonly property int currentTab: card.currentTab
+        readonly property real dpr: card.dpr
+        property bool recordingHotkey: false // one of its hotkey boxes records
+
+        width: parent ? parent.width : 0
+        spacing: 20
+    }
+
+    readonly property list<GroupSlot> slots: [group0, group1, group2, group3, group4, group5, group6]
+    property bool allMade: false
+    function ensureCurrentTab() {
+        slots[currentGroup].make()
+    }
+    function unloadTabs() {
+        for (let i = 0; i < slots.length; ++i) {
+            if (slots[i].page) {
+                slots[i].page.destroy()
+                slots[i].page = null
+            }
+        }
+        allMade = false
+    }
+    Component.onCompleted: ensureCurrentTab()
+    onCurrentGroupChanged: ensureCurrentTab()
+
+    Timer { // fill: the tabs not made yet, once the window shows
+        interval: 100
+        repeat: true
+        running: !card.allMade && card.Window.window !== null && card.Window.window.visible
+        onTriggered: {
+            for (let i = 0; i < card.slots.length; ++i) {
+                if (!card.slots[i].page) {
+                    card.slots[i].make()
+                    return
+                }
+            }
+            card.allMade = true
+        }
+    }
+
+    // ---- 快捷键 ----
+
+    GroupSlot {
+        id: group0
+        group: 0
+        content: Component {
+            GroupPage {
+                recordingHotkey: hotkeyRecorder.recording || pinCaptureHotkeyRow.recording || copyCaptureHotkeyRow.recording || ocrHotkeyRow.recording || ocrTableHotkeyRow.recording || translateHotkeyRow.recording
+
+                SettingsSection {
+                    page: 0
+                    tab: 0
+                    width: parent.width
+                    title: qsTr("开始截图")
+                    glyph: "" // Keyboard
+
+                    SettingRow {
+                        title: qsTr("快捷键")
+                        description: qsTr("按它开始截图，截图时再按一次取消")
+
+                        FlatButton {
+                            dpr: card.dpr
+                            visible: card.editor.captureHotkey.length > 0 && !hotkeyRecorder.recording
+                            flat: true
+                            text: qsTr("清除")
+                            onClicked: card.editor.captureHotkey = ""
+                        }
+                        HotkeyRecorder {
+                            id: hotkeyRecorder
+                            hotkey: card.editor.captureHotkey
+                            onRecorded: (hotkey) => card.editor.captureHotkey = hotkey
+                        }
+
+                        bodyShown: card.editor.captureHotkeyError.length > 0
+                        body: Text {
+                            width: parent.width
+                            text: card.editor.captureHotkeyError
+                            color: Theme.danger
+                            font.pixelSize: Theme.fontCaption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    HotkeyRow {
+                        id: pinCaptureHotkeyRow
+                        objectName: "capturePinCaptureHotkey"
+                        title: qsTr("截图并直接贴图")
+                        description: qsTr("按下后直接拖选区域或单击窗口，松开鼠标就贴到原位置，没有截图工具条。Esc 或右键取消；普通截图选好区域后按它也能直接贴图")
+                        hotkey: card.editor.capturePinCaptureHotkey
+                        error: card.editor.capturePinCaptureHotkeyError
+                        onRecorded: (hotkey) => card.editor.capturePinCaptureHotkey = hotkey
+                    }
+
+                    HotkeyRow { // #612: a key that copies beside the one that goes on to the toolbar
+                        id: copyCaptureHotkeyRow
+                        objectName: "captureCopyCaptureHotkey"
+                        title: qsTr("截图并直接复制")
+                        description: qsTr("按下后直接拖选区域或单击窗口，松开鼠标就复制并关闭，没有截图工具条。Esc 或右键取消；普通截图选好区域后按它也能直接复制")
+                        hotkey: card.editor.captureCopyCaptureHotkey
+                        error: card.editor.captureCopyCaptureHotkeyError
+                        onRecorded: (hotkey) => card.editor.captureCopyCaptureHotkey = hotkey
+                    }
+
+                    SettingRow {
+                        title: qsTr("用 PrtScn 键截图")
+                        description: qsTr("让 PrtScn 不再打开 Windows 的截图工具，改用这里的截图。Win顺 退出时还给截图工具，下次启动再接管；关掉这项也恢复原来的设置")
+
+                        ToggleSwitch {
+                            dpr: card.dpr
+                            checked: card.editor.capturePrintScreen
+                            onToggled: (on) => card.editor.capturePrintScreen = on
+                        }
+
+                        bodyShown: card.editor.captureNote.length > 0
+                        body: Text {
+                            width: parent.width
+                            text: card.editor.captureNote
+                            color: Theme.danger
+                            font.pixelSize: Theme.fontCaption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    SettingRow {
+                        title: qsTr("游戏和全屏程序里按截图快捷键")
+                        description: qsTr("玩游戏或其他程序全屏时按到截图快捷键、PrtScn：“再按一次”先在屏幕上方提示，提示还在时再按一次才截图（独占全屏的游戏里没有提示）；“不响应”什么都不发生。从菜单开始的截图不受影响")
+
+                        ScopeTabs {
+                            objectName: "captureGuardedKeysTabs"
+                            labels: [qsTr("直接截图"), qsTr("再按一次"), qsTr("不响应")]
+                            current: card.editor.captureGuardedKeys
+                            onActivated: (index) => card.editor.captureGuardedKeys = index
+                        }
+                    }
+
+                    SettingRow {
+                        title: qsTr("截图和贴图时显示快捷键提示")
+                        description: qsTr("截图或点了贴图后停下来时，在屏幕左下角列出此刻能用的按键，一按鼠标就消失，挡路时自动让开。关闭后按 ? 仍可临时显示")
+
+                        ToggleSwitch {
+                            dpr: card.dpr
+                            objectName: "captureKeyHintsSwitch"
+                            checked: card.editor.captureKeyHints
+                            onToggled: (on) => card.editor.captureKeyHints = on
+                        }
+                    }
+                }
+
+                SettingsSection { // 识别屏幕文字 (#198): a key of its own, apart from the screenshot's
+                    page: 0
+                    tab: 0
+                    width: parent.width
+                    title: qsTr("识别屏幕文字")
+                    glyph: String.fromCharCode(0xE8D2) // Font
+
+                    HotkeyRow {
+                        id: ocrHotkeyRow
+                        objectName: "captureOcrHotkey"
+                        title: qsTr("快捷键")
+                        description: qsTr("按下后直接拖选区域或单击窗口，松开鼠标就识别文字并复制，没有截图工具条，也不留截图。Esc 或右键取消。不设时可从托盘菜单或搜索“识别屏幕文字”使用")
+                        hotkey: card.editor.captureOcrHotkey
+                        error: card.editor.captureOcrHotkeyError
+                        onRecorded: (hotkey) => card.editor.captureOcrHotkey = hotkey
+                    }
+
+                    HotkeyRow {
+                        id: ocrTableHotkeyRow
+                        objectName: "captureOcrTableHotkey"
+                        title: qsTr("识别表格快捷键")
+                        description: qsTr("按下后直接拖选表格区域，松开鼠标就识别表格并复制（保留合并单元格，可直接粘贴进 Excel / WPS）。不设时可从托盘菜单、搜索“识别屏幕表格”、贴图菜单或右键截图工具条“识别文字”使用")
+                        hotkey: card.editor.captureOcrTableHotkey
+                        error: card.editor.captureOcrTableHotkeyError
+                        onRecorded: (hotkey) => card.editor.captureOcrTableHotkey = hotkey
+                    }
+
+                    SettingRow {
+                        title: qsTr("复制后显示提示卡片")
+                        unlocks: [ocrBubbleSecondsRow]
+                        description: qsTr("识别屏幕文字、识别屏幕表格，或截图、贴图按 Shift+C 快速复制后，在选区旁显示提示卡片（可编辑或钉住）。关闭后静默复制；点截图工具条或贴图菜单的“识别文字”仍会打开完整识别窗口（含复制为表格、原图对照）；未识别到内容时仍会提示")
+
+                        ToggleSwitch {
+                            dpr: card.dpr
+                            objectName: "captureOcrBubbleSwitch"
+                            checked: card.editor.captureOcrBubble
+                            onToggled: (on) => card.editor.captureOcrBubble = on
+                        }
+                    }
+
+                    SettingRow {
+                        id: ocrBubbleSecondsRow
+                        sub: true
+                        shown: card.editor.captureOcrBubble
+                        title: qsTr("提示卡片自动消失")
+                        description: qsTr("仅作用于上述提示卡片：点外部或切换窗口时立即消失，移开鼠标后短暂消失；点卡片上的钉住按钮可一直保持显示")
+
+                        ScopeTabs {
+                            objectName: "captureOcrBubbleSecondsTabs"
+                            readonly property var seconds: [2, 4, 0]
+                            labels: [qsTr("2 秒"), qsTr("4 秒"), qsTr("不限时")]
+                            current: Math.max(0, seconds.indexOf(card.editor.captureOcrBubbleSeconds))
+                            onActivated: (index) => card.editor.captureOcrBubbleSeconds = seconds[index]
+                        }
+                    }
+
+                    ToggleRow {
+                        key: "captureOcrMergeLines"
+                        objectName: "captureOcrMergeLinesSwitch"
+                        title: qsTr("识别出的文字自动合并换行")
+                        description: qsTr("一段话被屏幕宽度拆成的几行接回一段再显示和复制，句末、列表项和空行处仍然断开。“识别结果”窗口右上角的“合并换行”亮着，点一下看原来的换行")
+                    }
+                }
+
+                SettingsSection { // 截图翻译 (#356): the same picking, the words translated in place when it ends
+                    page: 0
+                    tab: 0
+                    width: parent.width
+                    title: qsTr("截图翻译")
+                    glyph: String.fromCharCode(0xE8C1) // Translate
+
+                    HotkeyRow {
+                        id: translateHotkeyRow
+                        objectName: "captureTranslateHotkey"
+                        title: qsTr("快捷键")
+                        description: qsTr("按下后直接拖选区域或单击窗口，松开鼠标就在原位置显示译文，没有截图工具条。Esc 或右键取消。用“翻译”插件里设好的服务。不设时可从托盘菜单或搜索“截图翻译”使用")
+                        hotkey: card.editor.captureTranslateHotkey
+                        error: card.editor.captureTranslateHotkeyError
+                        onRecorded: (hotkey) => card.editor.captureTranslateHotkey = hotkey
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 按键 ----
+
+    GroupSlot {
+        id: group1
+        group: 1
+        content: Component {
+            GroupPage {
+
+                SettingsSection { // the keys inside the capture and the editing window (#187)
+                    page: 0
+                    tab: 1
+                    width: parent.width
+                    title: qsTr("截图时")
+                    glyph: "" // Keyboard
+                    note: qsTr("截图和编辑图片时按，可以设成单个字母（如 L）。设成某个工具的字母后，那个工具改按数字键选。清除后仍可点工具条上的按钮")
+
+                    KeyRow {
+                        keyId: "Pin"
+                        capture: true
+                        title: qsTranslate("ws::capture::CaptureKeys", "贴到屏幕")
+                    }
+                    KeyRow {
+                        keyId: "Save"
+                        capture: true
+                        title: qsTranslate("ws::capture::CaptureKeys", "保存")
+                    }
+                    KeyRow { // #455
+                        keyId: "Long"
+                        capture: true
+                        title: qsTranslate("ws::capture::CaptureKeys", "长截图")
+                    }
+                    KeyRow {
+                        keyId: "Record"
+                        capture: true
+                        title: qsTranslate("ws::capture::CaptureKeys", "录屏")
+                    }
+                    KeyRow { // onto the 晾衣绳, whether or not the others hang by themselves
+                        keyId: "Hang"
+                        capture: true
+                        title: qsTranslate("ws::capture::CaptureKeys", "挂到晾衣绳")
+                    }
+                }
+
+                SettingsSection { // the keys of a pin window
+                    page: 0
+                    tab: 1
+                    width: parent.width
+                    title: qsTr("贴图窗口")
+                    glyph: "" // Pin
+                    note: qsTr("点一下贴图再按。清除后仍可从贴图的右键菜单操作")
+
+                    Repeater {
+                        model: [
+                            { id: "PinClose", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "关闭贴图") },
+                            { id: "PinCopy", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "复制") },
+                            { id: "PinSave", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "保存") },
+                            { id: "PinHang", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "挂到晾衣绳") },
+                            { id: "PinEdit", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "编辑") },
+                            { id: "PinOcr", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "识别文字") },
+                            { id: "PinOcrCopy", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "复制全部文字") },
+                            { id: "PinFormula", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "识别公式") },
+                            { id: "PinCollapseEdge", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "收到屏幕顶边") },
+                            { id: "PinCollapse", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "收起/展开") },
+                            { id: "PinTextPick", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "选取文字") },
+                            { id: "PinRotateRight", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "向右转") },
+                            { id: "PinRotateLeft", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "向左转") },
+                            { id: "PinFlipHorizontal", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "左右翻转") },
+                            { id: "PinFlipVertical", name: QT_TRANSLATE_NOOP("ws::capture::CaptureKeys", "上下翻转") }
+                        ]
+
+                        delegate: KeyRow {
+                            required property var modelData
+                            keyId: modelData.id
+                            title: qsTranslate("ws::capture::CaptureKeys", modelData.name)
+                        }
+                    }
+                }
+
+                // The keys that are not set here, as the toolbar's 全部按键 lists
+                // them (GitHub #342): those of a capture, then the editing window's own.
+                SettingsSection {
+                    page: 0
+                    tab: 1
+                    width: parent.width
+                    title: qsTr("截图时的其他按键")
+                    glyph: "" // Keyboard
+                    note: qsTr("这些按键是固定的。截图时按 ? 可在屏幕角落列出此刻能用的")
+
+                    FixedKeys {
+                        readonly property CaptureKeyList keys: CaptureKeyList {}
+                        rows: keys.rows
+                    }
+                }
+
+                SettingsSection {
+                    page: 0
+                    tab: 1
+                    width: parent.width
+                    title: qsTr("编辑图片时")
+                    glyph: "" // Edit
+                    note: qsTr("打开图片编辑时。贴图按“编辑”就在贴图上编辑：Enter 完成，Esc 关闭编辑、贴图保持原样。撤销、打码等和截图时一样")
+
+                    FixedKeys {
+                        readonly property CaptureKeyList keys: CaptureKeyList { editor: true }
+                        rows: keys.commonRows.slice(0, 2).concat(keys.editorRows) // its tool keys, then its own
+                    }
+                }
+
+                // A pin's keys that are not set above (GitHub #343), as its key card lists them with the ones set.
+                SettingsSection {
+                    page: 0
+                    tab: 1
+                    width: parent.width
+                    title: qsTr("贴图窗口里的其他按键")
+                    glyph: "" // Pin
+                    note: qsTr("这些按键是固定的。点了贴图后停下来，屏幕角落会列出它的按键，按 ? 也可以")
+
+                    FixedKeys {
+                        readonly property CaptureKeyList keys: CaptureKeyList {}
+                        rows: keys.pinRows
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 截图 ----
+
+    GroupSlot {
+        id: group2
+        group: 2
+        content: Component {
+            GroupPage {
+
+                SettingsSection {
+                    page: 0
+                    tab: 2
+                    width: parent.width
+                    title: qsTr("框选")
+                    glyph: "" // TouchPointer
+
+                    ToggleRow {
+                        key: "captureMagnifier"
+                        title: qsTr("框选时显示放大镜")
+                        description: qsTr("在指针旁放大显示像素和颜色值。关闭后，按 C 复制颜色、按 Shift 换颜色格式也一并停用。")
+                    }
+                    SettingRow { // #360: the same value Tab switches in a capture
+                        title: qsTr("框选时只检测窗口")
+                        description: qsTr("鼠标移到窗口上只框出整个窗口，不框里面的按钮、输入框等界面元素。截图时按 Tab 也能切换，下次截图沿用。")
+
+                        ToggleSwitch {
+                            dpr: card.dpr
+                            objectName: "captureWindowsOnlySwitch"
+                            checked: card.editor.captureWindowsOnly
+                            onToggled: (on) => card.editor.captureWindowsOnly = on
+                        }
+                    }
+                    ToggleRow {
+                        key: "captureControlsUia"
+                        title: qsTr("识别 WinUI 等程序里的控件")
+                        description: qsTr("自动框选设置、计算器等程序中的按钮和侧栏。Chrome、Edge、VS Code 这类 Chromium 程序不问（一问它们就打开屏幕阅读器模式），只框子窗口或整个窗口，可手动框选；管理员权限程序中的控件可能不可用。")
+                    }
+                    ToggleRow {
+                        key: "captureGridLines"
+                        title: qsTr("选区显示三分线")
+                        description: qsTr("在选区里横竖各画两条细线，把它分成九格，方便构图和对齐。只在截图界面上，不会出现在图片里；拿起标注工具时收起。")
+                    }
+                    ToggleRow {
+                        key: "captureKeepTool"
+                        title: qsTr("选好区域后直接拿起上次的工具")
+                        description: qsTr("框选完就能接着画，不用先点工具条，用的是上次拿过的标注工具。这时在选区里拖动是画，移动选区请拖它的边框；点工具条最前面的“选择”可以放下工具。")
+                    }
+                }
+
+                SettingsSection {
+                    page: 0
+                    tab: 2
+                    width: parent.width
+                    title: qsTr("复制与保存")
+                    glyph: "" // Copy
+
+                    ToggleRow {
+                        key: "captureCopyOnSelect"
+                        title: qsTr("选好就复制")
+                        description: qsTr("松开鼠标或点选窗口后立即复制并结束，不出工具条，不能标注和调整。关闭时可继续编辑，再按 Enter 复制，或按保存键保存。只想给某个键这样用，在“快捷键”分类设“截图并直接复制”。")
+                    }
+                    Repeater { // 截当前窗口 / 截当前屏幕: what each does with the picture at once
+                        model: [["captureWindowAction", qsTr("截当前窗口后"), qsTr("“截当前窗口”截的是最前面的那个窗口，不用框选。在托盘菜单“截图”里，或在搜索框输入 cap 选它；收藏后可以在 Win顺 设置里给它设快捷键。")],
+                            ["captureScreenAction", qsTr("截当前屏幕后"), qsTr("“截当前屏幕”截的是鼠标所在的整块屏幕，入口和快捷键的设法同上。选“留下标注”时停在截图界面，可以接着调整和标注。")]]
+
+                        delegate: SettingRow {
+                            id: wholeRow
+
+                            required property var modelData
+
+                            title: modelData[1]
+                            description: modelData[2]
+
+                            ScopeTabs {
+                                objectName: wholeRow.modelData[0] + "Tabs"
+                                readonly property var values: ["copy", "save", "pin", "none"]
+                                labels: [qsTr("复制"), qsTr("保存"), qsTr("贴图"), qsTr("留下标注")]
+                                current: values.indexOf(card.editor[wholeRow.modelData[0]])
+                                onActivated: (index) => card.editor[wholeRow.modelData[0]] = values[index]
+                            }
+                        }
+                    }
+                    ToggleRow {
+                        key: "capturePinOnCopy"
+                        title: qsTr("复制截图时同时贴图")
+                        description: qsTr("复制时同步贴到屏幕，也适用于“选好就复制”。只想偶尔使用，可在“鼠标”分类设置“复制并贴图”。")
+                    }
+                    ToggleRow {
+                        key: "captureCursor"
+                        title: qsTr("截图带上鼠标指针")
+                        description: qsTr("在图片中保留截图那一刻的鼠标指针，复制、保存、贴图均生效。")
+                    }
+                    SettingRow {
+                        title: qsTr("截图保存文件夹")
+                        description: card.editor.captureSaveFolder.length > 0 ? card.editor.captureSaveFolder : qsTr("系统的“屏幕截图”文件夹")
+
+                        FlatButton {
+                            dpr: card.dpr
+                            text: qsTr("使用系统默认")
+                            enabled: card.editor.captureSaveFolder.length > 0
+                            onClicked: card.editor.captureSaveFolder = ""
+                        }
+                        FlatButton {
+                            dpr: card.dpr
+                            text: qsTr("选择文件夹…")
+                            onClicked: {
+                                const chosen = card.editor.pickFolder(qsTr("选择截图保存文件夹"), card.editor.captureSaveFolder)
+                                if (chosen.length > 0) card.editor.captureSaveFolder = chosen
+                            }
+                        }
+                    }
+                    SettingRow { // the recording panel's 保存到, findable here as well
+                        objectName: "captureRecordingFolderRow"
+                        title: qsTr("录屏保存文件夹")
+                        description: card.editor.captureRecordingFolder.length > 0 ? card.editor.captureRecordingFolder
+                                                                                    : card.editor.captureRecordingDefaultFolder
+
+                        FlatButton {
+                            dpr: card.dpr
+                            text: qsTr("使用默认")
+                            enabled: card.editor.captureRecordingFolder.length > 0
+                            onClicked: card.editor.captureRecordingFolder = ""
+                        }
+                        FlatButton {
+                            dpr: card.dpr
+                            text: qsTr("选择文件夹…")
+                            onClicked: {
+                                const chosen = card.editor.pickFolder(qsTr("选择录屏保存文件夹"), card.editor.captureRecordingFolder.length > 0
+                                    ? card.editor.captureRecordingFolder : card.editor.captureRecordingDefaultFolder)
+                                if (chosen.length > 0) card.editor.captureRecordingFolder = chosen
+                            }
+                        }
+                    }
+                    ToggleRow {
+                        key: "captureHdrFile"
+                        title: qsTr("HDR 屏幕上同时保存 HDR 图片")
+                        description: qsTr("在开着 HDR 的屏幕上保存截图时，PNG 旁边再存一份同名的 .jxr，亮的地方保持原来的亮度，可用 Windows 自带的“照片”查看。复制和贴图不变。")
+                    }
+                }
+
+                SettingsSection { // 晾衣绳 (LineWindow): the screenshots just taken, at the top of the screen
+                    page: 0
+                    tab: 2
+                    width: parent.width
+                    title: qsTr("截图晾衣绳")
+                    glyph: String.fromCharCode(0xEB9F) // Picture
+
+                    SettingRow {
+                        title: qsTr("把截图挂在屏幕顶部")
+                        unlocks: [lineAutoRow, linePeekRow, lineEdgeRow, lineKeyRow, lineZoomRow, lineStyleRow, lineCountRow, lineClickRow]
+                        description: qsTr("截图挂在屏幕顶部的一根绳上，平时收在屏幕外。单击复制，拖到聊天窗口、文档或文件夹里就是图片文件，双击继续编辑，右键还有贴到屏幕、识别文字、固定等。也可以从托盘菜单的“截图晾衣绳”放下它")
+
+                        ToggleSwitch {
+                            dpr: card.dpr
+                            objectName: "captureLineSwitch"
+                            checked: card.editor.captureLine
+                            onToggled: (on) => card.editor.captureLine = on
+                        }
+                    }
+                    ToggleRow {
+                        id: lineAutoRow
+                        objectName: "captureLineAutoRow"
+                        sub: true
+                        shown: card.editor.captureLine
+                        key: "captureLineAuto"
+                        title: qsTr("复制、保存或贴图的截图也自动挂上")
+                        description: qsTr("关着时绳上只挂你送上去的图：截图或编辑时按 F4（可在“按键”里改）或点工具条上的衣架按钮，贴图上按 F4 或右键“挂到晾衣绳”，资源管理器里右键图片也有这一项。打开后每张复制、保存或贴图的截图都会自己上绳")
+                        keywords: qsTr("自动;全部;一刀切;手动;挑选;只挂;不挂;F4;auto;manual;hang").split(";")
+                        unlocks: [linePeekRow]
+                    }
+                    ToggleRow {
+                        id: linePeekRow
+                        objectName: "captureLinePeekRow"
+                        sub: true
+                        shown: card.editor.captureLine && card.editor.captureLineAuto
+                        key: "captureLinePeek"
+                        title: qsTr("自动挂上时放下来看一眼")
+                        description: qsTr("截图自动挂上时晾衣绳滑下来约 2 秒，新图挂在最右边；鼠标移上去就留住。你自己送上去的图总会放下来给你看")
+                    }
+                    ToggleRow {
+                        id: lineEdgeRow
+                        sub: true
+                        shown: card.editor.captureLine
+                        key: "captureLineEdge"
+                        title: qsTr("鼠标停在屏幕顶边中间时放下")
+                        description: qsTr("鼠标在屏幕顶边中间三分之一处停一下，晾衣绳就滑下来，移开后自动收起。只是路过、按着鼠标键或有程序全屏时不会放下")
+                        unlocks: [lineKeyRow]
+                    }
+                    SettingRow {
+                        id: lineKeyRow
+                        sub: true
+                        shown: card.editor.captureLine && card.editor.captureLineEdge
+                        title: qsTr("同时要按住的键")
+                        description: qsTr("选 Ctrl 或 Shift 后，要按住它、鼠标又停在顶边中间才放下，平时鼠标碰到顶边不会放下。放下后可以松开键")
+                        keywords: qsTr("按住;按键;误触;不想显示;Ctrl;Shift;hold;key").split(";")
+
+                        ScopeTabs {
+                            objectName: "captureLineKeyTabs"
+                            readonly property var values: ["none", "ctrl", "shift"]
+                            labels: [qsTr("不用按"), "Ctrl", "Shift"]
+                            current: Math.max(0, values.indexOf(card.editor.captureLineKey))
+                            onActivated: (index) => card.editor.captureLineKey = values[index]
+                        }
+                    }
+                    ToggleRow { // GitHub #596
+                        id: lineZoomRow
+                        sub: true
+                        shown: card.editor.captureLine
+                        key: "captureLineZoom"
+                        title: qsTr("鼠标停在图上时放大查看")
+                        description: qsTr("鼠标在绳上的某张图上停一下，就在它下方按原始大小显示这张图（屏幕放不下时缩小到放得下），移开就收起；单击、拖动和右键照常")
+                    }
+                    SettingRow {
+                        id: lineStyleRow
+                        sub: true
+                        shown: card.editor.captureLine
+                        title: qsTr("样式")
+                        description: qsTr("玻璃丝：一根透明的细线和小白夹，图片不加边框，尽量不打扰桌面；麻绳木夹：麻绳、小木夹，图片带一圈相纸白边")
+
+                        ScopeTabs {
+                            objectName: "captureLineStyleTabs"
+                            readonly property var values: ["glass", "twine"]
+                            labels: [qsTr("玻璃丝"), qsTr("麻绳木夹")]
+                            current: Math.max(0, values.indexOf(card.editor.captureLineStyle))
+                            onActivated: (index) => card.editor.captureLineStyle = values[index]
+                        }
+                    }
+                    SettingRow {
+                        id: lineClickRow
+                        sub: true
+                        shown: card.editor.captureLine
+                        title: qsTr("双击绳上的图")
+                        description: qsTr("编辑：打开编辑窗口，原来的标注还能改；贴到屏幕：钉在屏幕上，可缩放、移动；识别文字：读出图里的字。单击始终是复制，三项在右键菜单里都有")
+
+                        ScopeTabs {
+                            objectName: "captureLineClickTabs"
+                            readonly property var values: ["edit", "pin", "ocr"]
+                            labels: [qsTr("编辑"), qsTr("贴到屏幕"), qsTr("识别文字")]
+                            current: Math.max(0, values.indexOf(card.editor.captureLineDoubleClick))
+                            onActivated: (index) => card.editor.captureLineDoubleClick = values[index]
+                        }
+                    }
+                    SettingRow {
+                        id: lineCountRow
+                        sub: true
+                        shown: card.editor.captureLine
+                        title: qsTr("最多挂几张")
+                        description: qsTr("挂满后最早的一张让位给新的，右键“固定在绳上”的不会被挤掉")
+
+                        ScopeTabs {
+                            objectName: "captureLineCountTabs"
+                            readonly property var counts: [6, 12, 20]
+                            labels: [qsTr("6 张"), qsTr("12 张"), qsTr("20 张")]
+                            current: Math.max(0, counts.indexOf(card.editor.captureLineCount))
+                            onActivated: (index) => card.editor.captureLineCount = counts[index]
+                        }
+                    }
+                }
+
+                SettingsSection {
+                    page: 0
+                    tab: 2
+                    width: parent.width
+                    title: qsTr("延时与回看")
+                    glyph: "" // History
+
+                    SettingRow { // the delayed capture's seconds
+                        title: qsTr("延时截图")
+                        description: qsTr("从托盘菜单“截图 › 延时截图”开始，或截图时按 D，适合截菜单和悬停提示。再次按截图快捷键或点击倒计时可取消。")
+
+                        ScopeTabs {
+                            objectName: "captureDelayTabs"
+                            readonly property var seconds: [3, 5, 10]
+                            labels: seconds.map(s => qsTr("%1 秒").arg(s))
+                            current: seconds.indexOf(card.editor.captureDelay)
+                            onActivated: (index) => card.editor.captureDelay = seconds[index]
+                        }
+                    }
+                    SettingRow { // 之前的画面: how many captures , and . bring back
+                        title: qsTr("截图时翻看之前的画面")
+                        description: qsTr("截图时按 , 翻到上一次截图时的画面，按 . 往回翻：整个屏幕、选区和标注都恢复，可以重新框选或接着改。会在本机保存最近几次截图时的整屏画面；选“关闭”不再保存，并删除已保存的（不影响用关键词找截过的图）。")
+
+                        ScopeTabs {
+                            objectName: "captureHistoryTabs"
+                            readonly property var counts: [0, 10, 30, 100]
+                            labels: counts.map(n => n === 0 ? qsTr("关闭", "capture history") : qsTr("%1 次").arg(n))
+                            current: counts.indexOf(card.editor.captureHistoryCount)
+                            onActivated: (index) => card.editor.captureHistoryCount = counts[index]
+                        }
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 鼠标 ----
+
+    GroupSlot {
+        id: group3
+        group: 3
+        content: Component {
+            GroupPage {
+
+                SettingsSection { // what the mouse buttons do after a selection (issue #46)
+                    page: 0
+                    tab: 3
+                    width: parent.width
+                    title: qsTr("框选后的鼠标操作")
+                    glyph: "" // Mouse
+                    note: qsTr("选好区域后使用以下动作。标注时右键撤回当前笔画，其他鼠标动作暂停；Esc 可取消选区、重新框选。")
+                          + "\n" + qsTr("识别出的文字可直接复制、送到 Win顺 搜索，或用网页搜索列表中的第一个网站查询。")
+
+                    Repeater {
+                        model: [
+                            { title: qsTr("双击左键"), prop: "captureMouseDoubleLeft", withBack: false },
+                            { title: qsTr("右键"), prop: "captureMouseRight", withBack: true },
+                            { title: qsTr("中键"), prop: "captureMouseMiddle", withBack: false },
+                            { title: qsTr("侧键（后退）"), prop: "captureMouseBack", withBack: false },
+                            { title: qsTr("侧键（前进）"), prop: "captureMouseForward", withBack: false }
+                        ]
+
+                        delegate: SettingRow {
+                            id: mouseRow
+
+                            required property var modelData
+                            required property int index
+                            readonly property var choices: modelData.withBack ? card.rightChoices : card.mouseChoices
+                            readonly property string value: card.mouseValues[index]
+                            readonly property int current: choices.findIndex(c => c.value === value)
+
+                            title: modelData.title
+
+                            FlatButton {
+                                dpr: card.dpr
+                                id: pick
+                                implicitWidth: card.pickWidth
+                                text: mouseRow.current >= 0 ? mouseRow.choices[mouseRow.current].text : ""
+                                trailingGlyph: String.fromCharCode(0xE70D) // ChevronDown
+                                onClicked: pickMenu.open = !pickMenu.open
+                                onVisibleChanged: if (!visible) pickMenu.open = false
+
+                                DropMenu {
+                                    id: pickMenu
+                                    anchor: pick
+                                    entries: mouseRow.choices.map((c, i) => ({
+                                        text: c.text,
+                                        glyph: i === mouseRow.current ? String.fromCharCode(0xE73E) : "" // CheckMark
+                                    }))
+                                    onActivated: (i) => card.editor[mouseRow.modelData.prop] = mouseRow.choices[i].value
+                                }
+                            }
+                        }
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 贴图 ----
+
+    GroupSlot {
+        id: group4
+        group: 4
+        content: Component {
+            GroupPage {
+                recordingHotkey: lastPinHotkeyRow.recording || pinsHotkeyRow.recording || pinGroupHotkeyRow.recording || restoreHotkeyRow.recording || presentHotkeyRow.recording
+
+                SettingsSection {
+                    page: 0
+                    tab: 4
+                    width: parent.width
+                    title: qsTr("贴图操作")
+                    glyph: "" // Pin
+
+                    SettingRow { // what a double click on a pin does
+                        title: qsTr("双击贴图")
+                        description: qsTr("复位：回到原来的大小；关闭：贴图不要了；收起：缩成小方块，点一下再展开。贴图里的按键在“按键”分类设置")
+
+                        ScopeTabs {
+                            objectName: "capturePinClickTabs"
+                            readonly property var values: ["reset", "close", "collapse", "none"]
+                            labels: [qsTr("复位"), qsTr("关闭"), qsTr("收起"), qsTr("不做")]
+                            current: values.indexOf(card.editor.capturePinDoubleClick)
+                            onActivated: (index) => card.editor.capturePinDoubleClick = values[index]
+                        }
+                    }
+
+                    ToggleRow {
+                        key: "capturePinAutoOcr"
+                        objectName: "capturePinAutoOcrSwitch"
+                        title: qsTr("贴图后自动识别文字")
+                        description: qsTr("贴图出现后在后台识别图里的文字，鼠标移到文字上可直接拖选，按复制键复制选中文字；拖空白处或按住 Alt 仍可移动贴图。关闭后仍可按选取文字键或从右键菜单开启")
+                    }
+
+                    ToggleRow {
+                        key: "capturePinFrame"
+                        objectName: "capturePinFrameSwitch"
+                        title: qsTr("贴图带边框和阴影")
+                        description: qsTr("关闭后贴图只有图片本身，贴在原处和屏幕连成一片。单张贴图可在它的右键菜单“边框和阴影”里单独开关；收起的小块和顶边标签始终带边框")
+                    }
+
+                    ToggleRow { // #629: the pins on the screen come back after a restart
+                        key: "capturePinKeep"
+                        objectName: "capturePinKeepSwitch"
+                        title: qsTr("重启后恢复贴图")
+                        description: qsTr("Win顺 更新、重新启动或电脑重启后，屏幕上的贴图回到原来的位置、大小和分组，标注还能再编辑；关掉的贴图不会回来。贴图的图片保存在本机的插件数据里，关闭后立即删除")
+                    }
+
+                    SettingRow { // #446: recall previous captures/pins on repeated pin hotkey presses
+                        title: qsTr("连按贴图键贴出历史记录")
+                        description: qsTr("剪贴板没变化时，继续按贴图快捷键按顺序把之前截过或关掉的图贴回来，并保留标注；选“关闭”则只贴当前剪贴板或最近一张")
+
+                        ScopeTabs {
+                            objectName: "capturePinHistoryTabs"
+                            readonly property var counts: [0, 10, 20, 50]
+                            labels: counts.map(n => n === 0 ? qsTr("关闭", "pin history") : qsTr("%1 张").arg(n))
+                            current: counts.indexOf(card.editor.capturePinHistoryCount)
+                            onActivated: (index) => card.editor.capturePinHistoryCount = counts[index]
+                        }
+                    }
+
+                    SettingRow { // #446: order for recalling pin history
+                        enabled: card.editor.capturePinHistoryCount > 0
+                        title: qsTr("历史贴图恢复顺序")
+                        description: qsTr("最近关闭优先：优先找回刚关掉的贴图和最新截图；按截图时间：严格按截图先后依次贴出")
+
+                        ScopeTabs {
+                            objectName: "capturePinHistoryOrderTabs"
+                            readonly property var values: ["closed", "created"]
+                            labels: [qsTr("最近关闭优先"), qsTr("按截图时间")]
+                            current: values.indexOf(card.editor.capturePinHistoryOrder)
+                            onActivated: (index) => card.editor.capturePinHistoryOrder = values[index]
+                        }
+                    }
+                }
+
+                SettingsSection { // #451: pin groups by work context
+                    page: 0
+                    tab: 4
+                    width: parent.width
+                    title: qsTr("贴图分组")
+                    glyph: "" // Folder
+
+                    SettingRow {
+                        id: pinGroupsRow
+                        property string groupError: ""
+                        title: qsTr("分组管理")
+                        description: qsTr("为不同工作场景建立贴图分组，切换分组时只显示当前组的贴图；删除分组后，里面的贴图会安全回到“默认”分组。也可从贴图右键菜单、托盘菜单或 cap 搜索里操作")
+
+                        InputBox {
+                            id: newPinGroupInput
+                            objectName: "capturePinGroupInput"
+                            dpr: card.dpr
+                            implicitWidth: 168
+                            maximumLength: 32
+                            placeholder: qsTr("新分组名称")
+                            error: pinGroupsRow.groupError.length > 0
+                            onTextChanged: if (pinGroupsRow.groupError.length > 0) pinGroupsRow.groupError = ""
+                            onAccepted: {
+                                const err = card.editor.addPinGroup(text)
+                                pinGroupsRow.groupError = err
+                                if (err.length === 0)
+                                    text = ""
+                            }
+                        }
+                        FlatButton {
+                            objectName: "capturePinGroupAddButton"
+                            dpr: card.dpr
+                            text: qsTr("新建")
+                            enabled: newPinGroupInput.text.trim().length > 0
+                            onClicked: {
+                                const err = card.editor.addPinGroup(newPinGroupInput.text)
+                                pinGroupsRow.groupError = err
+                                if (err.length === 0)
+                                    newPinGroupInput.text = ""
+                            }
+                        }
+
+                        body: [
+                            Text {
+                                width: parent ? parent.width : 0
+                                visible: pinGroupsRow.groupError.length > 0
+                                text: pinGroupsRow.groupError
+                                color: Theme.danger
+                                font.pixelSize: Theme.fontCaption
+                                wrapMode: Text.WordWrap
+                            },
+                            Flow {
+                                width: parent ? parent.width : 0
+                                spacing: 8
+
+                                Repeater {
+                                    model: card.editor.capturePinGroups
+
+                                    Rectangle {
+                                        id: groupChip
+                                        required property var modelData
+                                        readonly property bool active: modelData.active === true
+                                        readonly property bool builtin: modelData.builtin === true
+                                        height: 28
+                                        width: chipRow.implicitWidth + 16
+                                        radius: Theme.controlRadius
+                                        color: active ? Theme.accentFill : chipArea.containsMouse ? Theme.hover : Theme.card
+                                        border.width: active ? 0 : Theme.edge(card.dpr)
+                                        border.color: Theme.cardBorder
+
+                                        MouseArea {
+                                            id: chipArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: card.editor.selectPinGroup(groupChip.modelData.id)
+                                        }
+
+                                        Row {
+                                            id: chipRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: groupChip.modelData.name
+                                                color: groupChip.active ? Theme.accentText : Theme.text
+                                                font.pixelSize: Theme.fontCaption
+                                                font.weight: groupChip.active ? Font.DemiBold : Font.Normal
+                                            }
+                                            Item {
+                                                visible: !groupChip.builtin
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: 16
+                                                height: 16
+
+                                                Glyph {
+                                                    anchors.centerIn: parent
+                                                    glyph: "" // Cancel
+                                                    size: 12
+                                                    color: groupChip.active ? Theme.accentText
+                                                         : removeArea.containsMouse ? Theme.danger : Theme.subtext
+                                                }
+                                                MouseArea {
+                                                    id: removeArea
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: (mouse) => {
+                                                        mouse.accepted = true
+                                                        card.editor.removePinGroup(groupChip.modelData.id)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: allGroupsChip
+                                    visible: card.editor.capturePinGroups.length > 1
+                                    readonly property bool active: card.editor.capturePinGroupsShowAll
+                                    height: 28
+                                    width: allChipText.implicitWidth + 20
+                                    radius: Theme.controlRadius
+                                    color: active ? Theme.accentFill : allChipArea.containsMouse ? Theme.hover : Theme.card
+                                    border.width: active ? 0 : Theme.edge(card.dpr)
+                                    border.color: Theme.cardBorder
+
+                                    Text {
+                                        id: allChipText
+                                        anchors.centerIn: parent
+                                        text: qsTr("显示全部")
+                                        color: allGroupsChip.active ? Theme.accentText : Theme.text
+                                        font.pixelSize: Theme.fontCaption
+                                        font.weight: allGroupsChip.active ? Font.DemiBold : Font.Normal
+                                    }
+                                    MouseArea {
+                                        id: allChipArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: card.editor.selectPinGroup("*")
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+
+                SettingsSection {
+                    page: 0
+                    tab: 4
+                    width: parent.width
+                    title: qsTr("快捷键")
+                    glyph: "" // Keyboard
+
+                    HotkeyRow {
+                        id: lastPinHotkeyRow
+                        objectName: "capturePinImageHotkey"
+                        title: qsTr("贴图的快捷键")
+                        description: qsTr("优先贴剪贴板里的图片或文字；连续按下会按顺序贴出之前的历史截图与贴图（并保留标注）。截图时按它直接贴出选区，可以和“截图时 › 贴到屏幕”设成同一个键。不设时仍可从托盘菜单操作")
+                        hotkey: card.editor.captureLastPinHotkey
+                        error: card.editor.captureLastPinHotkeyError
+                        onRecorded: (hotkey) => card.editor.captureLastPinHotkey = hotkey
+                    }
+                    HotkeyRow {
+                        id: pinsHotkeyRow
+                        title: qsTr("隐藏 / 显示全部贴图的快捷键")
+                        description: qsTr("按一下藏起所有贴图，再按一下放回来；新贴一张图时也会放回来。不设就只能从托盘菜单或贴图的右键菜单操作")
+                        hotkey: card.editor.capturePinsHotkey
+                        error: card.editor.capturePinsHotkeyError
+                        onRecorded: (hotkey) => card.editor.capturePinsHotkey = hotkey
+                    }
+                    HotkeyRow { // #451: cycle pin groups
+                        id: pinGroupHotkeyRow
+                        objectName: "capturePinGroupHotkey"
+                        title: qsTr("切换贴图分组的快捷键")
+                        description: qsTr("按一下依次切换贴图分组，只显示当前分组的贴图；不设时仍可从贴图右键菜单、托盘菜单或 cap 搜索切换")
+                        hotkey: card.editor.capturePinGroupHotkey
+                        error: card.editor.capturePinGroupHotkeyError
+                        onRecorded: (hotkey) => card.editor.capturePinGroupHotkey = hotkey
+                    }
+                    HotkeyRow {
+                        id: restoreHotkeyRow
+                        title: qsTr("找回穿透贴图的快捷键")
+                        description: qsTr("设成“鼠标穿透”的贴图点不到时，按它让所有贴图都能点；平时按住 Ctrl 把鼠标放上去也行")
+                        hotkey: card.editor.capturePinsRestoreHotkey
+                        error: card.editor.capturePinsRestoreHotkeyError
+                        onRecorded: (hotkey) => card.editor.capturePinsRestoreHotkey = hotkey
+                    }
+                    HotkeyRow { // the presenter (#189)
+                        id: presentHotkeyRow
+                        objectName: "capturePresentHotkey"
+                        title: qsTr("演示 / 白板的快捷键")
+                        description: qsTr("在屏幕上直接画、用激光笔指，W/K 切白板黑板，Esc 让鼠标去操作下面的程序；画的时候再按一次结束。录屏或共享时请选显示器采集或共享整个屏幕")
+                        hotkey: card.editor.capturePresentHotkey
+                        error: card.editor.capturePresentHotkeyError
+                        onRecorded: (hotkey) => card.editor.capturePresentHotkey = hotkey
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 打码 ----
+
+    GroupSlot {
+        id: group5
+        group: 5
+        content: Component {
+            GroupPage {
+
+                SettingsSection { // smart redaction (4.1)
+                    page: 0
+                    tab: 5
+                    width: parent.width
+                    title: qsTr("智能打码")
+                    glyph: "" // Admin (shield)
+                    note: qsTr("在打码工具里点“智能打码”（或按 Shift+B），自动找出图里的手机号、身份证号、银行卡号、邮箱、密钥和密码、本机用户名，一次全部盖住，Ctrl+Z 一次撤销。识别在本机完成，图和文字都不会发出去；自动找的可能有漏，发出去前再看一眼")
+
+                    ToggleRow {
+                        key: "captureSmartPrescan"
+                        title: qsTr("框选后自动识别")
+                        description: qsTr("选好区域停一会儿，就在后台找要打码的内容，找到了在工具条边上提示“发现 N 处”。关掉后，点“智能打码”时才识别")
+                    }
+                    ToggleRow {
+                        key: "captureSmartIpMac"
+                        title: qsTr("也打码 IP 和 MAC 地址")
+                    }
+                    ToggleRow {
+                        key: "captureSmartAllText"
+                        title: qsTr("把所有文字都打码")
+                        description: qsTr("点“智能打码”就盖住图里每一行字")
+                    }
+                    SettingRow { // the user's own words
+                        title: qsTr("我自己的词")
+                        description: qsTr("图里出现这些词就打码，用逗号隔开，比如项目代号、客户名")
+
+                        InputBox {
+                            dpr: card.dpr
+                            id: wordsBox
+                            objectName: "captureSmartWords"
+                            width: 220
+                            text: card.editor.captureSmartWords
+                            maximumLength: 400
+                            function commit() {
+                                card.editor.captureSmartWords = text
+                                text = Qt.binding(() => card.editor.captureSmartWords)
+                            }
+                            onAccepted: commit()
+                            onEditingFinished: commit()
+                        }
+                    }
+                }
+
+            }
+        }
+    }
+
+    // ---- 工具条 ----
+
+    GroupSlot {
+        id: group6
+        group: 6
+        content: Component {
+            GroupPage {
+
+                SettingsSection { // which action buttons the toolbar shows (#57)
+                    page: 0
+                    tab: 6
+                    width: parent.width
+                    title: qsTr("工具条上的按钮")
+                    glyph: "" // ViewAll
+                    note: qsTr("下面就是截图时的工具条，上面一行靠近选区。按住按钮拖动可以换位置，也能拖到另一行；点一下隐藏或显示，隐藏后快捷键仍可使用。识别文字没有快捷键，隐藏后可在“鼠标”分类设置动作。")
+
+                    SettingRow { // #589: looked for here by who turned 选好就复制 on and then found no toolbar
+                        objectName: "captureToolbarNeverShown"
+                        shown: card.editor.captureCopyOnSelect
+                        title: qsTr("现在截图时不会出现工具条")
+                        description: qsTr("“选好就复制”开着：松开鼠标或点选窗口就直接复制并结束。要用工具条标注，先把它关掉。")
+
+                        FlatButton {
+                            dpr: card.dpr
+                            objectName: "captureToolbarCopyOnSelectOff"
+                            text: qsTr("关闭“选好就复制”")
+                            onClicked: card.editor.captureCopyOnSelect = false
+                        }
+                    }
+
+                    SettingRow { // (#57, #579)
+                        title: qsTr("按钮的顺序和显示")
+
+                        FlatButton {
+                            dpr: card.dpr
+                            objectName: "captureToolbarReset"
+                            visible: card.editor.captureToolbarChanged
+                            flat: true
+                            text: qsTr("恢复默认")
+                            onClicked: card.editor.resetCaptureToolbar()
+                        }
+                    }
+                    Item {
+                        width: parent ? parent.width : 0
+                        implicitHeight: toolbarEditor.implicitHeight + 24
+
+                        CaptureToolbarEditor {
+                            id: toolbarEditor
+                            objectName: "captureToolbarEditor"
+                            x: 18
+                            y: 12
+                            width: parent.width - 36
+                            dpr: card.dpr
+                            order: card.editor.captureToolbarOrder
+                            hidden: card.hiddenButtons
+                            onMoved: (order) => card.editor.captureToolbarOrder = order
+                            onToggled: (id, shown) => card.setButtonShown(id, shown)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,360 @@
+#include "NameSearch.h"
+#include "Query.h"
+#include "AppCatalog.h"
+
+#include <QTest>
+#include <algorithm>
+
+using namespace ws;
+using namespace Qt::StringLiterals;
+
+class QuerySyntaxTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void matching_data()
+    {
+        QTest::addColumn<QString>("query");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("expected");
+        QTest::newRow("and-before-or") << u"report | summary 2024"_s << u"summary 2023.pdf"_s << false;
+        QTest::newRow("or-first") << u"report | summary 2024"_s << u"report 2023.pdf"_s << true;
+        QTest::newRow("or-second") << u"report | summary 2024"_s << u"summary 2024.pdf"_s << true;
+        QTest::newRow("quoted-pipe") << u"\"a | b\""_s << u"a | b.txt"_s << true;
+        QTest::newRow("extension-pipe") << u"ext:png|mp4"_s << u"clip.mp4"_s << true;
+        QTest::newRow("prefix") << u"^IMG"_s << u"IMG_123.png"_s << true;
+        QTest::newRow("prefix-no") << u"^IMG"_s << u"MY_IMG.png"_s << false;
+        QTest::newRow("suffix") << u".pdf$"_s << u"report.pdf.bak"_s << false;
+        QTest::newRow("whole-name") << u"^readme.md$"_s << u"README.md"_s << true;
+        QTest::newRow("no-pinyin-anchor") << u"^baogao"_s << u"报告.md"_s << false;
+        QTest::newRow("regex") << u"regex:^IMG_\\d+\\.(jpg|png)$"_s << u"img_012.PNG"_s << true;
+        QTest::newRow("re-alias") << u"re:^IMG_\\d+\\.(jpg|png)$"_s << u"img_012.PNG"_s << true;
+        QTest::newRow("re-uppercase") << u"RE:^IMG_\\d+\\.(jpg|png)$"_s << u"IMG_a.png"_s << false;
+        QTest::newRow("re-negative") << u"*.png !re:^temp"_s << u"temp123.png"_s << false;
+        QTest::newRow("re-space") << u"re:\"^annual report\\.pdf$\""_s << u"Annual Report.pdf"_s << true;
+        QTest::newRow("quoted-re-is-literal") << u"\"re:[\""_s << u"re:[.txt"_s << true;
+        QTest::newRow("regex-not-number") << u"regex:^IMG_\\d+\\.(jpg|png)$"_s << u"IMG_a.png"_s << false;
+        QTest::newRow("regex-case-escape") << u"regex:^\\D+$"_s << u"abc.png"_s << true;
+        QTest::newRow("regex-negative") << u"*.png !regex:^temp"_s << u"temp123.png"_s << false;
+        QTest::newRow("regex-space") << u"regex:\"^annual report\\.pdf$\""_s << u"Annual Report.pdf"_s << true;
+        QTest::newRow("quoted-regex-is-literal") << u"\"regex:[\""_s << u"regex:[.txt"_s << true;
+        QTest::newRow("empty-quote-before-regex") << u"\"\" regex:^\\D+$"_s << u"abc.png"_s << true;
+        QTest::newRow("empty-anchored") << u"^$"_s << u"file.txt"_s << false;
+        QTest::newRow("old-pinyin") << u"bg !draft"_s << u"报告.txt"_s << true;
+        QTest::newRow("program-initials") << u"hsm"_s << u"HiBit Startup Manager.exe"_s << true;
+        QTest::newRow("shortcut-initials") << u"hsm"_s << u"HiBit Startup Manager.lnk"_s << true;
+        QTest::newRow("camel-initials") << u"vsc"_s << u"VisualStudioCode.exe"_s << true;
+        QTest::newRow("initials-in-order") << u"hms"_s << u"HiBit Startup Manager.exe"_s << false;
+        QTest::newRow("initials-not-subsequence") << u"hsm"_s << u"Highstream.exe"_s << false;
+        QTest::newRow("initials-not-document") << u"hsm"_s << u"HiBit Startup Manager.txt"_s << false;
+        QTest::newRow("initials-filter") << u"hsm ext:exe"_s << u"HiBit Startup Manager.exe"_s << true;
+        QTest::newRow("initials-regex-literal") << u"re:^hsm"_s << u"HiBit Startup Manager.exe"_s << false;
+        QTest::newRow("empty-regex-match") << u"regex:.*"_s << u"anything.txt"_s << true;
+    }
+
+    void matching()
+    {
+        QFETCH(QString, query);
+        QFETCH(QString, name);
+        QFETCH(bool, expected);
+        const auto parsed = parseQuery(query);
+        QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+        QCOMPARE(NameMatcher(parsed).matchPath(u"D:\\work\\"_s + name, false) >= 0, expected);
+    }
+
+    // The search box's regex mode (Ctrl+R): every term a regex.
+    void regexMode_data()
+    {
+        QTest::addColumn<QString>("query");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("expected");
+        QTest::newRow("whole") << u"^IMG_\\d{4}\\.(jpg|png)$"_s << u"img_2024.PNG"_s << true;
+        QTest::newRow("whole-no") << u"^IMG_\\d{4}\\.(jpg|png)$"_s << u"IMG_24.png"_s << false;
+        QTest::newRow("two-terms") << u"^IMG \\d{3}"_s << u"IMG_123.png"_s << true;
+        QTest::newRow("two-terms-no") << u"^IMG \\d{3}"_s << u"IMG_12.png"_s << false;
+        QTest::newRow("case") << u"(?-i)^IMG"_s << u"img_1.png"_s << false;
+        QTest::newRow("case-yes") << u"(?-i)^IMG"_s << u"IMG_1.png"_s << true;
+        QTest::newRow("ext") << u"^a\\d ext:txt"_s << u"a1.txt"_s << true;
+        QTest::newRow("ext-no") << u"^a\\d ext:txt"_s << u"a1.md"_s << false;
+        QTest::newRow("negated") << u"\\.png$ !^temp"_s << u"temp1.png"_s << false;
+        QTest::newRow("or") << u"^a\\d$ | ^b"_s << u"b.txt"_s << true;
+        QTest::newRow("quoted-space") << u"\"^annual report\""_s << u"Annual Report.pdf"_s << true;
+        QTest::newRow("no-pinyin") << u"bg"_s << u"报告.txt"_s << false;
+        QTest::newRow("backslash-not-path") << u"\\d+\\.log$"_s << u"run12.log"_s << true;
+    }
+
+    void regexMode()
+    {
+        QFETCH(QString, query);
+        QFETCH(QString, name);
+        QFETCH(bool, expected);
+        const auto parsed = parseQuery(query, true);
+        QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+        QCOMPARE(NameMatcher(parsed).matchPath(u"D:\\work\\"_s + name, false) >= 0, expected);
+        QVERIFY(parseQuery(u"a["_s, true).error.size() > 0);
+    }
+
+    // GitHub #411: what every match must contain, looked for before the
+    // expression runs; nothing when that is not sure.
+    void regexLiteral_data()
+    {
+        QTest::addColumn<QString>("pattern");
+        QTest::addColumn<QString>("literal");
+        QTest::newRow("tail") << u"disk.*"_s << u"disk"_s;
+        QTest::newRow("anchored") << u"^IMG_\\d+"_s << u"img_"_s;
+        QTest::newRow("escaped-dot") << u"\\.pdf$"_s << u".pdf"_s;
+        QTest::newRow("escaped-run") << u"file\\.txt"_s << u"file.txt"_s;
+        QTest::newRow("optional-char") << u"colou?r"_s << u"colo"_s;
+        QTest::newRow("optional-star") << u"abc*d"_s << u"ab"_s;
+        QTest::newRow("counted") << u"x{2}yz"_s << u"yz"_s;
+        QTest::newRow("counted-none") << u"ab{0,2}"_s << u"a"_s;
+        QTest::newRow("class") << u"[abc]+def"_s << u"def"_s;
+        QTest::newRow("class-bracket") << u"[]x]+def"_s << u"def"_s;
+        QTest::newRow("group-alternatives") << u"img(jpg|png)$"_s << u"img"_s;
+        QTest::newRow("han") << u"报告\\d+"_s << u"报告"_s;
+        QTest::newRow("top-alternative") << u"abc|def"_s << QString();
+        QTest::newRow("inline-option") << u"(?-i)^IMG"_s << QString();
+        QTest::newRow("hex") << u"\\x41bc"_s << QString();
+        QTest::newRow("backreference") << u"(a)\\1bc"_s << QString();
+        QTest::newRow("cased-not-ascii") << u"Ä\\w"_s << QString();
+        QTest::newRow("only-classes") << u"\\d{4}"_s << QString();
+    }
+
+    void regexLiteral()
+    {
+        QFETCH(QString, pattern);
+        QFETCH(QString, literal);
+        const auto parsed = parseQuery(pattern, true);
+        QVERIFY2(parsed.error.isEmpty(), qPrintable(parsed.error));
+        QCOMPARE(parsed.terms.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(parsed.terms.front().literal), literal);
+    }
+
+    void regexModeInIndex()
+    {
+        FileIndex index;
+        const auto root = index.addRoot("T:");
+        const auto upper = index.add(root, "IMG_1.png", 0);
+        index.add(root, "img_2.png", 0);
+        WorkerPool pool(2);
+        const auto lock = index.readLock();
+        const auto output = searchNames(index, NameMatcher(parseQuery(u"(?-i)^IMG_\\d"_s, true)), {.limit = 20}, pool, {});
+        QCOMPARE(output.totalMatches, std::size_t(1));
+        QCOMPARE(output.hits.front().id, upper);
+    }
+
+    void programInitialsInIndexAndApps()
+    {
+        FileIndex index;
+        const auto root = index.addRoot("T:");
+        const auto program = index.add(root, "HiBit Startup Manager.exe", 0);
+        index.add(root, "HiBit Startup Manager.txt", 0);
+        index.add(root, "Highstream.exe", 0);
+        WorkerPool pool(2);
+        const auto query = parseQuery(u"hsm"_s);
+        {
+            const auto lock = index.readLock();
+            const auto output = searchNames(index, NameMatcher(query), {.limit = 20}, pool, {});
+            QCOMPARE(output.totalMatches, std::size_t(1));
+            QCOMPARE(output.hits.front().id, program);
+        }
+        AppInfo app;
+        app.name = u"HiBit Startup Manager"_s;
+        app.id = u"test.hibit"_s;
+        app.target = u"T:\\HiBit Startup Manager.exe"_s;
+        app.prepare();
+        const auto found = searchApps({app}, query, NameMatcher(query), {});
+        QCOMPARE(found.size(), std::size_t(1));
+    }
+
+    void invalidQueries()
+    {
+        for (const auto& text : {u"regex:["_s, u"regex:"_s, u"re:["_s, u"re:"_s, u"report |"_s, u"| report"_s, u"a | | b"_s, u"\"\" regex:["_s}) {
+            const auto query = parseQuery(text);
+            QVERIFY2(!query.error.isEmpty(), qPrintable(text));
+            QVERIFY(!query.isEmpty());
+            QVERIFY(NameMatcher(query).matchPath(u"D:\\report.txt"_s, false) < 0);
+        }
+    }
+
+    void branchMetadataAndFolderCaches()
+    {
+        FileIndex index;
+        const auto root = index.addRoot("T:");
+        const auto docs = index.add(root, "docs", EntryFlag::Directory);
+        const auto images = index.add(root, "images", EntryFlag::Directory);
+        const auto large = index.add(docs, "report.pdf", 0);
+        const auto small = index.add(docs, "tiny.pdf", 0);
+        const auto photo = index.add(images, "report.png", 0);
+        index.setSize(large, packSize(2 * 1024 * 1024));
+        index.setSize(small, packSize(1024));
+        const auto query = parseQuery(u"ext:pdf size:>1mb | images report"_s);
+        QVERIFY(query.hasFilters());
+        WorkerPool pool(2);
+        const auto lock = index.readLock();
+        const auto output = searchNames(index, NameMatcher(query), {.limit = 20}, pool, {});
+        QCOMPARE(output.totalMatches, std::size_t(2));
+        QVERIFY(std::ranges::any_of(output.hits, [&](const auto& hit) { return hit.id == large; }));
+        QVERIFY(std::ranges::any_of(output.hits, [&](const auto& hit) { return hit.id == photo; }));
+        QVERIFY(std::ranges::none_of(output.hits, [&](const auto& hit) { return hit.id == small; }));
+    }
+
+    void typeKeywordPosition_data()
+    {
+        QTest::addColumn<QString>("query");
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<int>("type");
+        QTest::newRow("leading") << u":folder 报告"_s << u"报告"_s << -2;
+        QTest::newRow("suffix") << u"down :folder"_s << u"down"_s << -2;
+        QTest::newRow("trailing-colon") << u"folder: 报告"_s << u"报告"_s << -2;
+        QTest::newRow("trailing-both") << u"down folder:"_s << u"down"_s << -2;
+        QTest::newRow("middle") << u"annual :pic report"_s << u"annual report"_s << 0;
+        QTest::newRow("case") << u"report PIC:"_s << u"report"_s << 0;
+        QTest::newRow("quoted") << u"\":folder\""_s << u"\":folder\""_s << -1;
+        QTest::newRow("unclosed-quote") << u"\"report :folder"_s << u"\"report :folder"_s << -1;
+        QTest::newRow("quoted-words") << u"\"annual report\" :folder"_s << u"\"annual report\""_s << -2;
+        QTest::newRow("unknown") << u"report :unknown"_s << u"report :unknown"_s << -1;
+        QTest::newRow("drive") << u"C:"_s << u"C:"_s << -1;
+        QTest::newRow("path") << u"C:\\work\\folder:"_s << u"C:\\work\\folder:"_s << -1;
+        QTest::newRow("empty") << QString() << QString() << -1;
+        // The colon a Chinese input method types (GitHub #599).
+        QTest::newRow("wide-leading") << u"：folder 报告"_s << u"报告"_s << -2;
+        QTest::newRow("wide-trailing") << u"报告 pic："_s << u"报告"_s << 0;
+        QTest::newRow("wide-alone") << u"PIC："_s << QString() << 0;
+        QTest::newRow("wide-quoted") << u"\"：folder\""_s << u"\"：folder\""_s << -1;
+        QTest::newRow("wide-unknown") << u"报告："_s << u"报告："_s << -1;
+        QTest::newRow("wide-in-a-name") << u"报告：pic"_s << u"报告：pic"_s << -1;
+        QTest::newRow("colon-alone") << u"："_s << u"："_s << -1;
+    }
+
+    void typeKeywordPosition()
+    {
+        QFETCH(QString, query);
+        QFETCH(QString, words);
+        QFETCH(int, type);
+        const FileTypes types {{u"图片"_s, {u"png"_s}, u"pictures"_s, u"pic"_s},
+            {u"视频"_s, {u"mp4"_s}, u"videos"_s, u"video"_s}};
+        const auto result = splitFileTypeQuery(query, types, u"folder");
+        QCOMPARE(result.words, words);
+        QCOMPARE(result.type.value_or(-1), type);
+    }
+
+    // 名称 in the panel's filters (GitHub #457): the three boxes as a condition.
+    void nameConditionFromItsBoxes()
+    {
+        QCOMPARE(nameCondition({}, u"  "_s, u"\"\""_s), QString());
+        const auto finds = [](const QString& condition, const char* name) {
+            const ParsedQuery q = parseQuery(condition);
+            if (!q.error.isEmpty() || q.terms.empty())
+                return false;
+            const QString text = QString::fromUtf8(name);
+            return std::ranges::all_of(q.terms, [&](const QueryTerm& term) {
+                return term.regex && term.expression.match(text).hasMatch() != term.negated;
+            });
+        };
+        const QString starts = nameCondition(u"IMG_2026"_s, {}, {});
+        QVERIFY(finds(starts, "img_20260101.jpg")); // any case
+        QVERIFY(!finds(starts, "my IMG_2026.jpg"));
+        // Spaces and what a regular expression would read otherwise are the name's own.
+        const QString spaced = nameCondition(u" 年度 报告 (终"_s, {}, {});
+        QVERIFY(finds(spaced, "年度 报告 (终稿).docx"));
+        QVERIFY(!finds(spaced, "年度报告 (终稿).docx"));
+        // The end: before the extension, or with it.
+        const QString ends = nameCondition({}, u"终稿"_s, {});
+        QVERIFY(finds(ends, "报告终稿.docx"));
+        QVERIFY(finds(ends, "报告终稿"));
+        QVERIFY(!finds(ends, "终稿报告.docx"));
+        QVERIFY(!finds(ends, "报告终稿.tar.gz"));
+        QVERIFY(finds(nameCondition({}, u".tar.gz"_s, {}), "报告终稿.tar.gz"));
+        QVERIFY(finds(nameCondition({}, u".DOCX"_s, {}), "报告.docx"));
+        QVERIFY(!finds(nameCondition({}, u".doc"_s, {}), "报告.docx"));
+        // Not these words, none of them; "!" typed out of habit means the same.
+        const QString lacks = nameCondition({}, {}, u"草稿  !副本 a.b"_s);
+        QCOMPARE(parseQuery(lacks).terms.size(), 3u);
+        QVERIFY(finds(lacks, "报告.docx"));
+        QVERIFY(!finds(lacks, "报告草稿.docx"));
+        QVERIFY(!finds(lacks, "报告 - 副本.docx"));
+        QVERIFY(!finds(lacks, "A.B.txt"));
+        QVERIFY(finds(lacks, "axb.txt")); // the dot is a dot
+        // All three at once, quotes dropped.
+        const QString all = nameCondition(u"\"报告\""_s, u"v2"_s, u"草稿"_s);
+        QCOMPARE(parseQuery(all).terms.size(), 3u);
+        QVERIFY(finds(all, "报告_v2.pdf"));
+        QVERIFY(!finds(all, "报告草稿_v2.pdf"));
+        QVERIFY(!finds(all, "报告_v3.pdf"));
+    }
+
+    // Quick filters named by keyword among what is typed (splitQuickFilterQuery).
+    void quickFilterKeywords()
+    {
+        const QuickFilters filters {{u"排除回收站"_s, u"!$RECYCLE.BIN\\"_s, u"nobin"_s}, {u"大 PDF"_s, u"ext:pdf size:>10mb"_s, u"bigpdf"_s},
+            {u"没有前缀"_s, u"ext:txt"_s, {}}};
+        const auto split = [&](const QString& text) { return splitQuickFilterQuery(text, filters); };
+        QCOMPARE(split(u":nobin 报告"_s).words, u"报告"_s);
+        QCOMPARE(split(u":nobin 报告"_s).filters, (QList<int> {0}));
+        QCOMPARE(split(u"报告 NoBin:"_s).words, u"报告"_s); // after, any case
+        QCOMPARE(split(u"报告 NoBin:"_s).filters, (QList<int> {0}));
+        // Several, anywhere, each once; the words between as typed.
+        const auto both = split(u":bigpdf 年度  报告 :nobin :bigpdf"_s);
+        QCOMPARE(both.filters, (QList<int> {1, 0}));
+        QCOMPARE(both.words, u"年度  报告"_s);
+        // Alone: nothing left to find by.
+        QCOMPARE(split(u":nobin"_s).words, QString());
+        QCOMPARE(split(u":nobin"_s).filters, (QList<int> {0}));
+        // The rest of the syntax stays for the query: a kind of file's keyword, ext:, a drive, a path.
+        QCOMPARE(split(u":nobin :pic 报告 ext:pdf"_s).words, u":pic 报告 ext:pdf"_s);
+        QCOMPARE(split(u"D:\\My Files\\ 报告 :nobin"_s).words, u"D:\\My Files\\ 报告"_s);
+        for (const QString& plain : {u"报告"_s, u"\":nobin\" 报告"_s, u":unknown 报告"_s, u"nobin 报告"_s, u"C: 报告"_s, u"a:nobin"_s, u":"_s, QString()}) {
+            QCOMPARE(split(plain).words, plain);
+            QVERIFY(split(plain).filters.isEmpty());
+        }
+        // The colon a Chinese input method types (GitHub #599), before or after.
+        QCOMPARE(split(u"：nobin 报告 bigpdf："_s).filters, (QList<int> {0, 1}));
+        QCOMPARE(split(u"：nobin 报告 bigpdf："_s).words, u"报告"_s);
+        QVERIFY(split(u"报告：nobin"_s).filters.isEmpty());
+        // No filter has a keyword: nothing is one.
+        QVERIFY(splitQuickFilterQuery(u":nobin 报告"_s, {{u"排除回收站"_s, u"!$RECYCLE.BIN\\"_s, {}}}).filters.isEmpty());
+        // With the kinds of file: both read, in either order.
+        const FileTypes types {{u"图片"_s, {u"png"_s}, u"pictures"_s, u"pic"_s}};
+        const auto kind = splitFileTypeQuery(split(u":pic :nobin 报告"_s).words, types, u"folder");
+        QCOMPARE(kind.type.value_or(-1), 0);
+        QCOMPARE(kind.words, u"报告"_s);
+    }
+
+    // GitHub #599: a space typed right after a keyword puts its colon in.
+    void keywordThenSpace()
+    {
+        const FileTypes types {{u"图片"_s, {u"png"_s}, u"pictures"_s, u"pic"_s}, {u"没有前缀"_s, {u"txt"_s}, {}, {}}};
+        const QuickFilters filters {{u"排除回收站"_s, u"!$RECYCLE.BIN\\"_s, u"nobin"_s}, {u"没有前缀"_s, u"ext:txt"_s, {}}};
+        const auto completed = [&](const QString& text) { return keywordCompleted(text, types, u"folder", filters); };
+        QCOMPARE(completed(u"pic"_s), u"pic: "_s);
+        QCOMPARE(completed(u"PIC"_s), u"PIC: "_s); // as typed
+        QCOMPARE(completed(u"folder"_s), u"folder: "_s);
+        QCOMPARE(completed(u"nobin"_s), u"nobin: "_s);
+        // What it becomes is read as that kind, nothing left to find by.
+        QCOMPARE(splitFileTypeQuery(completed(u"pic"_s), types, u"folder").type.value_or(-1), 0);
+        QCOMPARE(splitFileTypeQuery(completed(u"pic"_s), types, u"folder").words, QString());
+        QCOMPARE(splitQuickFilterQuery(completed(u"nobin"_s), filters).filters, (QList<int> {0}));
+        // Anything else: the space is a space.
+        for (const QString& plain : {QString(), u"pi"_s, u"pics"_s, u"pic "_s, u" pic"_s, u"my pic"_s, u"pic:"_s, u":pic"_s, u"报告"_s,
+                 u"\"pic\""_s, QString(40, u'a')})
+            QVERIFY2(completed(plain).isEmpty(), qPrintable(plain));
+        QVERIFY(keywordCompleted(u"folder", types, {}, filters).isEmpty()); // the folders' keyword switched off
+    }
+
+    void multipleTypePrefixes()
+    {
+        const FileTypes types {{u"图片"_s, {u"png"_s}, u"pictures"_s, u"pic"_s},
+            {u"视频"_s, {u"mp4"_s}, u"videos"_s, u"video"_s}};
+        const auto query = splitFileTypeQuery(u":pic,video 测试"_s, types, u"folder");
+        QCOMPARE(query.words, u"测试"_s);
+        QCOMPARE(query.types, (QList<int>{0, 1}));
+        const auto suffix = splitFileTypeQuery(u"测试 pic,video:"_s, types, u"folder");
+        QCOMPARE(suffix.words, u"测试"_s);
+        QCOMPARE(suffix.types, (QList<int>{0, 1}));
+        QVERIFY(!splitFileTypeQuery(u":pic,unknown 测试"_s, types, u"folder").type);
+    }
+};
+
+QTEST_GUILESS_MAIN(QuerySyntaxTest)
+#include "tst_querysyntax.moc"

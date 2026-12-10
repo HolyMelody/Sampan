@@ -1,0 +1,12 @@
+# WinShunLite: file search only. The wscore engine (index, pinyin, content
+# search) with a plain Win32 box: no Qt Gui, no QML, so the process stays
+# small. Index chunks spill into mapped files (IndexService::Options::
+# indexPrivateBudget) instead of private memory.
+qt_add_executable(WinShunLite WIN32
+    main.cpp
+    LiteApp.h LiteApp.cpp
+    LiteSettings.h LiteSettings.cpp
+    LiteWindow.h LiteWindow.cpp)
+target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32)
+target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON)

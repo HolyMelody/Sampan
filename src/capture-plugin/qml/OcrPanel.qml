@@ -1,0 +1,836 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import WinShun
+
+// The words read from a capture or a pin (识别文字, CaptureOcr): beside the
+// picture, one window used again each time. The text can be selected and
+// edited before it goes anywhere: 复制全部 puts it on the clipboard (into
+// the history), 用它搜索 takes the selection, else all of it, as one line
+// into the launcher's search box, 网页搜索 into the default web search.
+// 翻译 (GitHub #191) puts their translation under them, the window taller
+// by that part: the translate plugin's, asked through Win顺; its ✕ closes
+// that part again. All of these stand in one bar over the words, by which
+// the window is dragged; the window is as high as its words, three lines
+// at least. Esc or ✕ closes the window; so does Ctrl+C with
+// nothing selected, all the words copied (Ctrl+Enter: the selection, else all).
+//
+// Words read from a picture have it at their left (原图对照, the header's
+// button puts it away; kept for next time): fitted, Ctrl+wheel or its
+// percentage makes it larger. The two go together (CaptureOcr, OcrTextMap):
+// what is selected in the words is marked on the picture, and a drag over
+// the picture's words selects them at the right, as in a text: a double
+// click a word, Shift+click up to there. Ctrl+C then copies the selection.
+Window {
+    id: window
+
+    required property CaptureOcr ocr
+    required property WindowFrame frame
+
+    readonly property int padding: 16
+    readonly property real dpr: Screen.devicePixelRatio
+
+    function onPixel(v) { return Math.round(v * dpr) / dpr }
+
+    // The picture beside the words: wanted (the header's button, kept by the
+    // application), and there is one.
+    property bool pictureWanted: true
+    readonly property bool pictureShown: pictureWanted && ocr.pictureSize.width > 0 && ocr.pictureSize.height > 0
+    // Its own size here: one of its pixels on one of the screen's.
+    readonly property size natural: Qt.size(ocr.pictureSize.width / dpr, ocr.pictureSize.height / dpr)
+    readonly property int pictureMargin: 12
+    // Its part of the window: as wide and as high as the picture where that
+    // is neither cramped nor a window too large to stand beside a capture.
+    readonly property int pictureWidth: pictureShown
+        ? Math.round(Math.max(240, Math.min(520, natural.width))) + 2 * pictureMargin : 0
+    // As high as its words (three lines at least, then they scroll), or as the picture beside them.
+    readonly property int wordsMargin: 12
+    readonly property int wordsHeight: flick.visible
+        ? Math.max(84, Math.min(pictureShown ? 516 : 436, Math.ceil(words.contentHeight) + 2 * wordsMargin))
+        : window.ocr.needsPackage ? 132 : 84
+    readonly property int plainHeight: header.height
+        + Math.max(wordsHeight, pictureShown ? Math.min(516, Math.round(natural.height) + 2 * pictureMargin) : 0)
+    // The bar's buttons in a row (wider in English), and no narrower than a line of words reads well.
+    readonly property int wordsWidth: Math.max(400, actions.x + actions.width + 16 + tools.width + 8)
+    // What is selected in the words, on the picture: its pixels, a box a line's part.
+    property var marks: []
+
+    function refreshMarks() {
+        marks = pictureShown && words.selectionEnd > words.selectionStart
+            ? ocr.selectionBoxes(words.selectionStart, words.selectionEnd) : []
+        if (marks.length > 0 && !pick.pressed)
+            view.show(marks[0])
+    }
+    onPictureShownChanged: {
+        view.zoom = 0
+        refreshMarks()
+    }
+
+    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    color: Theme.backdrop && SystemTheme.materials ? "transparent" : Theme.background
+    title: qsTr("识别结果") // Qt adds " - Win顺"
+    width: wordsWidth + pictureWidth
+    height: ocr.translationShown ? plainHeight + translationHeight : plainHeight
+
+    readonly property int translationHeight: 200
+    property bool linesMerged: false
+    property string textBeforeMerge: ""
+    property bool copiedShown: false
+    readonly property bool canMergeLines: words.text.indexOf("\n") >= 0
+                                          && window.ocr.mergeLines(words.text) !== words.text
+
+    function flashCopied() {
+        copiedShown = true
+        copiedTimer.restart()
+    }
+
+    function copyAndClose() {
+        if (window.ocr.busy)
+            return
+        if (translation.activeFocus && translation.selectedText.length > 0) {
+            window.ocr.copyAll(translation.selectedText)
+            window.ocr.close()
+            return
+        }
+        const chosen = words.selectedText.length > 0 ? words.selectedText : words.text
+        if (chosen.length === 0)
+            return
+        window.ocr.copyAll(chosen)
+        window.ocr.close()
+    }
+
+    // Ctrl+C with nothing selected, which would copy nothing: all the words
+    // (all of the translation with the keyboard there), and the window
+    // closes. A selection is the field's own to copy, the window staying.
+    // True when the key was taken.
+    function copyKey(event) {
+        if (event.key !== Qt.Key_C || (event.modifiers & ~Qt.KeypadModifier) !== Qt.ControlModifier || window.ocr.busy)
+            return false
+        const field = translation.activeFocus ? translation : words
+        if (field.selectedText.length > 0 || field.text.length === 0)
+            return false
+        window.ocr.copyAll(field.text)
+        window.ocr.close()
+        return true
+    }
+
+    function toggleMergeLines() {
+        if (linesMerged) {
+            words.text = textBeforeMerge
+            linesMerged = false
+        } else {
+            const merged = window.ocr.mergeLines(words.text)
+            if (merged === words.text)
+                return
+            textBeforeMerge = words.text
+            words.text = merged
+            linesMerged = true
+        }
+        words.cursorPosition = 0
+        words.forceActiveFocus()
+    }
+
+    Timer {
+        id: copiedTimer
+        interval: 1500
+        onTriggered: window.copiedShown = false
+    }
+
+    // A new picture: its text replaces whatever was edited before.
+    Connections {
+        target: window.ocr
+        function onChanged() {
+            window.linesMerged = false
+            window.textBeforeMerge = ""
+            window.copiedShown = false
+            copiedTimer.stop()
+            if (!window.ocr.busy) {
+                words.text = window.ocr.text
+                // 默认合并换行 (the settings): the words read arrive joined, 合并换行 lit, a click on it the lines as read.
+                if (window.ocr.mergeLinesByDefault && window.ocr.title.length === 0 && window.ocr.link.length === 0) {
+                    const merged = window.ocr.mergeLines(words.text)
+                    if (merged !== words.text) {
+                        window.textBeforeMerge = words.text
+                        words.text = merged
+                        window.linesMerged = true
+                    }
+                }
+                words.cursorPosition = 0
+                words.forceActiveFocus()
+            } else {
+                words.text = ""
+            }
+            view.zoom = 0
+            window.refreshMarks()
+        }
+    }
+
+    Item {
+        anchors.fill: parent
+        focus: true
+        Keys.onEscapePressed: window.ocr.close()
+        Keys.onPressed: (event) => {
+            if ((event.modifiers & Qt.ControlModifier)
+                && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                window.copyAndClose()
+                event.accepted = true
+            } else if (window.copyKey(event)) {
+                event.accepted = true
+            }
+        }
+    }
+
+    // ---- the bar: what to do with the words, the picture, close (the window is dragged by it) ----
+
+    Item {
+        id: header
+        width: parent.width
+        height: [44, 48, 52][Theme.step]
+        Component.onCompleted: window.frame.addDragArea(header)
+
+        Row {
+            id: actions
+            x: window.wordsMargin // the first button's edge over the words' first letter
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+
+            Text { // only what is not read from a picture's words says what it is (二维码)
+                anchors.verticalCenter: parent.verticalCenter
+                visible: window.ocr.title.length > 0
+                leftPadding: 8
+                rightPadding: 4
+                text: window.ocr.title
+                color: Theme.text
+                font.pixelSize: Theme.uiBody
+                font.weight: Theme.fontStrong
+            }
+            FlatButton {
+                id: copyAllButton
+                dpr: window.dpr
+                objectName: "copyAllWords"
+                highlighted: window.ocr.link.length === 0
+                text: qsTr("复制全部")
+                enabled: !window.ocr.busy && words.text.length > 0
+                onClicked: {
+                    window.ocr.copyAll(words.text)
+                    window.flashCopied()
+                }
+                Component.onCompleted: window.frame.addControl(copyAllButton)
+            }
+            FlatButton { // the words read stand as a table: tab between cells, so Excel and WPS paste them into cells
+                id: copyTableButton
+                dpr: window.dpr
+                objectName: "copyTable"
+                visible: window.ocr.table.length > 0
+                text: qsTr("复制为表格")
+                enabled: !window.ocr.busy
+                onClicked: {
+                    window.ocr.copyTable()
+                    window.flashCopied()
+                }
+                Component.onCompleted: window.frame.addControl(copyTableButton)
+            }
+            FlatButton { // a QR code that holds a web address: opened only by this click
+                id: openLinkButton
+                dpr: window.dpr
+                visible: window.ocr.link.length > 0
+                highlighted: true
+                text: qsTr("打开链接")
+                onClicked: window.ocr.openLink(window.ocr.link)
+                Component.onCompleted: window.frame.addControl(openLinkButton)
+            }
+            FlatButton { // the words' (the selected ones', else all) translation, under them
+                id: translateButton
+                dpr: window.dpr
+                objectName: "translateWords"
+                visible: window.ocr.link.length === 0
+                text: qsTr("翻译")
+                enabled: !window.ocr.busy && !window.ocr.translating && words.text.trim().length > 0
+                onClicked: window.ocr.translate(words.selectedText.length > 0 ? words.selectedText : words.text)
+                Component.onCompleted: window.frame.addControl(translateButton)
+            }
+            FlatButton {
+                id: searchButton
+                dpr: window.dpr
+                text: qsTr("用它搜索")
+                enabled: !window.ocr.busy && words.text.trim().length > 0
+                onClicked: window.ocr.search(words.selectedText.length > 0 ? words.selectedText : words.text)
+                Component.onCompleted: window.frame.addControl(searchButton)
+            }
+            FlatButton {
+                id: webButton
+                dpr: window.dpr
+                visible: window.ocr.link.length === 0
+                text: qsTr("网页搜索")
+                enabled: !window.ocr.busy && words.text.trim().length > 0
+                onClicked: window.ocr.webSearch(words.selectedText.length > 0 ? words.selectedText : words.text)
+                Component.onCompleted: window.frame.addControl(webButton)
+            }
+        }
+        // The picture's and the lines' buttons and the close, at the right: as wide as what is shown of them.
+        Item {
+            id: tools
+            anchors.right: parent.right
+            height: parent.height
+            width: parent.width - (mergeButton.visible ? mergeButton.x : scaleButton.visible ? scaleButton.x
+                : pictureButton.visible ? pictureButton.x : closeButton.x)
+        }
+        Glyph { // 已复制: said where the eye is, beside the button pressed
+            visible: window.copiedShown
+            x: actions.x + actions.width + 6
+            anchors.verticalCenter: parent.verticalCenter
+            iconName: "check"
+            size: 14
+            color: Theme.success
+            Accessible.name: qsTr("已复制")
+        }
+        FlatButton { // the picture beside the words, or the words alone
+            id: pictureButton
+            objectName: "ocrPictureToggle"
+            dpr: window.dpr
+            anchors.right: closeButton.left
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28
+            height: 28
+            flat: !window.pictureWanted
+            glyphSize: 16
+            glyph: "ph:image"
+            visible: window.ocr.pictureSize.width > 0
+            Accessible.role: Accessible.Button
+            Accessible.name: window.pictureWanted ? qsTr("收起原图") : qsTr("原图对照")
+            onClicked: window.pictureWanted = !window.pictureWanted
+            Component.onCompleted: window.frame.addControl(pictureButton)
+            HoverHandler { id: pictureButtonHover }
+        }
+        // How large the picture is shown, when not as it is: a click, its own size, and back to fitted.
+        FlatButton {
+            id: scaleButton
+            objectName: "ocrPictureScale"
+            dpr: window.dpr
+            anchors.right: pictureButton.left
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            height: 28
+            flat: true
+            fontSize: Theme.uiCaption
+            text: Math.round(view.scale * 100) + "%"
+            visible: window.pictureShown && (view.fitScale < 0.9999 || view.zoom > 0)
+            Accessible.role: Accessible.Button
+            Accessible.name: view.zoom > 0 ? qsTr("缩小到整张可见") : qsTr("按原始大小显示")
+            onClicked: {
+                if (view.zoom > 0)
+                    view.zoom = 0
+                else
+                    view.zoomAt(1 / view.scale, view.width / 2, view.height / 2)
+            }
+            Component.onCompleted: window.frame.addControl(scaleButton)
+            HoverHandler { id: scaleButtonHover }
+        }
+        FlatButton {
+            id: mergeButton
+            objectName: "ocrMergeLines"
+            dpr: window.dpr
+            anchors.right: scaleButton.visible ? scaleButton.left : pictureButton.visible ? pictureButton.left : closeButton.left
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            height: 28
+            flat: !window.linesMerged
+            width: 28
+            glyphSize: 16
+            glyph: "ph:paragraph"
+            visible: !window.ocr.busy && window.ocr.link.length === 0
+                     && (window.linesMerged || window.canMergeLines)
+            Accessible.role: Accessible.Button
+            Accessible.name: window.linesMerged ? qsTr("还原原始换行") : qsTr("合并段落内的换行")
+            onClicked: window.toggleMergeLines()
+            Component.onCompleted: window.frame.addControl(mergeButton)
+            HoverHandler { id: mergeButtonHover }
+        }
+        FlatButton {
+            dpr: window.dpr
+            id: closeButton
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            flat: true
+            width: 32
+            height: 32
+            glyph: "" // ChromeClose
+            onClicked: window.ocr.close()
+            Component.onCompleted: window.frame.addControl(closeButton)
+        }
+        Hook { // the style's separator
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: Theme.edge(window.dpr)
+            part: Theme.separator
+            orientation: Qt.Horizontal
+            dpr: window.dpr
+        }
+    }
+
+    // ---- the picture the words are from ---------------------------------------------
+
+    Item {
+        id: picturePart
+        objectName: "ocrPicturePart"
+        anchors.top: header.bottom
+        anchors.bottom: parent.bottom
+        width: window.pictureWidth
+        visible: window.pictureShown
+
+        Flickable {
+            id: view
+            objectName: "ocrPictureView"
+            // Fitted: made smaller to be seen whole, never larger than it is.
+            readonly property real fitScale: Math.min(1, width / Math.max(1, window.natural.width),
+                                                      height / Math.max(1, window.natural.height))
+            property real zoom: 0 // 0: fitted
+            readonly property real scale: zoom > 0 ? zoom : fitScale
+            // The picture's pixels to this view's.
+            readonly property real perPixel: picture.width / Math.max(1, window.ocr.pictureSize.width)
+
+            function zoomAt(factor, px, py) { // px, py: in the view
+                const old = scale
+                const next = Math.max(fitScale, Math.min(4, old * factor))
+                if (Math.abs(next - old) < 0.0001)
+                    return
+                const cx = (contentX + px - picture.x) / old
+                const cy = (contentY + py - picture.y) / old
+                zoom = Math.abs(next - fitScale) < 0.0001 ? 0 : next
+                contentX = Math.max(0, Math.min(contentWidth - width, picture.x + cx * next - px))
+                contentY = Math.max(0, Math.min(contentHeight - height, picture.y + cy * next - py))
+            }
+            // A box of the picture (its pixels) brought into sight when the
+            // picture is larger than the view: to the middle, not to an edge.
+            function show(box) {
+                const left = picture.x + box.x * perPixel
+                const top = picture.y + box.y * perPixel
+                const wide = box.width * perPixel
+                const high = box.height * perPixel
+                if (left < contentX || left + wide > contentX + width)
+                    contentX = Math.max(0, Math.min(contentWidth - width, wide > width ? left : left + (wide - width) / 2))
+                if (top < contentY || top + high > contentY + height)
+                    contentY = Math.max(0, Math.min(contentHeight - height, high > height ? top : top + (high - height) / 2))
+            }
+            readonly property bool larger: contentWidth > width + 0.5 || contentHeight > height + 0.5
+
+            anchors.fill: parent
+            anchors.margins: window.pictureMargin
+            clip: true
+            contentWidth: Math.max(width, picture.width)
+            contentHeight: Math.max(height, picture.height)
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: false // a drag selects words or, beside them, moves the picture
+
+            CaptureImage {
+                id: picture
+                objectName: "ocrPicture"
+                // On whole device pixels: at its own size, each of its pixels on one of the screen's.
+                x: window.onPixel(Math.max(0, (view.contentWidth - width) / 2))
+                y: window.onPixel(Math.max(0, (view.contentHeight - height) / 2))
+                width: window.onPixel(window.natural.width * view.scale)
+                height: window.onPixel(window.natural.height * view.scale)
+                image: window.ocr.picture
+                resized: true
+
+                Repeater { // what is selected in the words
+                    model: window.marks
+                    Rectangle {
+                        required property rect modelData
+                        objectName: "ocrPictureMark"
+                        x: modelData.x * view.perPixel
+                        y: modelData.y * view.perPixel
+                        width: modelData.width * view.perPixel
+                        height: modelData.height * view.perPixel
+                        color: Theme.accentFill
+                        opacity: 0.35
+                    }
+                }
+
+                MouseArea {
+                    id: pick
+                    objectName: "ocrPicturePick"
+                    property int anchor: -1 // where the selection started, in the words
+                    property bool onWords: false
+                    // A drag beside the words moves a picture larger than its part.
+                    property bool moving: false
+                    property point movedFrom
+                    property point contentFrom
+                    function inPart(mouse) { return pick.mapToItem(picturePart, mouse.x, mouse.y) }
+
+                    function pixel(mouse) { return Qt.point(mouse.x / view.perPixel, mouse.y / view.perPixel) }
+                    function selectTo(mouse) {
+                        const to = window.ocr.positionAt(pixel(mouse))
+                        if (anchor < 0 || to < 0)
+                            return
+                        if (to === anchor) {
+                            words.deselect()
+                            words.cursorPosition = to
+                        } else {
+                            words.select(anchor, to)
+                        }
+                    }
+
+                    anchors.fill: parent
+                    enabled: window.ocr.placed && !window.ocr.busy
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    cursorShape: moving ? Qt.ClosedHandCursor : onWords ? Qt.IBeamCursor
+                        : view.larger ? Qt.OpenHandCursor : Qt.ArrowCursor
+                    onPositionChanged: (mouse) => {
+                        if (moving) {
+                            const now = inPart(mouse)
+                            view.contentX = Math.max(0, Math.min(view.contentWidth - view.width, contentFrom.x - (now.x - movedFrom.x)))
+                            view.contentY = Math.max(0, Math.min(view.contentHeight - view.height, contentFrom.y - (now.y - movedFrom.y)))
+                        } else if (pressed) {
+                            selectTo(mouse)
+                        } else {
+                            onWords = window.ocr.wordsAt(pixel(mouse), 3 / view.perPixel)
+                        }
+                    }
+                    onExited: onWords = false
+                    onReleased: moving = false
+                    onCanceled: moving = false
+                    onPressed: (mouse) => {
+                        words.forceActiveFocus() // Ctrl+C, the arrows: the words' own
+                        onWords = window.ocr.wordsAt(pixel(mouse), 3 / view.perPixel)
+                        if (view.larger && !onWords && !(mouse.modifiers & Qt.ShiftModifier)) {
+                            moving = true
+                            movedFrom = inPart(mouse)
+                            contentFrom = Qt.point(view.contentX, view.contentY)
+                            anchor = -1
+                            return
+                        }
+                        const at = window.ocr.positionAt(pixel(mouse))
+                        if ((mouse.modifiers & Qt.ShiftModifier) && at >= 0) {
+                            // Up to here from where the selection started.
+                            anchor = words.selectionStart === words.selectionEnd ? words.cursorPosition
+                                : words.cursorPosition === words.selectionStart ? words.selectionEnd : words.selectionStart
+                        } else {
+                            anchor = at
+                        }
+                        selectTo(mouse)
+                    }
+                    onDoubleClicked: (mouse) => {
+                        const at = window.ocr.positionAt(pixel(mouse))
+                        if (at < 0 || !window.ocr.wordsAt(pixel(mouse), 3 / view.perPixel))
+                            return
+                        words.cursorPosition = at
+                        words.selectWord()
+                        anchor = -1 // the release leaves the word selected
+                    }
+                }
+            }
+
+            // Ctrl+wheel: larger and smaller about the pointer. The wheel
+            // alone moves a picture larger than its part up and down, with Shift sideways.
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                acceptedModifiers: Qt.KeyboardModifierMask
+                onWheel: (event) => {
+                    if (event.modifiers & Qt.ControlModifier) {
+                        const steps = event.angleDelta.y / 120
+                        if (steps !== 0)
+                            view.zoomAt(Math.pow(1.2, steps), event.x, event.y)
+                        return
+                    }
+                    const sideways = (event.modifiers & Qt.ShiftModifier) !== 0
+                    const dx = sideways ? event.angleDelta.y + event.angleDelta.x : event.angleDelta.x
+                    const dy = sideways ? 0 : event.angleDelta.y
+                    view.contentX = Math.max(0, Math.min(view.contentWidth - view.width, view.contentX - dx * 0.5))
+                    view.contentY = Math.max(0, Math.min(view.contentHeight - view.height, view.contentY - dy * 0.5))
+                }
+            }
+        }
+
+        ListScrollBar {
+            dpr: window.dpr
+            flickable: view
+            anchors.right: parent.right
+            anchors.top: view.top
+            anchors.bottom: view.bottom
+        }
+
+        Hook { // the style's separator, between the picture and its words
+            anchors.right: parent.right
+            height: parent.height
+            width: Theme.edge(window.dpr)
+            part: Theme.separator
+            orientation: Qt.Vertical
+            dpr: window.dpr
+        }
+    }
+
+    // ---- the text ---------------------------------------------------------------------
+
+    Item {
+        id: field
+        anchors.top: header.bottom
+        anchors.left: picturePart.right
+        anchors.right: parent.right
+        anchors.bottom: translated.top
+
+        // No field drawn round them: the window is the words, under its bar.
+        Flickable {
+            id: flick
+            anchors.fill: parent
+            anchors.margins: window.wordsMargin
+            anchors.rightMargin: window.padding // room for the scroll bar
+            clip: true
+            contentWidth: width
+            contentHeight: words.height
+            boundsBehavior: Flickable.StopAtBounds
+            visible: !window.ocr.busy && window.ocr.message.length === 0
+
+            function ensureVisible(r) {
+                if (contentY >= r.y)
+                    contentY = r.y
+                else if (contentY + height <= r.y + r.height)
+                    contentY = r.y + r.height - height
+            }
+
+            TextEdit {
+                id: words
+                objectName: "ocrWords"
+                width: flick.width
+                height: Math.max(contentHeight, flick.height) // a click below short text still lands in it
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                selectByMouse: true
+                persistentSelection: true
+                color: Theme.text
+                selectionColor: Theme.textSelection
+                selectedTextColor: Theme.text
+                font.pixelSize: Theme.uiBody
+                onCursorRectangleChanged: flick.ensureVisible(cursorRectangle)
+                // The words keep their places in the picture while they are edited.
+                onTextChanged: {
+                    window.ocr.wordsEdited(text)
+                    window.refreshMarks()
+                }
+                onSelectionStartChanged: window.refreshMarks()
+                onSelectionEndChanged: window.refreshMarks()
+                Keys.onEscapePressed: (event) => {
+                    if (words.inputMethodComposing) // Esc while composing belongs to the input method
+                        event.accepted = false
+                    else
+                        window.ocr.close()
+                }
+                Keys.onPressed: (event) => {
+                    if (words.inputMethodComposing)
+                        return
+                    if ((event.modifiers & Qt.ControlModifier)
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        window.copyAndClose()
+                        event.accepted = true
+                    } else if (window.copyKey(event)) {
+                        event.accepted = true
+                    }
+                }
+            }
+        }
+
+        ListScrollBar {
+            dpr: window.dpr
+            flickable: flick
+            visible: flick.visible && flick.contentHeight > flick.height
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            anchors.top: flick.top
+            anchors.bottom: flick.bottom
+        }
+
+        Column { // reading, or the next action when the component is missing
+            anchors.centerIn: parent
+            width: parent.width - 32
+            visible: !flick.visible
+            spacing: 12
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: window.ocr.busy ? qsTr("正在识别…") : window.ocr.message
+                color: Theme.subtext
+                font.pixelSize: Theme.uiBody
+            }
+            FlatButton {
+                dpr: window.dpr
+                objectName: "setupEnhancedOcr"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: window.ocr.needsPackage
+                text: qsTr("安装增强文字识别…")
+                onClicked: window.ocr.setupRecognition()
+            }
+        }
+    }
+
+    // ---- the translation, when asked for ----------------------------------------------
+
+    Item {
+        id: translated
+        objectName: "ocrTranslation"
+        anchors.left: field.left
+        anchors.leftMargin: window.wordsMargin
+        anchors.right: field.right
+        anchors.rightMargin: window.padding
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: window.ocr.translationShown ? window.wordsMargin : 0
+        height: window.ocr.translationShown ? window.translationHeight - window.wordsMargin : 0
+        visible: window.ocr.translationShown
+
+        Hook { // the style's separator, between the words and their translation
+            x: -window.wordsMargin
+            width: parent.width + window.wordsMargin + window.padding
+            height: Theme.edge(window.dpr)
+            part: Theme.separator
+            orientation: Qt.Horizontal
+            dpr: window.dpr
+        }
+
+        Item { // what the part below is, and its copy
+            id: translatedCaption
+            width: parent.width
+            height: 36
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 2
+                text: qsTr("译文")
+                color: Theme.subtext
+                font.pixelSize: Theme.uiCaption
+            }
+            FlatButton {
+                dpr: window.dpr
+                objectName: "copyTranslation"
+                anchors.right: closeTranslation.left
+                anchors.rightMargin: 2
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 2
+                flat: true
+                width: 28
+                height: 28
+                glyph: "\uE8C8" // Copy
+                visible: window.ocr.translation.length > 0
+                Accessible.name: qsTr("复制译文")
+                onClicked: {
+                    window.ocr.copyAll(translation.selectedText.length > 0 ? translation.selectedText : translation.text)
+                    window.flashCopied()
+                }
+            }
+            FlatButton { // the part closed again: the window is the words' alone, as before 翻译
+                id: closeTranslation
+                dpr: window.dpr
+                objectName: "closeTranslation"
+                anchors.right: parent.right
+                anchors.rightMargin: -6 // its ✕ under the window's own
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 2
+                flat: true
+                width: 28
+                height: 28
+                glyph: "ph:x"
+                glyphSize: 14
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("收起译文")
+                onClicked: {
+                    window.ocr.closeTranslation()
+                    words.forceActiveFocus()
+                }
+            }
+        }
+
+        Item {
+            anchors.top: translatedCaption.bottom
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Flickable { // as the words over it: no field drawn round it
+                id: translatedFlick
+                anchors.fill: parent
+                clip: true
+                contentWidth: width
+                contentHeight: translation.height
+                boundsBehavior: Flickable.StopAtBounds
+                visible: window.ocr.translation.length > 0
+
+                TextEdit { // read, selected, copied; not edited
+                    id: translation
+                    objectName: "ocrTranslationText"
+                    width: translatedFlick.width
+                    height: Math.max(contentHeight, translatedFlick.height)
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    readOnly: true
+                    selectByMouse: true
+                    persistentSelection: true
+                    text: window.ocr.translation
+                    color: Theme.text
+                    selectionColor: Theme.textSelection
+                    selectedTextColor: Theme.text
+                    font.pixelSize: Theme.uiBody
+                    Keys.onEscapePressed: window.ocr.close()
+                    Keys.onPressed: (event) => {
+                        if ((event.modifiers & Qt.ControlModifier)
+                            && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                            window.copyAndClose()
+                            event.accepted = true
+                        } else if (window.copyKey(event)) {
+                            event.accepted = true
+                        }
+                    }
+                }
+            }
+
+            ListScrollBar {
+                dpr: window.dpr
+                flickable: translatedFlick
+                visible: translatedFlick.visible && translatedFlick.contentHeight > translatedFlick.height
+                anchors.right: parent.right
+                anchors.rightMargin: 2 - window.padding
+                anchors.top: translatedFlick.top
+                anchors.bottom: translatedFlick.bottom
+            }
+
+            Column { // under way, or what is in the way of one and the way past it
+                anchors.centerIn: parent
+                width: parent.width - 32
+                visible: !translatedFlick.visible
+                spacing: 12
+                Text {
+                    objectName: "ocrTranslationNote"
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: window.ocr.translating ? qsTr("正在翻译…") : window.ocr.translationNote
+                    color: Theme.subtext
+                    font.pixelSize: Theme.uiBody
+                }
+                FlatButton {
+                    dpr: window.dpr
+                    objectName: "setupTranslation"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: !window.ocr.translating && window.ocr.translationNeeds.length > 0
+                    text: window.ocr.translationNeeds === "plugin" ? qsTr("安装翻译插件…")
+                        : window.ocr.translationNeeds === "on" ? qsTr("打开翻译插件…") : qsTr("设置翻译服务…")
+                    onClicked: window.ocr.setupTranslation()
+                }
+            }
+        }
+    }
+
+    HoverTip { // the buttons that are an icon alone say what they do
+        dpr: window.dpr
+        target: pictureButtonHover.hovered ? pictureButton : scaleButtonHover.hovered ? scaleButton
+            : mergeButtonHover.hovered ? mergeButton : null
+        text: pictureButtonHover.hovered ? pictureButton.Accessible.name
+            : mergeButtonHover.hovered ? mergeButton.Accessible.name
+            : scaleButtonHover.hovered ? scaleButton.Accessible.name + qsTr("（Ctrl+滚轮缩放）") : ""
+    }
+
+    WindowEdge {
+        id: windowEdge
+        fill: Theme.background
+    }
+}

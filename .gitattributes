@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.ttf binary
+*.png binary
+*.ico binary
+*.mp3 binary
+/tests/data/signed-index/* -text
+/tests/fixtures/archives/* -text

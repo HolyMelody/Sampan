@@ -1,0 +1,969 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import WinShun
+
+// The capture toolbar's second row (docs/design-capture-roadmap.md, 3.5):
+// the style of the tool that is on, or of the selected object, as
+// AnnotationModel.panel describes it. What shows depends on the panel's kind
+// and keys; a change goes back through setPanel() and the other calls. One
+// row of fixed height, so the toolbar never moves when it appears. Shown
+// with a short fade; hidden at once.
+Item {
+    id: panel
+
+    required property AnnotationModel annot
+    property real dpr: 1
+    // Which way it opens: +1 below the toolbar, -1 above (the slide's direction).
+    property int direction: 1
+    // The eyedropper and the colour it took: not on the presenter's live
+    // desktop, where there is no picture to take a colour from (#189).
+    property bool picker: true
+    // In a pin's editing window (GitHub #343) the window is the card: no card of its own.
+    property bool flat: false
+    // HoverTip's `host`: a tip with no room in a short window goes into one of its own.
+    property QtObject tipHost: null
+
+    // ---- geometry, logical px ----
+    readonly property int pad: 4 // card edge to the controls
+    readonly property int controlHeight: 32
+    readonly property int cellWidth: 28 // a swatch, a size dot, a fill or toggle button
+    readonly property int compactCell: 24 // compact number format and stepper cells (whole device px at 125%–200%)
+    readonly property int swatchSize: 20
+    readonly property int checkSize: 14 // the tick on the chosen swatch
+    readonly property var dots: [4, 8, 12] // the three widths' dots, thin to thick
+    readonly property int fillIcon: 14 // the fill buttons' square
+    readonly property int boxIconWidth: 18 // the box button's frame
+    readonly property int boxIconHeight: 16
+    readonly property int boxLetter: 11 // its "A", pixel size
+    readonly property int stepGlyph: 14 // the start value's minus and plus
+    readonly property int layerGlyph: 16 // up, down, delete
+    readonly property int boldGlyph: 18
+    readonly property int startWidth: 24 // the start value's number
+    readonly property int textPad: 8 // each side of a word button's text
+    readonly property int separatorWidth: 12 // a 1 device px line in the middle
+    readonly property int separatorHeight: 20
+    readonly property int showMs: 120
+    readonly property int slide: 4 // the fade's travel
+
+    // ---- what it shows ----
+    readonly property var p: annot ? annot.panel : ({})
+    readonly property int kind: p.kind !== undefined ? p.kind : -1 // AnnotationStyles: Rect 0 … Redact 8, Spotlight 9
+    readonly property bool redact: kind === 8
+    readonly property bool spotlight: kind === 9
+    readonly property bool showColors: p.color !== undefined && (!redact || p.mode === "solid")
+    readonly property bool showWidths: p.widths !== undefined
+    readonly property bool showLineStyle: p.lineStyle !== undefined
+    readonly property bool showCornerRadius: p.cornerRadius !== undefined
+    readonly property bool showMarkerOpacity: p.markerOpacity !== undefined
+    readonly property bool showFill: p.fill !== undefined
+    readonly property bool showSizes: p.sizes !== undefined
+    readonly property bool showText: p.bold !== undefined
+    // The text's outline: not for words on a box. While the colour button
+    // beside it is on, the colour row below picks the outline's colour.
+    readonly property bool showStroke: p.stroke !== undefined && p.boxed !== true
+    readonly property bool strokeOn: showStroke && p.stroke > 0
+    property bool strokeMode: false
+    readonly property bool strokeColors: strokeMode && strokeOn
+    readonly property bool showCells: p.cells !== undefined && p.mode !== "solid" && p.mode !== "smooth"
+    // The redaction's shape (box, or along a stroke) is the tool's, so it is not offered for a selected object.
+    readonly property bool showShape: redact && p.shape !== undefined && !showObject
+    readonly property bool showSpotlight: spotlight && p.spotlightShape !== undefined
+    readonly property bool showNumber: p.start !== undefined
+    readonly property bool showObject: p.selected === true
+    readonly property bool inPalette: {
+        const colors = p.colors !== undefined ? p.colors : []
+        for (let i = 0; i < colors.length; ++i) {
+            if (same(colors[i], p.color))
+                return true
+        }
+        return false
+    }
+
+    property var tipItem: null
+
+    onStrokeOnChanged: if (!strokeOn) strokeMode = false
+    onKindChanged: strokeMode = false
+
+    function snap(v) { return Math.round(v * dpr) / dpr }
+    function change(map) { if (annot) annot.setPanel(map) }
+    function cycle(list, current, step) {
+        if (!list || list.length === 0)
+            return current
+        const idx = list.indexOf(current)
+        const base = idx < 0 ? 0 : idx
+        return list[(base + step + list.length) % list.length]
+    }
+    function clampStep(current, delta, lo, hi) {
+        return Math.max(lo, Math.min(hi, current + delta))
+    }
+    // The words and marks on a swatch of the user's colour: dark on yellow and
+    // white, where white would not show (annot::inkOn); white elsewhere.
+    function inkOn(c) {
+        const k = Qt.color(c)
+        return 0.299 * k.r + 0.587 * k.g + 0.114 * k.b > 0.7 ? "#212121" : Theme.accentText
+    }
+    function same(a, b) { return String(a).toUpperCase() === String(b).toUpperCase() }
+
+    implicitWidth: row.width + 2 * pad
+    implicitHeight: controlHeight + 2 * pad
+    transform: Translate { id: shift }
+
+    onVisibleChanged: {
+        showing.stop()
+        if (visible) {
+            showing.restart()
+        } else {
+            opacity = 1
+            shift.y = 0
+        }
+    }
+
+    ParallelAnimation {
+        id: showing
+        NumberAnimation { target: panel; property: "opacity"; from: 0; to: 1; duration: panel.showMs; easing.type: Easing.OutCubic }
+        NumberAnimation { target: shift; property: "y"; from: -panel.direction * panel.slide; to: 0; duration: panel.showMs; easing.type: Easing.OutCubic }
+    }
+
+    Hook { // the style's floating panel (Theme.menuFrame)
+        anchors.fill: parent
+        visible: !panel.flat
+        part: Theme.menuFrame
+        extra: ({ floating: true })
+        dpr: panel.dpr
+    }
+
+    MouseArea { // presses between the controls stay here, not on the picture beneath
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.ArrowCursor
+        onWheel: (wheel) => { wheel.accepted = true }
+    }
+
+    Row {
+        id: row
+        x: panel.pad
+        y: panel.pad
+        height: panel.controlHeight
+
+        Row {
+            visible: panel.p.lineMode !== undefined
+            Repeater {
+                model: [["straight", qsTr("直线")], ["polyline", qsTr("折线")], ["bezier", qsTr("曲线")]]
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    checked: panel.p.lineMode === modelData[0]
+                    tip: modelData[0] === "polyline"
+                        ? (panel.kind === 3 ? qsTr("单击加点，点击起点闭合；双击/回车结束，退格撤回节点")
+                                            : qsTr("单击加点，双击/回车结束，箭头在最后一点；退格撤回节点"))
+                        : modelData[0] === "bezier" ? qsTr("拖出曲线，再拖动两个圆形控制点调整弧度") : qsTr("拖动绘制直线，Shift 吸附角度")
+                    onClicked: panel.change({lineMode: modelData[0]})
+                    onWheeled: (step) => panel.change({lineMode: panel.cycle(["straight", "polyline", "bezier"], panel.p.lineMode, step)})
+                }
+            }
+        }
+        WordButton {
+            objectName: "hollowArrowButton"
+            visible: panel.p.hollowArrow !== undefined
+            words: qsTr("空心")
+            tip: qsTr("空心箭头")
+            checked: panel.p.hollowArrow === true
+            Accessible.checkable: true
+            Accessible.checked: checked
+            Accessible.onPressAction: clicked()
+            onClicked: panel.change({hollowArrow: !checked})
+            onWheeled: () => panel.change({hollowArrow: !checked})
+        }
+        WordButton {
+            objectName: "endBarsButton"
+            visible: panel.p.endBars !== undefined
+            words: qsTr("尺寸线")
+            tip: qsTr("两端带短横的尺寸标注线，标出一段距离")
+            checked: panel.p.endBars === true
+            Accessible.checkable: true
+            Accessible.checked: checked
+            Accessible.onPressAction: clicked()
+            onClicked: panel.change({endBars: !checked})
+            onWheeled: () => panel.change({endBars: !checked})
+        }
+        Row {
+            visible: panel.p.markerMode !== undefined
+            Repeater {
+                model: [["freehand", qsTr("涂画")], ["line", qsTr("直线")], ["rectangle", qsTr("矩形")]]
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    checked: panel.p.markerMode === modelData[0]
+                    tip: qsTr("新荧光笔标注的绘制方式；叠在文字上仍可读")
+                    onClicked: panel.change({markerMode: modelData[0]})
+                    onWheeled: (step) => panel.change({markerMode: panel.cycle(["freehand", "line", "rectangle"], panel.p.markerMode, step)})
+                }
+            }
+        }
+        Separator { visible: panel.p.lineMode !== undefined || panel.p.markerMode !== undefined }
+
+        // Redaction: its kind first, then the solid colour or the cell size.
+        Row {
+            visible: panel.redact
+            Repeater {
+                model: [["mosaic", qsTr("马赛克"), ""], ["blur", qsTr("模糊"), ""], ["solid", qsTr("纯色"), ""],
+                    ["smooth", qsTr("抹平"), qsTr("用四周的底色盖住，像擦掉了一样")]]
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    tip: modelData[2]
+                    checked: panel.p.mode === modelData[0]
+                    onClicked: panel.change({mode: modelData[0]})
+                    onWheeled: (step) => panel.change({mode: panel.cycle(["mosaic", "blur", "solid", "smooth"], panel.p.mode, step)})
+                }
+            }
+        }
+
+        Separator { visible: panel.showShape }
+        Row { // the next redaction: a box, or painted along the mouse
+            visible: panel.showShape
+            Repeater {
+                model: [["box", qsTr("框"), qsTr("拖出一个框来打码")], ["brush", qsTr("涂抹"), qsTr("沿着鼠标走过的地方打码")]]
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    tip: modelData[2]
+                    checked: panel.p.shape === modelData[0]
+                    onClicked: panel.change({shape: modelData[0]})
+                    onWheeled: (step) => panel.change({shape: panel.cycle(["box", "brush"], panel.p.shape, step)})
+                }
+            }
+        }
+
+        Row { // Spotlight: rectangle, ellipse or freehand cutout, plus veil opacity (100 % = opaque discontinuous mask)
+            visible: panel.showSpotlight
+            Repeater {
+                model: [["rect", qsTr("矩形"), qsTr("矩形聚光灯，可多次框选实现不连续高亮")],
+                    ["ellipse", qsTr("圆形"), qsTr("圆形/椭圆聚光灯，按住 Shift 画正圆")],
+                    ["freehand", qsTr("任意"), qsTr("按住圈出任意形状，松开自动闭合；遮罩调到 100% 就只留圈出的部分")]]
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    tip: modelData[2]
+                    checked: panel.p.spotlightShape === modelData[0]
+                    onClicked: panel.change({spotlightShape: modelData[0]})
+                    onWheeled: (step) => panel.change({spotlightShape: panel.cycle(["rect", "ellipse", "freehand"], panel.p.spotlightShape, step)})
+                }
+            }
+        }
+        Separator { visible: panel.showSpotlight }
+        Row {
+            visible: panel.showSpotlight
+            Repeater {
+                model: panel.p.spotlightOpacities !== undefined ? panel.p.spotlightOpacities : []
+                delegate: WordButton {
+                    required property int modelData
+                    words: modelData + "%"
+                    checked: panel.p.spotlightOpacity === modelData
+                    tip: modelData === 100
+                        ? qsTr("遮罩不透明度 100%（全遮盖，只显示框选区域，支持多选区不连续截图）")
+                        : qsTr("遮罩不透明度 %1%").arg(modelData)
+                    tipKeys: "[  ]"
+                    onClicked: panel.change({spotlightOpacity: modelData})
+                    onWheeled: (step) => panel.change({spotlightOpacity: panel.clampStep(panel.p.spotlightOpacity ?? 60, step * 5, 10, 100)})
+                }
+            }
+            ValueLabel {
+                value: panel.p.spotlightOpacity !== undefined ? panel.p.spotlightOpacity : 0
+                presets: panel.p.spotlightOpacities !== undefined ? panel.p.spotlightOpacities : []
+                suffix: "%"
+                onWheeled: (step) => panel.change({spotlightOpacity: panel.clampStep(panel.p.spotlightOpacity ?? 60, step * 5, 10, 100)})
+            }
+        }
+
+        Separator { visible: (panel.redact || panel.showSpotlight) && panel.showColors }
+        WordButton { // the outline's colour is the automatic one: opposite the text's
+            visible: panel.showColors && panel.strokeColors
+            words: qsTr("自动")
+            checked: panel.p.strokeAuto === true
+            tip: qsTr("描边颜色自动：深色字配白边，浅色字配深边")
+            onClicked: panel.change({strokeColor: "auto"})
+        }
+        Row { // the eight colours
+            visible: panel.showColors
+            Repeater {
+                model: panel.p.colors !== undefined ? panel.p.colors : []
+                delegate: PanelButton {
+                    id: swatch
+                    required property string modelData
+                    readonly property bool chosen: panel.strokeColors ? (panel.p.strokeAuto !== true && panel.same(panel.p.strokeColor, modelData))
+                                                                      : panel.same(panel.p.color, modelData)
+                    tip: modelData
+                    onClicked: panel.change(panel.strokeColors ? {strokeColor: modelData} : {color: modelData})
+                    onWheeled: (step) => {
+                        const colors = panel.p.colors !== undefined ? panel.p.colors : []
+                        const cur = panel.strokeColors ? panel.p.strokeColor : panel.p.color
+                        const next = panel.cycle(colors, cur, step)
+                        if (next !== undefined)
+                            panel.change(panel.strokeColors ? {strokeColor: next} : {color: next})
+                    }
+
+                    Rectangle {
+                        x: panel.snap((panel.cellWidth - panel.swatchSize) / 2)
+                        y: panel.snap((panel.controlHeight - panel.swatchSize) / 2)
+                        width: panel.swatchSize
+                        height: panel.swatchSize
+                        radius: Theme.smallControlRadius
+                        color: swatch.modelData
+                        border.width: 1
+                        border.color: Theme.windowEdge
+
+                        Glyph {
+                            anchors.centerIn: parent
+                            visible: swatch.chosen
+                            glyph: String.fromCharCode(0xE73E) // CheckMark
+                            size: panel.checkSize
+                            color: panel.inkOn(swatch.modelData)
+                        }
+                    }
+                }
+            }
+        }
+
+        Row { // a colour taken with the eyedropper is not among the eight: shown, ticked, after them
+            visible: panel.picker && panel.showColors && !panel.inPalette && !panel.strokeColors
+            PanelButton {
+                id: customSwatch
+                tip: panel.p.color !== undefined ? panel.p.color : ""
+                onClicked: panel.annot.pickColor(!panel.annot.picking)
+
+                Rectangle {
+                    x: panel.snap((panel.cellWidth - panel.swatchSize) / 2)
+                    y: panel.snap((panel.controlHeight - panel.swatchSize) / 2)
+                    width: panel.swatchSize
+                    height: panel.swatchSize
+                    radius: Theme.smallControlRadius
+                    color: panel.p.color !== undefined ? panel.p.color : "transparent"
+                    border.width: 1
+                    border.color: Theme.windowEdge
+
+                    Glyph {
+                        anchors.centerIn: parent
+                        glyph: String.fromCharCode(0xE73E) // CheckMark
+                        size: panel.checkSize
+                        color: panel.inkOn(panel.p.color !== undefined ? panel.p.color : "#000000")
+                    }
+                }
+            }
+        }
+        PanelButton { // the eyedropper (I): the next click on the picture takes its colour
+            id: pickerButton
+            visible: panel.picker && panel.showColors && !panel.strokeColors
+            checked: panel.annot !== null && panel.annot.picking
+            tip: qsTr("吸管：点图上的一点，取它的颜色")
+            tipKeys: "I"
+            onClicked: panel.annot.pickColor(!panel.annot.picking)
+
+            Glyph {
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: parent.markOffsetY
+                glyph: String.fromCharCode(0xEF3C) // Eyedropper
+                size: panel.layerGlyph
+                color: pickerButton.foreground
+            }
+        }
+
+        Separator { visible: panel.showWidths }
+        Row { // line widths: dots growing with the width
+            visible: panel.showWidths
+            Repeater {
+                model: panel.p.widths !== undefined ? panel.p.widths : []
+                delegate: PanelButton {
+                    id: widthButton
+                    required property int index
+                    required property int modelData
+                    readonly property int dot: panel.dots[Math.min(index, panel.dots.length - 1)]
+                    checked: panel.p.width === modelData
+                    tip: panel.redact ? qsTr("笔宽 %1").arg(modelData) : qsTr("粗细 %1").arg(modelData)
+                    tipKeys: "[  ]"
+                    onClicked: panel.change({width: modelData})
+                    onWheeled: (step) => panel.change({width: panel.clampStep(panel.p.width ?? 4, step, 1, 64)})
+
+                    Rectangle {
+                        x: panel.snap((panel.cellWidth - widthButton.dot) / 2)
+                        y: panel.snap((panel.controlHeight - widthButton.dot) / 2)
+                        width: widthButton.dot
+                        height: widthButton.dot
+                        radius: widthButton.dot / 2
+                        color: widthButton.foreground
+                    }
+                }
+            }
+            ValueLabel { // a width between the presets ([ and ], the wheel)
+                value: panel.p.width !== undefined ? panel.p.width : 0
+                presets: panel.p.widths !== undefined ? panel.p.widths : []
+                onWheeled: (step) => panel.change({width: panel.clampStep(panel.p.width ?? 4, step, 1, 64)})
+            }
+        }
+
+        Separator { visible: panel.showLineStyle }
+        Row { // line style: solid, dashed, dotted (Rect, Ellipse, Line, Arrow; #625)
+            visible: panel.showLineStyle
+            Repeater {
+                model: [["solid", qsTr("实线")], ["dashed", qsTr("虚线")], ["dotted", qsTr("点线")]]
+                delegate: PanelButton {
+                    id: lineStyleButton
+                    required property int index
+                    required property var modelData
+                    objectName: "lineStyle_" + modelData[0]
+                    checked: panel.p.lineStyle === modelData[0]
+                    tip: qsTr("%1（滚轮切换）").arg(modelData[1])
+                    onClicked: panel.change({lineStyle: modelData[0]})
+                    onWheeled: (step) => panel.change({lineStyle: panel.cycle(["solid", "dashed", "dotted"], panel.p.lineStyle ?? "solid", step)})
+
+                    Item {
+                        anchors.centerIn: parent
+                        anchors.verticalCenterOffset: lineStyleButton.markOffsetY
+                        width: 16
+                        height: 2
+                        Rectangle {
+                            visible: lineStyleButton.index === 0
+                            anchors.fill: parent
+                            radius: 1
+                            color: lineStyleButton.foreground
+                        }
+                        Row {
+                            visible: lineStyleButton.index === 1
+                            anchors.centerIn: parent
+                            spacing: 2
+                            Repeater {
+                                model: 3
+                                Rectangle { width: 4; height: 2; radius: 0.5; color: lineStyleButton.foreground }
+                            }
+                        }
+                        Row {
+                            visible: lineStyleButton.index === 2
+                            anchors.centerIn: parent
+                            spacing: 2.5
+                            Repeater {
+                                model: 4
+                                Rectangle { width: 2; height: 2; radius: 1; color: lineStyleButton.foreground }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Separator { visible: panel.showCornerRadius }
+        Row { // Rect corner radius: 0, 6, 12, 20 + wheel fine-tuning 0..64 (#625)
+            visible: panel.showCornerRadius
+            WordLabel { words: qsTr("圆角") }
+            Repeater {
+                model: panel.p.cornerRadii !== undefined ? panel.p.cornerRadii : []
+                delegate: WordButton {
+                    required property int modelData
+                    objectName: "cornerRadius_" + modelData
+                    width: panel.compactCell
+                    words: String(modelData)
+                    checked: panel.p.cornerRadius === modelData
+                    tip: modelData === 0 ? qsTr("直角（滚轮可微调圆角）") : qsTr("圆角 %1（滚轮可微调）").arg(modelData)
+                    onClicked: panel.change({cornerRadius: modelData})
+                    onWheeled: (step) => panel.change({cornerRadius: panel.clampStep(panel.p.cornerRadius ?? 0, step * 2, 0, 64)})
+                }
+            }
+            ValueLabel {
+                value: panel.p.cornerRadius !== undefined ? panel.p.cornerRadius : 0
+                presets: panel.p.cornerRadii !== undefined ? panel.p.cornerRadii : []
+                onWheeled: (step) => panel.change({cornerRadius: panel.clampStep(panel.p.cornerRadius ?? 0, step * 2, 0, 64)})
+            }
+        }
+
+        Separator { visible: panel.showMarkerOpacity }
+        Row { // Marker opacity: 40%, 60%, 80%, 100% + wheel 10..100% (#625)
+            visible: panel.showMarkerOpacity
+            Repeater {
+                model: panel.p.markerOpacities !== undefined ? panel.p.markerOpacities : []
+                delegate: WordButton {
+                    required property int modelData
+                    objectName: "markerOpacity_" + modelData
+                    words: modelData + "%"
+                    checked: panel.p.markerOpacity === modelData
+                    tip: qsTr("荧光笔不透明度 %1%（滚轮可微调）").arg(modelData)
+                    onClicked: panel.change({markerOpacity: modelData})
+                    onWheeled: (step) => panel.change({markerOpacity: panel.clampStep(panel.p.markerOpacity ?? 100, step * 5, 10, 100)})
+                }
+            }
+            ValueLabel {
+                value: panel.p.markerOpacity !== undefined ? panel.p.markerOpacity : 0
+                presets: panel.p.markerOpacities !== undefined ? panel.p.markerOpacities : []
+                suffix: "%"
+                onWheeled: (step) => panel.change({markerOpacity: panel.clampStep(panel.p.markerOpacity ?? 100, step * 5, 10, 100)})
+            }
+        }
+
+        Separator { visible: panel.showFill }
+        Row { // fill: none, soft, solid
+            visible: panel.showFill
+            Repeater {
+                model: [["none", qsTr("不填充")], ["soft", qsTr("浅色填充")], ["solid", qsTr("实心填充")]]
+                delegate: PanelButton {
+                    id: fillButton
+                    required property int index
+                    required property var modelData
+                    checked: panel.p.fill === modelData[0]
+                    tip: modelData[1]
+                    onClicked: panel.change({fill: modelData[0]})
+                    onWheeled: (step) => panel.change({fill: panel.cycle(["none", "soft", "solid"], panel.p.fill ?? "none", step)})
+
+                    Rectangle {
+                        x: panel.snap((panel.cellWidth - panel.fillIcon) / 2)
+                        y: panel.snap((panel.controlHeight - panel.fillIcon) / 2)
+                        width: panel.fillIcon
+                        height: panel.fillIcon
+                        radius: Theme.smallControlRadius
+                        color: fillButton.index === 0 ? "transparent"
+                             : fillButton.index === 1 ? Qt.rgba(fillButton.foreground.r, fillButton.foreground.g, fillButton.foreground.b, 0.3)
+                             : fillButton.foreground
+                        border.width: 1
+                        border.color: fillButton.foreground
+                    }
+                }
+            }
+        }
+
+        Separator { visible: panel.showSizes }
+        Row { // font sizes (text, numbers)
+            visible: panel.showSizes
+            Repeater {
+                model: panel.p.sizes !== undefined ? panel.p.sizes : []
+                delegate: WordButton {
+                    required property int modelData
+                    words: String(modelData)
+                    checked: panel.p.size === modelData
+                    tip: qsTr("字号 %1").arg(modelData)
+                    tipKeys: "[  ]"
+                    onClicked: panel.change({size: modelData})
+                    onWheeled: (step) => panel.change({size: panel.clampStep(panel.p.size ?? 18, step, 10, 120)})
+                }
+            }
+            ValueLabel {
+                value: panel.p.size !== undefined ? panel.p.size : 0
+                presets: panel.p.sizes !== undefined ? panel.p.sizes : []
+                onWheeled: (step) => panel.change({size: panel.clampStep(panel.p.size ?? 18, step, 10, 120)})
+            }
+        }
+
+        Separator { visible: panel.showText }
+        Row { // bold, and the coloured box behind the words
+            visible: panel.showText
+            PanelButton {
+                id: boldButton
+                checked: panel.p.bold === true
+                tip: qsTr("粗体")
+                onClicked: panel.change({bold: !boldButton.checked})
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: parent.markOffsetY
+                    glyph: String.fromCharCode(0xE8DD) // Bold
+                    size: panel.boldGlyph
+                    color: boldButton.foreground
+                }
+            }
+            PanelButton {
+                id: boxButton
+                checked: panel.p.boxed === true
+                tip: qsTr("底框")
+                onClicked: panel.change({boxed: !boxButton.checked})
+
+                Rectangle {
+                    x: panel.snap((panel.cellWidth - panel.boxIconWidth) / 2)
+                    y: panel.snap((panel.controlHeight - panel.boxIconHeight) / 2)
+                    width: panel.boxIconWidth
+                    height: panel.boxIconHeight
+                    radius: Theme.smallControlRadius
+                    color: "transparent"
+                    border.width: 1
+                    border.color: boxButton.foreground
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "A"
+                        color: boxButton.foreground
+                        font.pixelSize: panel.boxLetter
+                        font.weight: Theme.fontStrong
+                    }
+                }
+            }
+        }
+
+        Separator { visible: panel.showStroke }
+        Row { // the outline: none, thin, medium, thick; then its colour
+            visible: panel.showStroke
+            WordLabel { words: qsTr("描边") }
+            Repeater {
+                model: [[0, qsTr("无边"), qsTr("文字不描边")]].concat(panel.p.strokes !== undefined
+                    ? panel.p.strokes.map((w, i) => [w, [qsTr("细"), qsTr("中"), qsTr("粗")][Math.min(i, 2)], qsTr("描边 %1").arg(w)]) : [])
+                delegate: WordButton {
+                    required property var modelData
+                    words: modelData[1]
+                    checked: panel.p.stroke === modelData[0]
+                    tip: modelData[2]
+                    onClicked: panel.change({stroke: modelData[0]})
+                    onWheeled: (step) => panel.change({stroke: panel.clampStep(panel.p.stroke ?? 0, step, 0, 8)})
+                }
+            }
+            PanelButton {
+                id: strokeColorButton
+                visible: panel.strokeOn
+                checked: panel.strokeMode
+                tip: qsTr("描边颜色：开启后，色块改为选描边的颜色")
+                onClicked: panel.strokeMode = !panel.strokeMode
+
+                Rectangle {
+                    x: panel.snap((panel.cellWidth - panel.swatchSize) / 2)
+                    y: panel.snap((panel.controlHeight - panel.swatchSize) / 2)
+                    width: panel.swatchSize
+                    height: panel.swatchSize
+                    radius: Theme.smallControlRadius
+                    color: panel.p.strokeColor !== undefined ? panel.p.strokeColor : "transparent"
+                    border.width: 1
+                    border.color: strokeColorButton.checked ? strokeColorButton.foreground : Theme.windowEdge
+                }
+            }
+        }
+
+        Separator { visible: panel.showCells }
+        Row { // mosaic cells
+            visible: panel.showCells
+            Repeater {
+                model: panel.p.cells !== undefined ? panel.p.cells : []
+                delegate: WordButton {
+                    required property int modelData
+                    words: String(modelData)
+                    checked: panel.p.cell === modelData
+                    tip: qsTr("格子 %1").arg(modelData)
+                    tipKeys: "[  ]"
+                    onClicked: panel.change({cell: modelData})
+                    onWheeled: (step) => panel.change({cell: panel.clampStep(panel.p.cell ?? 12, step, 3, 64)})
+                }
+            }
+            ValueLabel {
+                value: panel.p.cell !== undefined ? panel.p.cell : 0
+                presets: panel.p.cells !== undefined ? panel.p.cells : []
+                onWheeled: (step) => panel.change({cell: panel.clampStep(panel.p.cell ?? 12, step, 3, 64)})
+            }
+        }
+
+        Separator { visible: panel.showNumber }
+        Row { // how this group writes its numbers
+            visible: panel.showNumber
+            Repeater {
+                model: [["arabic", "1", qsTr("序号写成 1 2 3")], ["upper", "A", qsTr("序号写成 A B C")],
+                    ["lower", "a", qsTr("序号写成 a b c")], ["roman", "I", qsTr("序号写成 Ⅰ Ⅱ Ⅲ（罗马数字）")],
+                    ["circled", "①", qsTr("序号写成 ① ② ③（圈里的数字）")]]
+                delegate: WordButton {
+                    required property var modelData
+                    width: panel.compactCell
+                    words: modelData[1]
+                    checked: panel.p.format === modelData[0]
+                    tip: modelData[2]
+                    onClicked: panel.change({format: modelData[0]})
+                    onWheeled: (step) => panel.change({format: panel.cycle(["arabic", "upper", "lower", "roman", "circled"], panel.p.format ?? "arabic", step)})
+                }
+            }
+        }
+
+        Separator { visible: panel.showNumber }
+        Row { // numbers: the group's first number, a new group
+            visible: panel.showNumber
+            PanelButton {
+                id: startMinus
+                width: panel.compactCell
+                enabled: panel.p.start !== undefined && panel.p.start > 0
+                tip: qsTr("起始值减 1")
+                onClicked: panel.annot.setStart(panel.p.start - 1)
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: startMinus.markOffsetY
+                    iconName: "minus"
+                    size: panel.stepGlyph
+                    color: startMinus.foreground
+                }
+            }
+            Item {
+                id: startValue
+                property string tip: qsTr("当前组起始值（滚轮或点两侧增减）")
+                property string tipKeys: ""
+                width: Math.max(panel.startWidth, Math.ceil((startText.implicitWidth + 8) / 4) * 4)
+                height: panel.controlHeight
+
+                Text {
+                    id: startText
+                    anchors.centerIn: parent
+                    text: panel.p.start !== undefined ? String(panel.p.start) : ""
+                    color: Theme.text
+                    font.pixelSize: Theme.fontCaption
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.NoButton
+                    onContainsMouseChanged: {
+                        if (containsMouse)
+                            panel.tipItem = startValue
+                        else if (panel.tipItem === startValue)
+                            panel.tipItem = null
+                    }
+                    onWheel: (wheel) => {
+                        if (panel.p.start === undefined || !panel.annot)
+                            return
+                        const step = wheel.angleDelta.y > 0 ? 1 : wheel.angleDelta.y < 0 ? -1 : 0
+                        if (step !== 0) {
+                            const next = Math.max(0, Math.min(99999, panel.p.start + step))
+                            if (next !== panel.p.start)
+                                panel.annot.setStart(next)
+                        }
+                        wheel.accepted = true
+                    }
+                }
+            }
+            PanelButton {
+                id: startPlus
+                width: panel.compactCell
+                enabled: panel.p.start !== undefined && panel.p.start < 99999
+                tip: qsTr("起始值加 1")
+                onClicked: panel.annot.setStart(panel.p.start + 1)
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: startPlus.markOffsetY
+                    iconName: "plus"
+                    size: panel.stepGlyph
+                    color: startPlus.foreground
+                }
+            }
+            WordButton {
+                words: qsTr("新组")
+                tip: qsTr("另起一组：之后的序号从 1 重新数")
+                onClicked: panel.annot.newSeries()
+            }
+        }
+
+        Separator { visible: panel.redact }
+        WordButton { // every place in the text that should be hidden, in one go
+            visible: panel.redact
+            words: panel.annot && panel.annot.smartBusy ? qsTr("识别中…")
+                 : panel.annot && panel.annot.smartFound > 0 ? qsTr("智能打码 %1").arg(panel.annot.smartFound) : qsTr("智能打码")
+            tip: qsTr("找出图里的手机号、证件号、银行卡、邮箱、密钥和本机用户名，一次全部打码")
+            tipKeys: "Shift+B"
+            onClicked: panel.annot.smartRedact()
+        }
+
+        Separator { visible: panel.showObject }
+        Row { // the selected object: a layer up, a layer down, away
+            visible: panel.showObject
+            PanelButton {
+                id: raiseButton
+                visible: !panel.spotlight
+                enabled: panel.p.canRaise === true
+                tip: qsTr("上移一层")
+                tipKeys: "Ctrl+]"
+                onClicked: panel.annot.raise(false)
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: parent.markOffsetY
+                    glyph: String.fromCharCode(0xE74A) // Up
+                    size: panel.layerGlyph
+                    color: raiseButton.foreground
+                }
+            }
+            PanelButton {
+                id: lowerButton
+                visible: !panel.spotlight
+                enabled: panel.p.canLower === true
+                tip: qsTr("下移一层")
+                tipKeys: "Ctrl+["
+                onClicked: panel.annot.lower(false)
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: parent.markOffsetY
+                    glyph: String.fromCharCode(0xE74B) // Down
+                    size: panel.layerGlyph
+                    color: lowerButton.foreground
+                }
+            }
+            PanelButton {
+                id: deleteButton
+                tip: qsTr("删除")
+                tipKeys: "Delete"
+                onClicked: panel.annot.deleteSelection()
+
+                Glyph {
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: parent.markOffsetY
+                    glyph: String.fromCharCode(0xE74D) // Delete
+                    size: panel.layerGlyph
+                    color: deleteButton.foreground
+                }
+            }
+        }
+        Separator { visible: panel.kind >= 0 || panel.p.selected === true }
+        PanelButton { // the defaults again, for the object and for the tool
+            id: resetButton
+            visible: panel.kind >= 0 || panel.p.selected === true
+            tip: qsTr("恢复默认样式")
+            onClicked: panel.annot.resetStyle()
+
+            Glyph {
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: parent.markOffsetY
+                glyph: String.fromCharCode(0xE777) // UpdateRestore
+                size: panel.layerGlyph
+                color: resetButton.foreground
+            }
+        }
+    }
+
+    HoverTip {
+        target: panel.visible ? panel.tipItem : null
+        text: panel.tipItem ? panel.tipItem.tip : ""
+        shortcut: panel.tipItem ? panel.tipItem.tipKeys : ""
+        host: panel.tipHost
+    }
+
+    // ---- the parts ----
+
+    // A square button: accentFill and white marks when checked. Its marks
+    // are its children, coloured with `foreground`.
+    component PanelButton: Item {
+        id: button
+
+        property bool checked: false
+        property string tip
+        property string tipKeys
+        readonly property color foreground: face.out("foreground", checked ? Theme.accentText : Theme.text)
+        // Where the marks on it sit (they go down a little when a key is pressed).
+        readonly property real markOffsetY: face.out("contentOffsetY", 0)
+
+        signal clicked()
+        signal wheeled(int step)
+
+        width: panel.cellWidth
+        height: panel.controlHeight
+        opacity: enabled ? 1 : face.out("disabledOpacity", 0.45)
+        Accessible.role: Accessible.Button
+        Accessible.name: tip
+
+        Hook { // the style's key (Theme.keySurface)
+            id: face
+            anchors.fill: parent
+            part: Theme.keySurface
+            hovered: area.containsMouse
+            pressed: area.pressed
+            checked: button.checked
+            flat: true
+            role: "toolbar"
+            dpr: panel.dpr
+        }
+
+        MouseArea {
+            id: area
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: button.clicked()
+            onWheel: (wheel) => {
+                const step = wheel.angleDelta.y > 0 ? 1 : wheel.angleDelta.y < 0 ? -1 : 0
+                if (step !== 0)
+                    button.wheeled(step)
+                wheel.accepted = true
+            }
+            onContainsMouseChanged: {
+                if (containsMouse)
+                    panel.tipItem = button
+                else if (panel.tipItem === button)
+                    panel.tipItem = null
+            }
+        }
+    }
+
+    // A button with a word or a number on it, as wide as that needs (in
+    // steps of 4 logical px, whole device pixels at 125 %, 150 %, 175 %).
+    component WordButton: PanelButton {
+        id: wordButton
+
+        property string words
+
+        width: Math.max(panel.cellWidth, Math.ceil((wordText.implicitWidth + 2 * panel.textPad) / 4) * 4)
+        Accessible.name: words
+
+        Text {
+            id: wordText
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: wordButton.markOffsetY
+            text: wordButton.words
+            color: wordButton.foreground
+            font.pixelSize: Theme.fontCaption
+        }
+    }
+
+    // Words that are not a button.
+    component WordLabel: Item {
+        id: label
+
+        property string words
+        property int minWidth: 0
+        property bool strong: false
+
+        width: Math.max(minWidth, Math.ceil((labelText.implicitWidth + 2 * panel.textPad) / 4) * 4)
+        height: panel.controlHeight
+
+        Text {
+            id: labelText
+            anchors.centerIn: parent
+            text: label.words
+            color: label.strong ? Theme.text : Theme.subtext
+            font.pixelSize: Theme.fontCaption
+        }
+    }
+
+    // A width, size or cell between the presets ([ and ] go through more
+    // steps): shown beside them, so the panel never hides what is in use.
+    component ValueLabel: WordLabel {
+        id: valLabel
+        property int value
+        property var presets: []
+        property string suffix: ""
+        signal wheeled(int step)
+
+        visible: value > 0 && presets.indexOf(value) < 0
+        words: String(value) + suffix
+        strong: true
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.NoButton
+            onWheel: (wheel) => {
+                const step = wheel.angleDelta.y > 0 ? 1 : wheel.angleDelta.y < 0 ? -1 : 0
+                if (step !== 0)
+                    valLabel.wheeled(step)
+                wheel.accepted = true
+            }
+        }
+    }
+
+    // A thin upright line between groups (the style's separator), on whole device pixels.
+    component Separator: Item {
+        width: panel.separatorWidth
+        height: panel.controlHeight
+
+        Hook {
+            y: panel.snap((panel.controlHeight - panel.separatorHeight) / 2)
+            width: panel.separatorWidth
+            height: panel.separatorHeight
+            part: Theme.separator
+            orientation: Qt.Vertical
+            dpr: panel.dpr
+        }
+    }
+}

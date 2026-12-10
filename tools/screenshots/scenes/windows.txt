@@ -1,0 +1,168 @@
+# The windows of the README and the post, {p}-<name>.png each (p: L light,
+# D dark; light.txt and dark.txt set it and the theme). The launcher keeps
+# its scope from one opening to the next and starts at 全部 when WinShun
+# starts: this file starts and ends at 全部. Scopes are changed with Tab
+# (全部 → 文件 → 内容; Shift+Tab is the row of kinds since GitHub #16), so the
+# row the keyboard is on must not be a folder: Tab goes into that one.
+# `open` puts the caret after the query (nothing selected): Backspace it
+# before typing other words. End before each shot, so that the query isn't selected;
+# the agent drops leading spaces, so a space is typed with `tap 20`.
+
+# The clipboard history over Notepad (Win+Alt+V, Alt+P for the preview);
+# it doesn't take the focus, so the matte is of WinShun's window.
+notepad work\clipseed.txt
+clickfg 400 170
+sleep 600
+down 5B
+down 12
+tap 56
+up 12
+up 5B
+sleep 900
+chord 12 50
+sleep 1500
+matte {p}-clipboard winshun
+clickfg 400 170
+sleep 300
+
+# Favorites: nothing typed, 全部.
+open x
+sleep 300
+tap 08
+sleep 1200
+matte {p}-fav
+tap 1B
+sleep 600
+
+# Plugins (the bundled tools): calculator, units, colour.
+open =
+sleep 300
+tap 23
+tap 20
+type 1260*1.09
+sleep 1500
+matte {p}-plug1
+tap 1B
+sleep 600
+open 12
+sleep 300
+tap 23
+tap 20
+type inch to cm
+sleep 1500
+matte {p}-plug2
+tap 1B
+sleep 600
+open #ff7a45
+sleep 300
+tap 23
+sleep 1500
+matte {p}-plug3
+tap 1B
+sleep 600
+
+# System switches (README_ONLY, three windows one under another, like the
+# plugins): a switch as it is now (隐藏文件: its only row), the volume set by
+# a number, keep awake for an hour. They show this PC's real states. NEVER
+# Enter here (nor a click on a row, Ctrl+1..9, Alt+Left/Right): that flips
+# the switch. Chinese typed after `open x`, not passed to --query.
+open x
+sleep 300
+tap 08
+type 隐藏文件
+sleep 1500
+matte {p}-switch1
+tap 1B
+sleep 600
+open x
+sleep 300
+tap 08
+type 音量
+tap 20
+type 30
+sleep 1500
+matte {p}-switch2
+tap 1B
+sleep 600
+open x
+sleep 300
+tap 08
+type 保持唤醒
+tap 20
+type 1小时
+sleep 1500
+matte {p}-switch3
+tap 1B
+sleep 600
+
+open guanliqi
+sleep 1000
+tap 23
+sleep 500
+matte {p}-apps
+tap 1B
+sleep 600
+open shipeiqi
+sleep 1000
+tap 23
+sleep 500
+matte {p}-places
+tap 1B
+sleep 600
+
+# 全部 → 文件 (its row of kinds under the box)
+open ndbg
+sleep 800
+tap 09
+sleep 800
+tap 23
+sleep 700
+matte {p}-search
+tap 1B
+sleep 600
+
+# 文件 → 内容 (the content search takes a moment)
+open x
+sleep 300
+tap 08
+type 第三季度销售额
+sleep 600
+tap 09
+sleep 1500
+tap 23
+sleep 500
+matte {p}-content
+# 内容 → 全部
+tap 09
+sleep 300
+tap 1B
+sleep 600
+
+# Settings, closed with Alt+F4.
+settings
+sleep 1200
+matte {p}-settings
+chord 12 73
+sleep 500
+
+# The bar under Notepad's Open dialog: Explorer open on a folder of the demo
+# first (Ctrl+G in the bar goes there), the dialog on the demo folder, a
+# click into the bar (its place on this 2560x1600 screen), a query.
+explorer open F:\Win顺演示\财务
+notepad work\clipseed.txt
+chord 11 4F
+sleep 1500
+type F:\Win顺演示
+tap 0D
+sleep 2000
+clickws 400 1013
+sleep 300
+type ndbg
+sleep 1200
+matte {p}-dialog
+tap 1B
+sleep 300
+tap 1B
+sleep 300
+canceldialogs
+explorer close

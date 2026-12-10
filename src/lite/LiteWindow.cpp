@@ -1,0 +1,1030 @@
+#include "LiteWindow.h"
+
+#include <windowsx.h>
+#include <commctrl.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <cwctype>
+#include <unordered_map>
+
+#include <QStringList>
+
+namespace {
+
+constexpr wchar_t kFrameClass[] = L"WinShunLiteFrame";
+constexpr wchar_t kResultsClass[] = L"WinShunLiteResults";
+constexpr UINT_PTR kEditSubclassId = 1;
+constexpr UINT_PTR kDebounceTimer = 2;
+constexpr UINT_PTR kForegroundTimer = 3;
+constexpr UINT kShowMessage = WM_APP + 1;
+constexpr UINT kDebounceMs = 80;
+
+constexpr int kPad = 10;
+constexpr int kInputHeight = 34;
+constexpr int kStatusHeight = 24;
+constexpr int kGap = 6;
+
+// Colors: a light box, Everything-style — dark text on white reads best.
+constexpr COLORREF kBg = RGB(255, 255, 255);
+constexpr COLORREF kBgAlt = RGB(246, 247, 249);
+constexpr COLORREF kBorder = RGB(206, 210, 218);
+constexpr COLORREF kTitle = RGB(28, 30, 36);
+constexpr COLORREF kSub = RGB(104, 110, 122);
+constexpr COLORREF kSnippet = RGB(122, 128, 140);
+constexpr COLORREF kSelBg = RGB(195, 228, 255);
+constexpr COLORREF kHoverBg = RGB(240, 243, 248);
+constexpr COLORREF kBadgeBg = RGB(0, 110, 200);
+
+int px(int v, UINT dpi) { return static_cast<int>((static_cast<long long>(v) * dpi + 48) / 96); }
+
+// QString::utf16() is const ushort*; the W APIs want wchar_t* (same 16 bits).
+LPCWSTR u16(const QString& s) { return reinterpret_cast<LPCWSTR>(s.utf16()); }
+
+struct HotkeySpec {
+    UINT mods = 0;
+    UINT vk = 0;
+};
+
+UINT namedVk(const QString& name)
+{
+    static const std::pair<const wchar_t*, UINT> kNamed[] = {
+        {L"space", VK_SPACE}, {L"enter", VK_RETURN}, {L"return", VK_RETURN}, {L"esc", VK_ESCAPE},
+        {L"escape", VK_ESCAPE}, {L"tab", VK_TAB}, {L"backspace", VK_BACK}, {L"delete", VK_DELETE},
+        {L"del", VK_DELETE}, {L"insert", VK_INSERT}, {L"ins", VK_INSERT}, {L"home", VK_HOME},
+        {L"end", VK_END}, {L"prior", VK_PRIOR}, {L"next", VK_NEXT}, {L"pgup", VK_PRIOR},
+        {L"pgdn", VK_NEXT}, {L"up", VK_UP}, {L"down", VK_DOWN}, {L"left", VK_LEFT}, {L"right", VK_RIGHT},
+        {L"plus", VK_ADD}, {L"add", VK_ADD}, {L"minus", VK_SUBTRACT}, {L"multiply", VK_MULTIPLY},
+        {L"divide", VK_DIVIDE}, {L"oem_3", VK_OEM_3}, {L"`", VK_OEM_3}, {L"[", VK_OEM_4}, {L"]", VK_OEM_6},
+        {L";", VK_OEM_1}, {L"'", VK_OEM_7}, {L",", VK_OEM_COMMA}, {L".", VK_OEM_PERIOD}, {L"/", VK_OEM_2},
+        {L"\\", VK_OEM_5}, {L"scrolllock", VK_SCROLL}, {L"scroll", VK_SCROLL},
+        {L"pause", VK_PAUSE}, {L"break", VK_PAUSE}, {L"menu", VK_APPS},
+        {L"apps", VK_APPS}, {L"application", VK_APPS}, {L"capslock", VK_CAPITAL},
+        {L"caps", VK_CAPITAL}, {L"printscreen", VK_SNAPSHOT}, {L"prtsc", VK_SNAPSHOT},
+    };
+    const std::wstring w = name.toStdWString();
+    std::wstring lower = w;
+    for (wchar_t& c : lower)
+        c = static_cast<wchar_t>(std::towlower(c));
+    if (lower.size() == 1) {
+        const wchar_t c = lower.front();
+        if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9'))
+            return static_cast<UINT>(VkKeyScanW(c)) & 0xFF;
+        return 0;
+    }
+    if (lower.size() >= 2 && lower[0] == L'f') {
+        int n = 0;
+        bool digits = true;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            if (lower[i] < L'0' || lower[i] > L'9') {
+                digits = false;
+                break;
+            }
+            n = n * 10 + (lower[i] - L'0');
+        }
+        if (digits && n >= 1 && n <= 24)
+            return VK_F1 + n - 1;
+    }
+    for (const auto& [n, vk] : kNamed)
+        if (lower == n)
+            return vk;
+    return 0;
+}
+
+bool parseHotkey(const QString& spec, HotkeySpec& out)
+{
+    QStringList parts = spec.split(u'+', Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+        return false;
+    const QString key = parts.takeLast().trimmed();
+    const UINT vk = namedVk(key);
+    if (!vk)
+        return false;
+    UINT mods = MOD_NOREPEAT;
+    for (const QString& p : parts) {
+        const QString m = p.trimmed();
+        if (m.compare(u"ctrl", Qt::CaseInsensitive) == 0 || m.compare(u"control", Qt::CaseInsensitive) == 0)
+            mods |= MOD_CONTROL;
+        else if (m.compare(u"alt", Qt::CaseInsensitive) == 0)
+            mods |= MOD_ALT;
+        else if (m.compare(u"shift", Qt::CaseInsensitive) == 0)
+            mods |= MOD_SHIFT;
+        else if (m.compare(u"win", Qt::CaseInsensitive) == 0 || m.compare(u"meta", Qt::CaseInsensitive) == 0)
+            mods |= MOD_WIN;
+        else
+            return false;
+    }
+    out.mods = mods;
+    out.vk = vk;
+    return true;
+}
+
+QString parentPath(const QString& path)
+{
+    const int cut = path.lastIndexOf(u'\\');
+    return cut > 0 ? path.left(cut) : path;
+}
+
+class IconCache {
+public:
+    HICON get(const ws::SearchResult& r, bool content)
+    {
+        const QString key = iconKey(r, content);
+        auto it = m_icons.find(key.toStdWString());
+        if (it != m_icons.end())
+            return it->second;
+        SHFILEINFOW sfi {};
+        HICON icon = nullptr;
+        const QString name = r.name.isEmpty() ? r.path : r.name;
+        const bool isDir = r.isDir;
+        const QString ext = isDir ? QString() : name.mid(name.lastIndexOf(u'.') + 1).toLower();
+        const bool realPath = !isDir && (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
+            || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico");
+        if (realPath && !r.path.isEmpty()) {
+            icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(r.path), 0, &sfi,
+                sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON));
+        } else {
+            const QString probe = isDir ? QStringLiteral("folder")
+                : (ext.isEmpty() ? QStringLiteral("noext") : QStringLiteral("x.") + ext);
+            const DWORD attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+            icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(probe), attr, &sfi,
+                sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES));
+        }
+        m_icons.emplace(key.toStdWString(), icon);
+        return icon;
+    }
+
+    ~IconCache()
+    {
+        for (auto& [k, icon] : m_icons)
+            if (icon)
+                ::DestroyIcon(icon);
+    }
+
+private:
+    static QString iconKey(const ws::SearchResult& r, bool content)
+    {
+        Q_UNUSED(content);
+        if (r.isDir)
+            return QStringLiteral("~dir");
+        const QString name = r.name.isEmpty() ? r.path : r.name;
+        const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
+        if (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk" || ext == u"bat"
+            || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico")
+            return u'~' + r.path.toLower();
+        return ext.isEmpty() ? QStringLiteral("~noext") : u'~' + ext;
+    }
+
+    std::unordered_map<std::wstring, HICON> m_icons;
+};
+
+IconCache& iconCache()
+{
+    static IconCache cache;
+    return cache;
+}
+
+// "Double<X>": two quick taps of a key summon the box, the WPS/文心 trick.
+// RegisterHotKey cannot express it, so a low-level keyboard hook watches
+// press/release pairs instead. X is a key name ("DoubleF9", "DoubleScrollLock")
+// or a modifier ("DoubleCtrl", "DoubleShift", "DoubleAlt", "DoubleWin"), which
+// matches either side. One instance only, so a file-static target suffices.
+LiteWindow* g_doubleTapTarget = nullptr;
+UINT g_doubleTapVk = 0;      // VK_CONTROL/SHIFT/MENU/WIN match both sides
+bool g_doubleTapModifier = false;
+bool g_tapKeyHeld = false;
+DWORD g_lastTapKeyUp = 0;
+constexpr DWORD kDoubleTapMs = 350;
+
+bool isDoubleTapKey(DWORD vk)
+{
+    if (!g_doubleTapModifier)
+        return vk == g_doubleTapVk;
+    switch (g_doubleTapVk) {
+    case VK_CONTROL: return vk == VK_LCONTROL || vk == VK_RCONTROL;
+    case VK_SHIFT:   return vk == VK_LSHIFT || vk == VK_RSHIFT;
+    case VK_MENU:    return vk == VK_LMENU || vk == VK_RMENU;
+    case VK_LWIN:    return vk == VK_LWIN || vk == VK_RWIN;
+    default:         return false;
+    }
+}
+
+LRESULT CALLBACK lowLevelKeyboardProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && g_doubleTapTarget && g_doubleTapVk) {
+        const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+        if (isDoubleTapKey(k->vkCode)) {
+            const DWORD now = ::GetTickCount();
+            if (wp == WM_KEYDOWN) {
+                if (!g_tapKeyHeld) {
+                    if (g_lastTapKeyUp && now - g_lastTapKeyUp <= kDoubleTapMs
+                        && g_doubleTapTarget->hwnd())
+                        ::PostMessageW(g_doubleTapTarget->hwnd(), kShowMessage, 0, 0);
+                    g_tapKeyHeld = true;
+                }
+            } else if (wp == WM_KEYUP && g_tapKeyHeld) {
+                g_tapKeyHeld = false;
+                g_lastTapKeyUp = now;
+            }
+        }
+    }
+    return ::CallNextHookEx(nullptr, code, wp, lp);
+}
+
+} // namespace
+
+LiteWindow::LiteWindow() = default;
+
+LiteWindow::~LiteWindow()
+{
+    if (m_kbHook) {
+        ::UnhookWindowsHookEx(m_kbHook);
+        g_doubleTapTarget = nullptr;
+        g_doubleTapVk = 0;
+    }
+    if (m_hotkeyRegistered)
+        ::UnregisterHotKey(m_frame, m_hotkeyId);
+    if (m_fontTitle)
+        ::DeleteObject(m_fontTitle);
+    if (m_fontSub)
+        ::DeleteObject(m_fontSub);
+    if (m_brushBg)
+        ::DeleteObject(m_brushBg);
+    if (m_brushEdit)
+        ::DeleteObject(m_brushEdit);
+    if (m_brushSel)
+        ::DeleteObject(m_brushSel);
+}
+
+bool LiteWindow::create()
+{
+    WNDCLASSEXW frame {};
+    frame.cbSize = sizeof frame;
+    frame.style = CS_HREDRAW | CS_VREDRAW;
+    frame.lpfnWndProc = &LiteWindow::frameProc;
+    frame.hInstance = GetModuleHandleW(nullptr);
+    frame.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    frame.hbrBackground = CreateSolidBrush(kBg);
+    frame.lpszClassName = kFrameClass;
+    if (!RegisterClassExW(&frame) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return false;
+
+    WNDCLASSEXW results {};
+    results.cbSize = sizeof results;
+    results.style = CS_HREDRAW | CS_VREDRAW;
+    results.lpfnWndProc = &LiteWindow::resultsProc;
+    results.hInstance = frame.hInstance;
+    results.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    results.lpszClassName = kResultsClass;
+    if (!RegisterClassExW(&results) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return false;
+
+    m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
+        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 720, 460,
+        nullptr, nullptr, frame.hInstance, nullptr);
+    if (!m_frame)
+        return false;
+    ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+    m_edit = ::CreateWindowExW(0, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
+        0, 0, 10, 10, m_frame, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)),
+        frame.hInstance, nullptr);
+    if (!m_edit)
+        return false;
+    ::SetWindowLongPtrW(m_edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    ::SetWindowSubclass(m_edit, &LiteWindow::editProc, kEditSubclassId, 0);
+    m_dpi = ::GetDpiForWindow(m_frame);
+
+    m_results = ::CreateWindowExW(0, kResultsClass, L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 10, 10, m_frame,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(1002)), frame.hInstance, nullptr);
+    if (!m_results)
+        return false;
+    ::SetWindowLongPtrW(m_results, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+    m_brushBg = ::CreateSolidBrush(kBgAlt);
+    m_brushEdit = ::CreateSolidBrush(kBg);
+    m_brushSel = ::CreateSolidBrush(kSelBg);
+    layout();
+    return true;
+}
+
+void LiteWindow::layout()
+{
+    if (!m_frame)
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    const int inputH = px(kInputHeight, m_dpi);
+    const int statusH = px(kStatusHeight, m_dpi);
+    const int pad = px(kPad, m_dpi);
+    ::MoveWindow(m_edit, pad, pad, w - pad * 2, inputH, TRUE);
+    ::MoveWindow(m_results, pad, pad + inputH + px(kGap, m_dpi), w - pad * 2,
+        h - pad * 2 - inputH - statusH - px(kGap, m_dpi), TRUE);
+    // Fonts follow the dpi.
+    if (m_fontTitle)
+        ::DeleteObject(m_fontTitle);
+    if (m_fontSub)
+        ::DeleteObject(m_fontSub);
+    m_fontTitle = ::CreateFontW(-px(15, m_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_fontSub = ::CreateFontW(-px(12, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    ::SendMessageW(m_edit, WM_SETFONT, reinterpret_cast<WPARAM>(m_fontTitle), TRUE);
+}
+
+void LiteWindow::show(const QString& query)
+{
+    if (!m_frame)
+        return;
+    m_everActive = false;
+    m_fgRetries = 0;
+    m_shownTick = ::GetTickCount();
+    if (!query.isNull())
+        setQuery(query);
+    // Top center of the monitor the frame is on.
+    HMONITOR monitor = ::MonitorFromWindow(m_frame, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi {sizeof mi};
+    ::GetMonitorInfoW(monitor, &mi);
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
+    const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 8;
+    ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    ::ShowWindow(m_frame, SW_SHOW);
+    // Take the foreground like a launcher does: plain SetForegroundWindow is
+    // refused for a process that does not own the foreground, leaving the box
+    // visible but inactive — untypable, and hidden by the next deactivate.
+    // Attaching to the foreground thread's input queue gets us the right.
+    const HWND fg = ::GetForegroundWindow();
+    const DWORD fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD myThread = ::GetCurrentThreadId();
+    const bool attached = fgThread && fgThread != myThread
+        && ::AttachThreadInput(myThread, fgThread, TRUE);
+    ::SetForegroundWindow(m_frame);
+    ::SetActiveWindow(m_frame);
+    if (attached)
+        ::AttachThreadInput(myThread, fgThread, FALSE);
+    ::SetFocus(m_edit);
+    ::SendMessageW(m_edit, EM_SETSEL, 0, -1);
+    // Windows may still refuse the foreground grab (it only allows it for the
+    // process that owns the foreground or received the last input). Retry for
+    // a few rounds; an unactivated box is visible but untypable.
+    if (::GetForegroundWindow() != m_frame)
+        ::SetTimer(m_frame, kForegroundTimer, 80, nullptr);
+}
+
+void LiteWindow::hide() noexcept
+{
+    if (m_frame && ::IsWindowVisible(m_frame)) {
+        ::ShowWindow(m_frame, SW_HIDE);
+        ::KillTimer(m_frame, kDebounceTimer);
+        if (onHidden)
+            onHidden();
+    }
+}
+
+bool LiteWindow::isVisible() const noexcept
+{
+    return m_frame && ::IsWindowVisible(m_frame);
+}
+
+void LiteWindow::setQuery(const QString& text)
+{
+    ::SetWindowTextW(m_edit, reinterpret_cast<LPCWSTR>(text.utf16()));
+    ::SendMessageW(m_edit, EM_SETSEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
+    submitQuery();
+}
+
+QString LiteWindow::query() const
+{
+    const int len = ::GetWindowTextLengthW(m_edit);
+    QString text;
+    text.resize(len);
+    if (len > 0)
+        ::GetWindowTextW(m_edit, reinterpret_cast<LPWSTR>(text.data()), len + 1);
+    return text;
+}
+
+void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
+{
+    m_rows.clear();
+    m_rows.reserve(results.size());
+    for (const ws::SearchResult& r : results)
+        m_rows.append({r, false});
+    m_selected = m_rows.isEmpty() ? -1 : 0;
+    m_scroll = 0;
+    ::InvalidateRect(m_results, nullptr, FALSE);
+    selectionChanged();
+}
+
+void LiteWindow::clearResults()
+{
+    m_rows.clear();
+    m_selected = -1;
+    m_scroll = 0;
+    ::InvalidateRect(m_results, nullptr, FALSE);
+}
+
+void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
+{
+    for (const ws::SearchResult& r : results)
+        m_rows.append({r, true});
+    if (m_selected < 0 && !m_rows.isEmpty())
+        m_selected = 0;
+    ::InvalidateRect(m_results, nullptr, FALSE);
+}
+
+void LiteWindow::setStatus(const QString& text)
+{
+    m_status = text;
+    ::InvalidateRect(m_frame, nullptr, FALSE);
+}
+
+void LiteWindow::setModeBadge(const QString& text)
+{
+    m_badge = text;
+    ::InvalidateRect(m_frame, nullptr, FALSE);
+}
+
+void LiteWindow::setSortLabel(const QString& text)
+{
+    m_sortLabel = text;
+    ::InvalidateRect(m_frame, nullptr, FALSE);
+}
+
+bool LiteWindow::setHotkey(const QString& spec)
+{
+    if (m_kbHook) {
+        ::UnhookWindowsHookEx(m_kbHook);
+        m_kbHook = nullptr;
+        g_doubleTapTarget = nullptr;
+        g_doubleTapVk = 0;
+    }
+    m_doubleTap = false;
+    if (m_hotkeyRegistered)
+        ::UnregisterHotKey(m_frame, m_hotkeyId);
+    m_hotkeyRegistered = false;
+    // The chord-free option: "Double<X>" installs the tap watcher instead of
+    // a registered hotkey. X is a modifier (DoubleCtrl/Shift/Alt/Win, either
+    // side) or any namedVk key ("DoubleF9", "DoubleScrollLock").
+    if (spec.startsWith(QStringLiteral("double"), Qt::CaseInsensitive) && spec.size() > 6) {
+        const QString key = spec.mid(6).trimmed();
+        UINT vk = 0;
+        bool modifier = false;
+        if (key.compare(u"ctrl", Qt::CaseInsensitive) == 0
+            || key.compare(u"control", Qt::CaseInsensitive) == 0) {
+            vk = VK_CONTROL; modifier = true;
+        } else if (key.compare(u"shift", Qt::CaseInsensitive) == 0) {
+            vk = VK_SHIFT; modifier = true;
+        } else if (key.compare(u"alt", Qt::CaseInsensitive) == 0) {
+            vk = VK_MENU; modifier = true;
+        } else if (key.compare(u"win", Qt::CaseInsensitive) == 0
+            || key.compare(u"meta", Qt::CaseInsensitive) == 0) {
+            vk = VK_LWIN; modifier = true;
+        } else {
+            vk = namedVk(key);
+        }
+        if (!vk)
+            return false;
+        m_kbHook = ::SetWindowsHookExW(WH_KEYBOARD_LL, &lowLevelKeyboardProc,
+            GetModuleHandleW(nullptr), 0);
+        if (!m_kbHook)
+            return false;
+        g_doubleTapTarget = this;
+        g_doubleTapVk = vk;
+        g_doubleTapModifier = modifier;
+        g_tapKeyHeld = false;
+        g_lastTapKeyUp = 0;
+        m_doubleTap = true;
+        return true;
+    }
+    HotkeySpec parsed;
+    if (!parseHotkey(spec, parsed))
+        return false;
+    if (!::RegisterHotKey(m_frame, ++m_hotkeyId, parsed.mods, parsed.vk))
+        return false;
+    m_hotkeyRegistered = true;
+    m_hotkeyMods = parsed.mods;
+    m_hotkeyVk = parsed.vk;
+    return true;
+}
+
+// ---- internals ------------------------------------------------------------
+
+void LiteWindow::submitQuery()
+{
+    if (onQuery)
+        onQuery(query());
+}
+
+void LiteWindow::activateSelected()
+{
+    if (m_selected >= 0 && m_selected < m_rows.size() && onActivate)
+        onActivate(m_rows.at(m_selected).result);
+}
+
+void LiteWindow::toggleMode()
+{
+    if (onToggleContent)
+        onToggleContent();
+}
+
+void LiteWindow::copySelectedPath()
+{
+    if (m_selected < 0 || m_selected >= m_rows.size())
+        return;
+    const QString path = m_rows.at(m_selected).result.path;
+    if (path.isEmpty() || !::OpenClipboard(m_frame))
+        return;
+    const std::wstring wpath = path.toStdWString();
+    const HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, (wpath.size() + 1) * sizeof(wchar_t));
+    if (mem) {
+        void* dst = ::GlobalLock(mem);
+        if (dst) {
+            std::memcpy(dst, wpath.c_str(), (wpath.size() + 1) * sizeof(wchar_t));
+            ::GlobalUnlock(mem);
+            ::EmptyClipboard();
+            ::SetClipboardData(CF_UNICODETEXT, mem);
+        }
+    }
+    ::CloseClipboard();
+}
+
+void LiteWindow::moveSelection(int delta)
+{
+    if (m_rows.isEmpty())
+        return;
+    if (m_selected < 0)
+        m_selected = delta > 0 ? 0 : static_cast<int>(m_rows.size()) - 1;
+    else
+        m_selected = std::clamp(m_selected + delta, 0, static_cast<int>(m_rows.size()) - 1);
+    ensureVisible(m_selected);
+    ::InvalidateRect(m_results, nullptr, FALSE);
+    selectionChanged();
+}
+
+void LiteWindow::selectEdge(bool last)
+{
+    if (m_rows.isEmpty())
+        return;
+    m_selected = last ? static_cast<int>(m_rows.size()) - 1 : 0;
+    ensureVisible(m_selected);
+    ::InvalidateRect(m_results, nullptr, FALSE);
+    selectionChanged();
+}
+
+void LiteWindow::pageSelection(int direction)
+{
+    RECT rc {};
+    ::GetClientRect(m_results, &rc);
+    int rows = 0;
+    int y = m_scroll;
+    const int bottom = m_scroll + (rc.bottom - rc.top);
+    while (y < bottom && rows < static_cast<int>(m_rows.size())) {
+        y += rowHeight(m_rows[rows]);
+        ++rows;
+    }
+    moveSelection(direction * std::max(1, rows));
+}
+
+void LiteWindow::ensureVisible(int index)
+{
+    RECT rc {};
+    ::GetClientRect(m_results, &rc);
+    const int viewH = rc.bottom - rc.top;
+    int top = 0;
+    for (int i = 0; i < index && i < m_rows.size(); ++i)
+        top += rowHeight(m_rows[i]);
+    const int bottom = top + rowHeight(m_rows[index]);
+    if (top < m_scroll)
+        m_scroll = top;
+    else if (bottom > m_scroll + viewH)
+        m_scroll = bottom - viewH;
+    m_scroll = std::max(0, m_scroll);
+}
+
+int LiteWindow::rowAt(int y) const
+{
+    int top = -m_scroll;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const int h = rowHeight(m_rows[i]);
+        if (y >= top && y < top + h)
+            return i;
+        top += h;
+    }
+    return -1;
+}
+
+void LiteWindow::selectionChanged()
+{
+    ::InvalidateRect(m_frame, nullptr, FALSE); // the status strip shows the path
+}
+
+ws::SearchResult LiteWindow::selectedResult() const
+{
+    if (m_selected >= 0 && m_selected < m_rows.size())
+        return m_rows.at(m_selected).result;
+    return {};
+}
+
+int LiteWindow::rowHeight(const Row& row) const
+{
+    // Title + path, and for a content hit a snippet line under them.
+    return row.content ? px(60, m_dpi) : px(42, m_dpi);
+}
+
+void LiteWindow::paintStatus(HDC dc, const RECT& rc)
+{
+    RECT strip {rc.left, rc.bottom - px(kStatusHeight, m_dpi), rc.right, rc.bottom};
+    ::FillRect(dc, &strip, m_brushBg);
+    ::SetBkMode(dc, TRANSPARENT);
+
+    int x = strip.left + px(kPad / 2, m_dpi);
+    const int cy = (strip.top + strip.bottom) / 2;
+    if (!m_badge.isEmpty()) {
+        RECT badge {x, cy - px(9, m_dpi), x, cy + px(9, m_dpi)};
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        SIZE sz {};
+        ::GetTextExtentPoint32W(dc, u16(m_badge), static_cast<int>(m_badge.size()), &sz);
+        badge.right = badge.left + sz.cx + px(10, m_dpi);
+        badge.top = cy - px(9, m_dpi);
+        badge.bottom = cy + px(9, m_dpi);
+        HBRUSH badgeBrush = ::CreateSolidBrush(kBadgeBg);
+        ::FillRect(dc, &badge, badgeBrush);
+        ::DeleteObject(badgeBrush);
+        ::SetTextColor(dc, RGB(255, 255, 255));
+        RECT text {badge.left + px(5, m_dpi), badge.top, badge.right - px(5, m_dpi), badge.bottom};
+        ::DrawTextW(dc, u16(m_badge), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        ::SelectObject(dc, oldFont);
+        x = badge.right + px(6, m_dpi);
+    }
+    if (!m_sortLabel.isEmpty()) {
+        HGDIOBJ f = ::SelectObject(dc, m_fontSub);
+        ::SetTextColor(dc, kSub);
+        RECT sortRc {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+        ::DrawTextW(dc, u16(m_sortLabel), -1, &sortRc,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+        ::SelectObject(dc, f);
+        SIZE sz {};
+        HGDIOBJ f2 = ::SelectObject(dc, m_fontSub);
+        ::GetTextExtentPoint32W(dc, u16(m_sortLabel), static_cast<int>(m_sortLabel.size()), &sz);
+        ::SelectObject(dc, f2);
+        x += sz.cx + px(10, m_dpi);
+    }
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+    ::SetTextColor(dc, kSub);
+    RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+    ::DrawTextW(dc, u16(m_status), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    ::SelectObject(dc, oldFont);
+
+    // The selected row's path, right aligned.
+    if (m_selected >= 0 && m_selected < m_rows.size()) {
+        const QString path = m_rows.at(m_selected).result.path;
+        if (!path.isEmpty()) {
+            HGDIOBJ f2 = ::SelectObject(dc, m_fontSub);
+            ::SetTextColor(dc, kSub);
+            RECT right {strip.right - px(400, m_dpi), strip.top, strip.right - px(kPad / 2, m_dpi), strip.bottom};
+            ::DrawTextW(dc, u16(path), -1, &right, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
+            ::SelectObject(dc, f2);
+        }
+    }
+}
+
+void LiteWindow::paintResults(HDC dc, const RECT& rc)
+{
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    int top = -m_scroll;
+    int rowIndex = 0;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row& row = m_rows[i];
+        const int rh = rowHeight(row);
+        const bool visible = top + rh > 0 && top < h;
+        if (visible) {
+            const RECT rowRc {rc.left, top, rc.left + w, top + rh};
+            if (i == m_selected)
+                ::FillRect(dc, &rowRc, m_brushSel);
+            else if (i == m_hover) {
+                HBRUSH hover = ::CreateSolidBrush(kHoverBg);
+                ::FillRect(dc, &rowRc, hover);
+                ::DeleteObject(hover);
+            }
+            const int padX = px(8, m_dpi);
+            const int iconSize = px(16, m_dpi);
+            const int iconY = top + (rh - iconSize) / 2;
+            HICON icon = iconCache().get(row.result, row.content);
+            if (icon)
+                ::DrawIconEx(dc, rc.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+            const int textX = rc.left + padX + iconSize + px(8, m_dpi);
+            const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
+            RECT titleRc {textX, top + px(3, m_dpi), rc.right - padX, top + px(20, m_dpi)};
+            HGDIOBJ oldFont = ::SelectObject(dc, m_fontTitle);
+            ::SetTextColor(dc, kTitle);
+            ::DrawTextW(dc, u16(name), -1, &titleRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+            ::SelectObject(dc, oldFont);
+            const QString dir = parentPath(row.result.path);
+            if (row.content) {
+                const int line = row.result.line;
+                const QString where = line > 0 ? QStringLiteral("行 %1").arg(line) : QString();
+                RECT sub1 {textX, top + px(20, m_dpi), rc.right - padX, top + px(36, m_dpi)};
+                oldFont = ::SelectObject(dc, m_fontSub);
+                ::SetTextColor(dc, kSub);
+                QString sub = dir;
+                if (!where.isEmpty())
+                    sub += QStringLiteral("  ·  ") + where;
+                ::DrawTextW(dc, u16(sub), -1, &sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                if (!row.result.snippet.isEmpty()) {
+                    RECT sub2 {textX, top + px(36, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
+                    ::SetTextColor(dc, kSnippet);
+                    ::DrawTextW(dc, u16(row.result.snippet), -1, &sub2,
+                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                }
+                ::SelectObject(dc, oldFont);
+            } else {
+                RECT sub {textX, top + px(20, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
+                oldFont = ::SelectObject(dc, m_fontSub);
+                ::SetTextColor(dc, kSub);
+                ::DrawTextW(dc, u16(dir), -1, &sub, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                ::SelectObject(dc, oldFont);
+            }
+        }
+        top += rh;
+        ++rowIndex;
+        if (top > h + rh)
+            break;
+    }
+    if (m_rows.isEmpty()) {
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        ::SetTextColor(dc, kSub);
+        RECT hint {rc.left + px(12, m_dpi), rc.top + px(10, m_dpi), rc.right - px(12, m_dpi), rc.bottom};
+        ::DrawTextW(dc,
+            L"输入以搜索文件、文件夹和应用\r\n"
+            L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索",
+            -1, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+        ::SelectObject(dc, oldFont);
+    }
+}
+
+// ---- window procedures -----------------------------------------------------
+
+LRESULT CALLBACK LiteWindow::resultsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = ::BeginPaint(hwnd, &ps);
+        RECT rc {};
+        ::GetClientRect(hwnd, &rc);
+        HBRUSH bg = ::CreateSolidBrush(kBg);
+        ::FillRect(dc, &rc, bg);
+        ::DeleteObject(bg);
+        if (self)
+            self->paintResults(dc, rc);
+        ::EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        if (!self)
+            break;
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
+        self->m_scroll = std::max(0, self->m_scroll - delta / WHEEL_DELTA * step * 3);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        if (!self)
+            break;
+        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        const int row = self->rowAt(pt.y);
+        if (row != self->m_hover) {
+            const int old = self->m_hover;
+            self->m_hover = row;
+            TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
+            ::TrackMouseEvent(&tme);
+            if (old >= 0 || row >= 0)
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (self && self->m_hover >= 0) {
+            self->m_hover = -1;
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        if (!self)
+            break;
+        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        const int row = self->rowAt(pt.y);
+        if (row >= 0 && row != self->m_selected) {
+            self->m_selected = row;
+            self->ensureVisible(row);
+            self->selectionChanged();
+        }
+        ::SetCapture(hwnd);
+        TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
+        ::TrackMouseEvent(&tme);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+        if (::GetCapture() == hwnd)
+            ::ReleaseCapture();
+        return 0;
+    case WM_LBUTTONDBLCLK: {
+        if (!self)
+            break;
+        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        const int row = self->rowAt(pt.y);
+        if (row >= 0) {
+            self->m_selected = row;
+            self->activateSelected();
+        }
+        return 0;
+    }
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+    UINT_PTR, DWORD_PTR)
+{
+    LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_KEYDOWN && self) {
+        switch (wp) {
+        case VK_UP: self->moveSelection(-1); return 0;
+        case VK_DOWN: self->moveSelection(1); return 0;
+        case VK_PRIOR: self->pageSelection(-1); return 0;
+        case VK_NEXT: self->pageSelection(1); return 0;
+        case VK_HOME: self->selectEdge(false); return 0;
+        case VK_END: self->selectEdge(true); return 0;
+        case VK_RETURN:
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onReveal)
+                    self->onReveal();
+            } else {
+                self->activateSelected();
+            }
+            return 0;
+        case VK_ESCAPE: self->hide(); return 0;
+        case VK_F2: self->toggleMode(); return 0;
+        case VK_TAB:
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onCycleSort)
+                    self->onCycleSort();
+            } else {
+                self->toggleMode();
+            }
+            return 0;
+        case 'E':
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                self->toggleMode();
+                return 0;
+            }
+            break;
+        case 'T':
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onTerminal)
+                    self->onTerminal();
+                return 0;
+            }
+            break;
+        case 'D':
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onDelete)
+                    self->onDelete();
+                return 0;
+            }
+            break;
+        case 'C': {
+            if (::GetKeyState(VK_CONTROL) & 0x8000) { // with a selection: copy the text as usual
+                const DWORD sel = static_cast<DWORD>(::SendMessageW(hwnd, EM_GETSEL, 0, 0));
+                if (LOWORD(sel) == HIWORD(sel)) { // caret only: the path instead
+                    self->copySelectedPath();
+                    return 0;
+                }
+            }
+            break;
+        }
+        }
+    }
+    return ::DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_CREATE:
+        return 0;
+    case WM_SIZE:
+        if (self)
+            self->layout();
+        return 0;
+    case WM_DPICHANGED: {
+        if (self) {
+            self->m_dpi = HIWORD(wp);
+            self->layout();
+            RECT* suggested = reinterpret_cast<RECT*>(lp);
+            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                suggested->right - suggested->left, suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        RECT rc {};
+        ::GetClientRect(hwnd, &rc);
+        HBRUSH bg = ::CreateSolidBrush(kBg);
+        ::FillRect(dc, &rc, bg);
+        ::DeleteObject(bg);
+        return 1;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = ::BeginPaint(hwnd, &ps);
+        RECT rc {};
+        ::GetClientRect(hwnd, &rc);
+        if (self)
+            self->paintStatus(dc, rc);
+        ::EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        ::SetTextColor(dc, kTitle);
+        ::SetBkColor(dc, kBg);
+        return reinterpret_cast<LRESULT>(self && self->m_brushEdit ? self->m_brushEdit : ::GetStockObject(BLACK_BRUSH));
+    }
+    case WM_COMMAND: {
+        if (HIWORD(wp) == EN_CHANGE && self) {
+            ::KillTimer(hwnd, kDebounceTimer);
+            ::SetTimer(hwnd, kDebounceTimer, kDebounceMs, nullptr);
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == kDebounceTimer && self) {
+            ::KillTimer(hwnd, kDebounceTimer);
+            self->submitQuery();
+        } else if (wp == kForegroundTimer && self) {
+            ::KillTimer(hwnd, kForegroundTimer);
+            if (self->isVisible() && ::GetForegroundWindow() != hwnd && self->m_fgRetries < 25) {
+                ++self->m_fgRetries;
+                ::SetForegroundWindow(hwnd);
+                ::SetFocus(self->m_edit);
+                ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
+            }
+        }
+        return 0;
+    case WM_HOTKEY:
+    case kShowMessage:
+        // Summon, never dismiss: the hotkey's job is "give me the box". Hiding
+        // is Esc / clicking away, so a press can never look like it did nothing.
+        if (self)
+            self->show();
+        return 0;
+    case WM_ACTIVATE:
+        // WA_INACTIVE also arrives for a window that was *shown* without ever
+        // becoming active (a refused foreground grab looks exactly like this).
+        // Only a window that really had focus and then lost it should hide.
+        if (self) {
+            if (LOWORD(wp) == WA_ACTIVE) {
+                self->m_everActive = true;
+            } else if (LOWORD(wp) == WA_INACTIVE && self->m_everActive) {
+                // Right after a summon another app may hand the foreground
+                // straight back (it still owns foreground rights). That is a
+                // bounce, not the user clicking away — take it back instead.
+                if (::GetTickCount() - self->m_shownTick < 600) {
+                    ::SetTimer(hwnd, kForegroundTimer, 50, nullptr);
+                } else {
+                    self->m_everActive = false;
+                    self->hide();
+                }
+            }
+        }
+        return 0;
+    case WM_CLOSE:
+        if (self)
+            self->hide();
+        return 0;
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
+}

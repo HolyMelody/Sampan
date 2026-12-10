@@ -1,0 +1,13 @@
+/build/
+/dist/
+/.worktrees/
+/*.log
+/.vs/
+/.vscode/
+/.qtcreator/
+/.claude/
+CMakeUserPresets.json
+*.user
+__pycache__/
+/tools/screenshots/work/
+/WinShun-diagnostics*.zip

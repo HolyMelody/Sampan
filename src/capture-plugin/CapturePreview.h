@@ -1,0 +1,98 @@
+#pragma once
+
+// The screen capture's previews, for checking it without Win顺 or the
+// plugin host (they were WinShun.exe's before the screenshot became a
+// plugin, GitHub #138). WinShunCapture.exe with one of the flags and
+// --app-dir <Win顺's folder> (or WS_APP_DIR) runs one and exits:
+//
+//   WinShunCapture.exe --preview-capture-tools <folder> [--scale 1.5] [--dark] [--renderer d3d11]
+//     The real annotation model, canvas, handles and style panel over a
+//     synthetic document. --toolbar-drag: the capture toolbar's grip
+//     dragged over a made-up screen (--interactive: on the screen, for a
+//     real mouse).
+//     --brush: real overlay mouse routing, stabilized traces and pixel equality
+//     with the export compositor; --interactive accepts the real mouse instead.
+//     --brush-performance: visible 12-second, up-to-500-Hz stroke; records
+//     actual presentation intervals, process CPU and memory. --busy seeds
+//     50 rectangles and five cached mosaic redactions before the stroke.
+//     --selection-keys: native Grabber -> overlay mouse/keyboard events -> Capture export;
+//     WASD pointer moves, arrow-key nudges, ten completed regions, R/Shift+R, current pixels and an isolated copy callback.
+//     --save-options: real native Save As, cancellation, overwrite, split menu and old-folder save.
+//     --key-hints: the shortcut hints in the real overlay over a made-up desktop (keyhints-*.png):
+//     the rows per state, see-through near the pointer, 不再显示 / 一直显示 / ?, moving and hiding.
+//     --code-marks: a selection's QR codes marked without being asked, in the real overlay over a
+//     made-up screen (codemarks-*.png): the button by the code, away while a tool is on, its click.
+//     --pick-windows: Tab's 只检测窗口 (#360) in the real overlay over a made-up desktop
+//     (pick-*.png): control / whole window with the pointer still, the size label's mark,
+//     the notice and hint row, the taskbar, Tab to the toolbar with a selection, 识别屏幕文字.
+//     --overlay-pixels (#510, on the screen for a few seconds): the real overlays over monitors
+//     of random pixels, a selection on each in turn, read back off the screen; each must show
+//     its frozen picture pixel for pixel up to its last column and row, and an overlay made a
+//     pixel larger must not cover the monitor next to it. Each monitor's own scale unless --scale.
+//     --redact (#520, #521): on the first selection, a redaction of every kind (马赛克, 模糊,
+//     纯色, 抹平) as a box and as a brush stroke, drawn with the overlay's own mouse handling:
+//     just pressed, the selection must be the frozen picture still (but for the press, the
+//     magnifier and the toolbar); drawn, the screen must be what the capture copies
+//     (composed()) in the selection and the dimmed frozen picture around it, the toolbar's
+//     two rows aside.
+//     --task-view (on the screen for a few seconds: opens Task View twice with Win+Tab): the
+//     hotkey over Task View, Ctrl held as Ctrl+1 holds it. Task View must be in the picture,
+//     closed by Esc only once Ctrl is up, and the overlay in front; a window brought to the front
+//     over it likewise (win::bringToFront: the launcher, the clipboard). --frames: the screen
+//     every 60 ms (frame-*.jpg; they show the user's windows, never into the repository).
+//   --preview-capture-settings <folder> [--english] [--dark] [--scale 1.5]
+//     Real settings QML at minimum width; checks the full-screen toggle,
+//     binding and persistence in a temporary profile. Registers no hotkeys.
+//     --pin-image scrolls the real pin shortcut row into view and checks its bounds.
+//
+//   WinShunCapture.exe --preview-recording <folder> --renderer d3d11 [--scale 1.5] --auto
+//     A real Capture -> selection -> Recorder -> WGC -> MP4 run over a
+//     window of its own. --gif, --small-file, --high-quality, --ultra-quality,
+//     --fps 15|30|60, --clicks, --no-cursor, --no-countdown, --skip-countdown,
+//     --system-audio, --english.
+//     --ui-only: options, keyboard, short viewport and screen-edge checks;
+//     --failure-ui: invalid save folder, actual worker validation failure and retry.
+//
+//   WinShunCapture.exe --preview-long-capture <folder> --renderer d3d11 [--scale 1.5]
+//     [--up|--both|--auto|--interactive] [--copy|--save|--pin|--cancel] [--edge] [--fill] [--black-in-frames] [--bitblt] [--square] [--english] [--dark]
+//     Generated scrolling content through the real Capture/LongCapture WGC
+//     path. Checks complete output, fixed bars, immediate finish and cleanup.
+//     Interactive mode accepts real wheel input; Enter finishes, Esc cancels.
+//     --fill: the selection as tall as the screen, the panel inside it at
+//     its top (GitHub #519); the page must come out whole all the same, also
+//     with --black-in-frames (our left-out windows drawn black in pictures,
+//     as on the reporter's Windows). --bitblt: frames by BitBlt.
+//     --square: the 直角 setting (as Windows 10): the panel and the preview
+//     have no shadow there and, beside the region, are not left out of the
+//     pictures others take (GitHub #581: black boxes over remote control).
+//     --region x,y,w,h: the real long capture over another program's window
+//     there (by hand, or --auto); result.png and diagnostics.txt only.
+//     --preceding-capture first copies a regular capture locally, checking that
+//     a following long copy cannot inherit its clipboard identity. No system clipboard writes.
+//
+// --preview-ocr <folder> checks the missing-component panel and installation signal.
+// --preview-formula <folder> [--components <dir>]: 公式识别's window in its states,
+// and with the model a real reading, each copy format and an edit that cannot be drawn.
+//
+// Nothing of the user's is read or written, and no hotkey, hook or
+// clipboard listener is set up. The log is <folder>\preview.log. The exit
+// code is the number of QML warnings (4: a picture not saved or a check
+// failed), so that a check script can tell.
+
+#include <QStringList>
+
+namespace ws::captureplugin::preview {
+
+bool wanted(const QStringList& args); // one of the preview flags is among them
+void prepare(const QStringList& args); // before QGuiApplication
+void note(const QString& line); // a line into the log, from the start on
+int run(const QStringList& args); // after it; the exit code
+int runLongCapture(const QStringList& args); // generated scroll fixture through real WGC (LongCapturePreview.cpp)
+int runCaptureSave(const QStringList& args); // isolated native save and QML menu checks
+int runOverlayPixels(const QStringList& args); // the overlay's picture read back off the screen (OverlayPixelsPreview.cpp)
+int runOverlayMemory(const QStringList& args); // what the overlays hold between captures, how fast they come back (OverlayMemoryPreview.cpp)
+int runLine(const QStringList& args); // 晾衣绳 on the real screen, read back (LinePreview.cpp)
+int runStartSearch(const QStringList& args); // the hotkey, and a window of ours, over Start with words in its search box (TaskViewPreview.cpp)
+int runTaskView(const QStringList& args); // the hotkey over Task View, a window of ours brought over it (TaskViewPreview.cpp)
+
+} // namespace ws::captureplugin::preview

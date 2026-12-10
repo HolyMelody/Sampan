@@ -1,0 +1,106 @@
+#pragma once
+
+#include "SearchTypes.h"
+
+#include <QList>
+#include <QString>
+
+#include <functional>
+#include <windows.h>
+
+// The lite box: a borderless topmost popup with a query line, a result list
+// and a status strip, all plain Win32/GDI (no Qt Gui). It owns no engine:
+// the app feeds it results and it reports what the user did.
+class LiteWindow {
+public:
+    LiteWindow();
+    ~LiteWindow();
+    LiteWindow(const LiteWindow&) = delete;
+    LiteWindow& operator=(const LiteWindow&) = delete;
+
+    bool create(); // registers the window classes and makes the window (hidden)
+    HWND hwnd() const noexcept { return m_frame; }
+
+    void show(const QString& query = {});
+    void hide() noexcept;
+    bool isVisible() const noexcept;
+    void setQuery(const QString& text); // into the box, caret at the end
+    QString query() const;
+
+    // Results. Name rows and content rows are kept apart so the view knows a
+    // content row has a snippet line.
+    void setNameResults(const QList<ws::SearchResult>& results);
+    void clearResults(); // a new search of the other mode starts: drop every row
+    void addContentResults(const QList<ws::SearchResult>& results);
+    void setStatus(const QString& text);
+    // The mode badge by the status ("内容" while content search is on).
+    void setModeBadge(const QString& text);
+    // The current sort, shown beside the badge ("最匹配" etc.).
+    void setSortLabel(const QString& text);
+
+    // "Ctrl+Alt+Space" style; empty unregisters. The window toggles itself.
+    bool setHotkey(const QString& spec);
+    // The highlighted row's result (empty path when nothing is selected).
+    ws::SearchResult selectedResult() const;
+
+    std::function<void(const QString&)> onQuery; // the box's text, ~80 ms after it changed
+    std::function<void(const ws::SearchResult&)> onActivate; // Enter / double click
+    std::function<void()> onReveal;   // Ctrl+Enter: show in Explorer
+    std::function<void()> onTerminal; // Ctrl+T: open containing folder in a terminal
+    std::function<void()> onDelete;   // Ctrl+D: delete to the Recycle Bin
+    std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
+    std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
+    std::function<void()> onHidden;
+
+private:
+    struct Row {
+        ws::SearchResult result;
+        bool content = false;
+    };
+
+    static LRESULT CALLBACK frameProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK editProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    static LRESULT CALLBACK resultsProc(HWND, UINT, WPARAM, LPARAM);
+
+    void layout();
+    void paintStatus(HDC dc, const RECT& rc);
+    void paintResults(HDC dc, const RECT& rc);
+    void submitQuery();
+    void activateSelected();
+    void toggleMode();
+    void copySelectedPath();
+    void moveSelection(int delta);
+    void selectEdge(bool last);
+    void pageSelection(int direction);
+    void ensureVisible(int index);
+    int rowAt(int y) const;
+    void selectionChanged();
+    int rowHeight(const Row& row) const;
+
+    QList<Row> m_rows;
+    int m_selected = -1;
+    int m_hover = -1;
+    int m_scroll = 0; // pixels from the top
+    QString m_status;
+    QString m_badge;
+    QString m_sortLabel;
+    int m_hotkeyId = 0;
+    UINT m_hotkeyMods = 0;
+    UINT m_hotkeyVk = 0;
+    bool m_hotkeyRegistered = false;
+    UINT m_dpi = 96;
+    HFONT m_fontTitle = nullptr;
+    HFONT m_fontSub = nullptr;
+    HBRUSH m_brushBg = nullptr;
+    HBRUSH m_brushEdit = nullptr;
+    HBRUSH m_brushSel = nullptr;
+
+    HWND m_frame = nullptr;
+    HWND m_edit = nullptr;
+    HWND m_results = nullptr;
+    HHOOK m_kbHook = nullptr;
+    bool m_doubleTap = false;
+    bool m_everActive = false; // had real focus; only then does focus-loss hide us
+    int m_fgRetries = 0;
+    DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
+};
