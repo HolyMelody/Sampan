@@ -269,6 +269,18 @@ DWM 在远控/虚拟机里会把亚克力渲染成近实心，用户看到的就
 - 左下角空输入是 `最近修改 / 最近打开`（起始列表），有输入是
   `最匹配 / 最新 / 最早 / 更多`；`更多` 里五项，选中后第四格显示短名。
   芯片表由 `LiteApp::refreshFooter()` 从状态重建，不许增量改字。
+- 滚动**不许重画整列**：这些行已经在缓冲位图里，用 `ScrollDC` 挪像素、只重画
+  `ScrollDC` 回的 update 条带。144 DPI 下 `DrawText` 一行三处文本约 1 ms，
+  一屏 11 行就是 11–13 ms，整列重画一帧 16 ms 以上，必然卡。见
+  `invalidateListScroll()` 与 `paintResults` 的位移分支。
+- 列表区的底图归 `paintResults` 画，外层 `paintBackground` 必须
+  `ExcludeClipRect` 掉列表区，否则位移后的像素被整块底图盖掉（帮助页例外：
+  它是 keyed 透明贴图，底下得有底图）。
+- 每个绘制段先判脏区再画（输入卡 / 类型条 / 状态条），滚动时三样都不在脏区，
+  这一条省 4–6 ms 一帧。
+- 滚动计时器 16 ms（60 Hz）。10 ms 会让 UI 线程被动画占满、滚轮消息排队。
+- 测滚动要用 `wheel-test.ps1` 发 `WM_MOUSEWHEEL`；`material-shot.ps1 -Scroll`
+  发的是 PageDown，走 `ensureVisible` 直接落位，测不出缓动与位移路径。
 - 帮助页（`m_helpMode`）底栏只属于帮助页自己：`paintFooterChips()` 直接
   return，状态条从最左边起排；否则上一轮的"最近修改/最近打开"会跟帮助
   的键位提示挤在一起。

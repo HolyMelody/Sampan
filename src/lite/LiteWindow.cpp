@@ -44,13 +44,14 @@ constexpr UINT_PTR kScrollTimer = 6;  // help-page scroll animation, ~60 fps
 // One shot, 60 ms after a hide: takes back a shadow that a queued message put
 // back on screen. See the note in hide().
 constexpr UINT_PTR kShadowSweepTimer = 7;
+constexpr UINT_PTR kListScrollTimer = 8; // result-list scroll animation (same easing)
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 constexpr UINT kOutsidePollMs = 16;  // click-away: one tick per frame while shown
-constexpr UINT kScrollFrameMs = 10;  // help-page scroll: ~100 fps
+constexpr UINT kScrollFrameMs = 16;  // scroll animation: one frame per 60 Hz refresh
 constexpr UINT kForegroundGraceMs = 700; // summon may spend this long grabbing focus
 constexpr int kForegroundRetries = 8;
 // The card carries the placeholder, so the list only teaches the keys that are
@@ -400,6 +401,14 @@ void releasePaintSurface()
     g_paintSurface = PaintSurface {};
 }
 
+// Two rects share a pixel. Used to skip whole paint stages when the damaged
+// region is only the list: repainting the input card and the status strip on
+// every scroll frame was most of the 8 ms a frame cost.
+bool intersects(const RECT& a, const RECT& b)
+{
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
 template <typename Draw>
 void paintBuffered(HWND hwnd, Draw&& draw)
 {
@@ -422,6 +431,7 @@ void paintBuffered(HWND hwnd, Draw&& draw)
             g_paintSurface.old = ::SelectObject(g_paintSurface.dc, g_paintSurface.bmp);
             g_paintSurface.w = rc.right;
             g_paintSurface.h = rc.bottom;
+            dirty = rc; // a fresh surface holds nothing: everything must be drawn
         } else {
             releasePaintSurface();
         }
@@ -498,6 +508,7 @@ void paintBufferedMaterial(HWND hwnd, Draw&& draw, FixAlpha&& fixAlpha)
             g_materialSurface.bits = static_cast<BYTE*>(bits);
             g_materialSurface.w = rc.right;
             g_materialSurface.h = rc.bottom;
+            dirty = rc; // a fresh DIB holds nothing: everything must be drawn
         } else {
             releaseMaterialSurface();
         }
@@ -1415,6 +1426,7 @@ void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
         m_rows.append({r, false});
     m_selected = m_rows.isEmpty() ? -1 : 0;
     m_scroll = 0;
+    m_scrollTarget = 0;
     fitWindowHeight();
     invalidateResultsRegion();
     selectionChanged();
@@ -1426,6 +1438,7 @@ void LiteWindow::clearResults()
     m_rows.clear();
     m_selected = -1;
     m_scroll = 0;
+    m_scrollTarget = 0;
     fitWindowHeight();
     invalidateResultsRegion();
 }
@@ -1541,6 +1554,7 @@ void LiteWindow::submitQuery()
             m_rows.clear();
             m_selected = -1;
             m_scroll = 0;
+            m_scrollTarget = 0;
             m_helpScroll = 0;
             m_helpTarget = 0;
             m_wheelRest = 0;
@@ -1669,6 +1683,7 @@ void LiteWindow::ensureVisible(int index)
     next = std::max(0, next);
     if (next != m_scroll) {
         m_scroll = next;
+        m_scrollTarget = next; // keyboard paging lands at once, no glide
         m_scrollChanged = true;
     }
 }
@@ -2053,9 +2068,45 @@ void LiteWindow::disarmDelete()
 
 void LiteWindow::invalidateResultsRegion()
 {
+    // Content changed: whatever the buffer shows is stale, so the next paint
+    // has to lay the rows out again instead of shifting them.
+    m_surfScroll = -1;
+    m_scrollShift = false;
     if (!m_frame || m_resultsRect.right <= m_resultsRect.left)
         return;
     ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
+}
+
+void LiteWindow::invalidateListScroll()
+{
+    if (!m_frame || m_resultsRect.right <= m_resultsRect.left)
+        return;
+    m_scrollShift = true;
+    ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
+}
+
+// How far the list can scroll before the last row sits at the bottom edge.
+int LiteWindow::maxResultScroll() const
+{
+    const int viewH = m_resultsRect.bottom - m_resultsRect.top;
+    if (viewH <= 0)
+        return 0;
+    int total = 0;
+    for (const Row& row : m_rows)
+        total += rowHeight(row);
+    return std::max(0, total - viewH);
+}
+
+// One timer for the glide; each tick moves a fraction of what is left, so a
+// burst of wheel notches lands as one smooth run instead of per-notch jumps.
+void LiteWindow::startListScroll()
+{
+    if (!m_frame)
+        return;
+    if (m_scrollTarget != m_scroll)
+        ::SetTimer(m_frame, kListScrollTimer, kScrollFrameMs, nullptr);
+    else
+        ::KillTimer(m_frame, kListScrollTimer);
 }
 
 void LiteWindow::invalidateTypeStrip()
@@ -2689,6 +2740,16 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
         paintHelp(dc, rc);
         return;
     }
+    // A shorter result set (or a taller window) can leave the offset past the
+    // end; both the drawn offset and the glide's target follow it down so the
+    // list can never sit on empty space.
+    {
+        const int maxScroll = maxResultScroll();
+        if (m_scroll > maxScroll)
+            m_scroll = maxScroll;
+        if (m_scrollTarget > maxScroll)
+            m_scrollTarget = maxScroll;
+    }
     // rc is the frame's client rect; the list lives in m_resultsRect. Rows are
     // clipped to it, so a half-scrolled row never bleeds into the query card
     // above or the status strip below.
@@ -2696,6 +2757,34 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
     const long long enterAt = lprobe::on() ? lprobe::nowUs() : 0;
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+    // Scrolling is a shift, not a re-layout: the buffer already holds the rows
+    // (they are GDI text, ~1 ms a row), so move the pixels and draw only the
+    // strip that came into view. Anything else — new results, a hover, a
+    // selection — comes through invalidateResultsRegion(), which clears
+    // m_surfScroll and lands here as a full repaint.
+    RECT rowsDirty = dirty;
+    {
+        const int viewH = area.bottom - area.top;
+        const int dy = m_scroll - m_surfScroll;
+        if (lprobe::on())
+            lprobe::line("scrollshift", m_scrollShift ? 1 : 0, m_surfScroll * 100000 + m_scroll, false);
+        if (m_scrollShift && m_surfScroll >= 0 && dy != 0 && std::abs(dy) < viewH) {
+            RECT update {};
+            ::ScrollDC(dc, 0, -dy, &area, &area, nullptr, &update);
+            RECT band {};
+            if (::IntersectRect(&band, &update, &area)) {
+                paintBackground(dc, band); // the frosted texture came from elsewhere
+                rowsDirty = band;
+            } else {
+                rowsDirty = RECT {area.left, area.top, area.left, area.top}; // nothing new
+            }
+        } else {
+            paintBackground(dc, area);
+            rowsDirty = area;
+        }
+    }
+    m_surfScroll = m_scroll;
+    m_scrollShift = false;
     int top = area.top - m_scroll;
     int rowIndex = 0;
     // Probe-only split: what a row actually costs. Three QPC pairs a row when
@@ -2708,7 +2797,7 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
         const Row& row = m_rows[i];
         const int rh = rowHeight(row);
         const bool visible = top + rh > area.top && top < area.bottom
-            && top + rh > dirty.top && top < dirty.bottom; // and inside the dirty rect
+            && top + rh > rowsDirty.top && top < rowsDirty.bottom; // and inside the dirty rect
         if (visible) {
             ++rowsPainted;
             if (timed)
@@ -3009,6 +3098,8 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
     // The help page replaces the result list, so it lives in the list's rect:
     // the query card above and the status strip below stay where they are.
     // It is taller than that rect, so it scrolls — see m_helpScroll.
+    m_surfScroll = -1; // the buffer holds a page, not rows: no list shifting
+    m_scrollShift = false;
     const RECT area = m_resultsRect;
     const int maxScroll = helpMaxScroll();
     if (m_helpScroll > maxScroll)
@@ -3127,8 +3218,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_CREATE:
         return 0;
     case WM_SIZE:
-        if (self)
+        if (self) {
+            // The buffer is rebuilt at the new size, so what it holds is gone:
+            // the list must lay its rows out again rather than shift them.
+            self->m_surfScroll = -1;
+            self->m_scrollShift = false;
             self->layout();
+        }
         return 0;
     case WM_DPICHANGED: {
         if (self) {
@@ -3175,25 +3271,39 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self && self->m_materialTier != litebackdrop::Tier::None) {
             paintBufferedMaterial(hwnd, [self](HDC dc, const RECT& rc, const RECT& dirty) {
                 {
+                    // The list paints its own slice of backdrop (it may be
+                    // shifting pixels rather than repainting them), so keep the
+                    // general fill out of its rect. The help page, though, is a
+                    // keyed transparent blit and needs the backdrop underneath.
                     lprobe::Scope stage("paint.bg");
-                    self->paintBackground(dc, rc);
+                    const int bgSave = ::SaveDC(dc);
+                    if (!self->m_helpMode) {
+                        ::ExcludeClipRect(dc, self->m_resultsRect.left, self->m_resultsRect.top,
+                            self->m_resultsRect.right, self->m_resultsRect.bottom);
+                    }
+                    self->paintBackground(dc, dirty);
+                    ::RestoreDC(dc, bgSave);
                 }
-                {
+                if (intersects(dirty, self->m_inputRect)) {
                     lprobe::Scope stage("paint.input");
                     self->m_input.paint(dc);
                     self->paintScopeTabs(dc);
                 }
-                {
+                if (intersects(dirty, self->m_typeStripRect)) {
                     lprobe::Scope stage("paint.type");
                     self->paintTypeStrip(dc);
                 }
-                {
+                if (self->m_helpMode || intersects(dirty, self->m_resultsRect)) {
                     lprobe::Scope stage("paint.results");
                     self->paintResults(dc, rc, dirty);
                 }
                 {
-                    lprobe::Scope stage("paint.status");
-                    self->paintStatus(dc, rc);
+                    RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, self->m_dpi),
+                        rc.right, rc.bottom};
+                    if (intersects(dirty, strip)) {
+                        lprobe::Scope stage("paint.status");
+                        self->paintStatus(dc, rc);
+                    }
                 }
             }, [self](BYTE* bits, int w, const RECT& dirty) {
                 self->fixAlphaForMaterial(bits, w, dirty);
@@ -3203,25 +3313,37 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 if (!self)
                     return;
                 {
+                    // Same split as the material path: the list paints the
+                    // backdrop for its own rect (see paintResults).
                     lprobe::Scope stage("paint.bg");
-                    self->paintBackground(dc, rc);
+                    const int bgSave = ::SaveDC(dc);
+                    if (!self->m_helpMode) {
+                        ::ExcludeClipRect(dc, self->m_resultsRect.left, self->m_resultsRect.top,
+                            self->m_resultsRect.right, self->m_resultsRect.bottom);
+                    }
+                    self->paintBackground(dc, dirty);
+                    ::RestoreDC(dc, bgSave);
                 }
-                {
+                if (intersects(dirty, self->m_inputRect)) {
                     lprobe::Scope stage("paint.input");
                     self->m_input.paint(dc);
                     self->paintScopeTabs(dc);
                 }
-                {
+                if (intersects(dirty, self->m_typeStripRect)) {
                     lprobe::Scope stage("paint.type");
                     self->paintTypeStrip(dc);
                 }
-                {
+                if (self->m_helpMode || intersects(dirty, self->m_resultsRect)) {
                     lprobe::Scope stage("paint.results");
                     self->paintResults(dc, rc, dirty);
                 }
                 {
-                    lprobe::Scope stage("paint.status");
-                    self->paintStatus(dc, rc);
+                    RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, self->m_dpi),
+                        rc.right, rc.bottom};
+                    if (intersects(dirty, strip)) {
+                        lprobe::Scope stage("paint.status");
+                        self->paintStatus(dc, rc);
+                    }
                 }
             });
         }
@@ -3424,8 +3546,15 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         }
         const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
-        self->m_scroll = std::max(0, self->m_scroll - delta / WHEEL_DELTA * step * 3);
-        self->invalidateResultsRegion();
+        // Whole notches (the fractional remainder is carried above), and the
+        // glide is the timer's job: a single 108 px jump per wheel message is
+        // exactly what felt like stepping instead of scrolling.
+        self->m_scrollTarget = std::clamp(
+            self->m_scrollTarget - notches * step * 3, 0, self->maxResultScroll());
+        if (self->m_scrollTarget == self->m_scroll)
+            self->invalidateResultsRegion(); // already at an end: nothing moves
+        else
+            self->startListScroll();
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -3655,6 +3784,20 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // lazily; hand it back once the box has been gone for a moment.
             ::SetProcessWorkingSetSize(::GetCurrentProcess(),
                 static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+        } else if (wp == kListScrollTimer && self) {
+            // Same ease-out as the help page: a third of what is left per frame,
+            // at least one pixel, so the list glides whatever the notch size.
+            const int diff = std::clamp(self->m_scrollTarget, 0, self->maxResultScroll())
+                - self->m_scroll;
+            if (diff == 0) {
+                ::KillTimer(hwnd, kListScrollTimer);
+                return 0;
+            }
+            int step = std::abs(diff) < 8 ? diff : diff / 3;
+            if (step == 0)
+                step = diff > 0 ? 1 : -1;
+            self->m_scroll = std::clamp(self->m_scroll + step, 0, self->maxResultScroll());
+            self->invalidateListScroll();
         } else if (wp == kScrollTimer && self) {
             // Ease-out scroll: a quarter of the remaining distance per frame,
             // at least one pixel, so a wheel notch glides instead of jumping.

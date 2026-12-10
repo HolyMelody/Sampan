@@ -173,6 +173,12 @@ private:
     bool m_scrollChanged = false;
     void invalidateRowRange(int first, int last); // dirty-rect: only these rows
     void invalidateResultsRegion(); // whole list area, still not the whole window
+    // A pure scroll: the buffer already holds the rows, so the paint shifts it
+    // with ScrollDC and draws only the strip that came into view instead of
+    // laying out every visible row's text again (~1 ms a row).
+    void invalidateListScroll();
+    int m_surfScroll = -1;      // scroll offset the buffer currently shows (-1: unknown)
+    bool m_scrollShift = false; // the pending damage is a scroll, not a content change
     void invalidateStatusStrip(); // the bottom bar is the only thing that changed
     int rowAt(int y) const;
     void selectionChanged();
@@ -190,6 +196,12 @@ private:
     int m_selected = -1;
     int m_hover = -1;
     int m_scroll = 0; // pixels from the top
+    // A wheel notch sets the target and the timer glides m_scroll toward it, the
+    // way the help page already scrolls. Jumping a whole notch per message is
+    // what read as "卡": the list moved 72 px in one frame with no in-between.
+    int m_scrollTarget = 0;
+    int maxResultScroll() const;
+    void startListScroll();
     QString m_status;
     QString m_hintOverride;
     bool m_deleteArmed = false; // the status strip is asking "delete X?"
