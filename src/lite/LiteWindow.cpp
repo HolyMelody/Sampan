@@ -6,10 +6,13 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include <QStringList>
@@ -176,9 +179,12 @@ public:
     HICON get(const ws::SearchResult& r, bool content)
     {
         const QString key = iconKey(r, content);
-        auto it = m_icons.find(key.toStdWString());
-        if (it != m_icons.end())
-            return it->second;
+        {
+            std::lock_guard lock(m_mutex);
+            auto it = m_icons.find(key.toStdWString());
+            if (it != m_icons.end())
+                return it->second;
+        }
         SHFILEINFOW sfi {};
         HICON icon = nullptr;
         const QString name = r.name.isEmpty() ? r.path : r.name;
@@ -196,8 +202,20 @@ public:
             icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(probe), attr, &sfi,
                 sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES));
         }
-        m_icons.emplace(key.toStdWString(), icon);
-        return icon;
+        std::lock_guard lock(m_mutex);
+        // Another thread may have filled the same key while we looked it up.
+        auto [it, inserted] = m_icons.emplace(key.toStdWString(), icon);
+        if (!inserted && icon)
+            ::DestroyIcon(icon);
+        return it->second;
+    }
+
+    // Warm the cache off the paint path: SHGetFileInfo on real exe/lnk paths
+    // touches disk and the antivirus, which used to stall WM_PAINT.
+    void prefetch(const QList<ws::SearchResult>& rows, bool content)
+    {
+        for (const ws::SearchResult& r : rows)
+            get(r, content);
     }
 
     ~IconCache()
@@ -222,6 +240,7 @@ private:
     }
 
     std::unordered_map<std::wstring, HICON> m_icons;
+    std::mutex m_mutex;
 };
 
 IconCache& iconCache()
@@ -491,6 +510,7 @@ void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
     m_scroll = 0;
     ::InvalidateRect(m_results, nullptr, FALSE);
     selectionChanged();
+    prefetchIcons();
 }
 
 void LiteWindow::clearResults()
@@ -503,11 +523,14 @@ void LiteWindow::clearResults()
 
 void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
 {
+    const int firstNew = static_cast<int>(m_rows.size());
     for (const ws::SearchResult& r : results)
         m_rows.append({r, true});
     if (m_selected < 0 && !m_rows.isEmpty())
         m_selected = 0;
-    ::InvalidateRect(m_results, nullptr, FALSE);
+    // Appends only dirty the tail: rows already on screen stay put.
+    invalidateRowRange(firstNew, static_cast<int>(m_rows.size()) - 1);
+    prefetchIcons();
 }
 
 void LiteWindow::setStatus(const QString& text)
@@ -630,12 +653,17 @@ void LiteWindow::moveSelection(int delta)
 {
     if (m_rows.isEmpty())
         return;
+    const int oldSel = m_selected;
     if (m_selected < 0)
         m_selected = delta > 0 ? 0 : static_cast<int>(m_rows.size()) - 1;
     else
         m_selected = std::clamp(m_selected + delta, 0, static_cast<int>(m_rows.size()) - 1);
+    m_scrollChanged = false;
     ensureVisible(m_selected);
-    ::InvalidateRect(m_results, nullptr, FALSE);
+    if (m_scrollChanged)
+        ::InvalidateRect(m_results, nullptr, FALSE);
+    else
+        invalidateRowRange(std::min(oldSel, m_selected), std::max(oldSel, m_selected));
     selectionChanged();
 }
 
@@ -643,9 +671,14 @@ void LiteWindow::selectEdge(bool last)
 {
     if (m_rows.isEmpty())
         return;
+    const int oldSel = m_selected;
     m_selected = last ? static_cast<int>(m_rows.size()) - 1 : 0;
+    m_scrollChanged = false;
     ensureVisible(m_selected);
-    ::InvalidateRect(m_results, nullptr, FALSE);
+    if (m_scrollChanged)
+        ::InvalidateRect(m_results, nullptr, FALSE);
+    else
+        invalidateRowRange(std::min(oldSel, m_selected), std::max(oldSel, m_selected));
     selectionChanged();
 }
 
@@ -672,11 +705,16 @@ void LiteWindow::ensureVisible(int index)
     for (int i = 0; i < index && i < m_rows.size(); ++i)
         top += rowHeight(m_rows[i]);
     const int bottom = top + rowHeight(m_rows[index]);
-    if (top < m_scroll)
-        m_scroll = top;
-    else if (bottom > m_scroll + viewH)
-        m_scroll = bottom - viewH;
-    m_scroll = std::max(0, m_scroll);
+    int next = m_scroll;
+    if (top < next)
+        next = top;
+    else if (bottom > next + viewH)
+        next = bottom - viewH;
+    next = std::max(0, next);
+    if (next != m_scroll) {
+        m_scroll = next;
+        m_scrollChanged = true;
+    }
 }
 
 int LiteWindow::rowAt(int y) const
@@ -694,6 +732,49 @@ int LiteWindow::rowAt(int y) const
 void LiteWindow::selectionChanged()
 {
     ::InvalidateRect(m_frame, nullptr, FALSE); // the status strip shows the path
+}
+
+void LiteWindow::invalidateRowRange(int first, int last)
+{
+    if (!m_results || first > last || first >= m_rows.size())
+        return;
+    last = std::min(last, static_cast<int>(m_rows.size()) - 1);
+    RECT rc {};
+    ::GetClientRect(m_results, &rc);
+    // Rows stack from -m_scroll downward; find the pixel span of [first,last].
+    int y = -m_scroll;
+    LONG top = rc.bottom, bottom = rc.top;
+    for (int i = 0; i <= last; ++i) {
+        const int h = rowHeight(m_rows[i]);
+        if (i >= first) {
+            if (i == first)
+                top = y;
+            bottom = y + h;
+        }
+        y += h;
+    }
+    rc.top = std::max<LONG>(rc.top, top);
+    rc.bottom = std::min<LONG>(rc.bottom, bottom);
+    if (rc.bottom > rc.top)
+        ::InvalidateRect(m_results, &rc, FALSE);
+}
+
+void LiteWindow::prefetchIcons()
+{
+    // One prefetch at a time; the gate is a function-local so the worker
+    // never touches `this` (the window may be gone by the time it finishes).
+    static std::atomic<bool> busy {false};
+    if (busy.exchange(true))
+        return;
+    QList<ws::SearchResult> rows;
+    rows.reserve(m_rows.size());
+    for (const Row& row : m_rows)
+        rows.append(row.result);
+    const bool content = !m_rows.isEmpty() && m_rows.first().content;
+    std::thread([rows = std::move(rows), content] {
+        iconCache().prefetch(rows, content);
+        busy = false;
+    }).detach();
 }
 
 ws::SearchResult LiteWindow::selectedResult() const
@@ -894,14 +975,21 @@ LRESULT CALLBACK LiteWindow::resultsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         const int row = self->rowAt(pt.y);
         if (row >= 0 && row != self->m_selected) {
+            const int oldSel = self->m_selected;
             self->m_selected = row;
+            self->m_scrollChanged = false;
             self->ensureVisible(row);
+            if (self->m_scrollChanged)
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            else
+                self->invalidateRowRange(std::min(oldSel, row), std::max(oldSel, row));
             self->selectionChanged();
+        } else {
+            ::InvalidateRect(hwnd, nullptr, FALSE);
         }
         ::SetCapture(hwnd);
         TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
         ::TrackMouseEvent(&tme);
-        ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_LBUTTONUP:

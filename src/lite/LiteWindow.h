@@ -5,6 +5,7 @@
 #include <QList>
 #include <QString>
 
+#include <atomic>
 #include <functional>
 #include <windows.h>
 
@@ -74,7 +75,10 @@ private:
     void moveSelection(int delta);
     void selectEdge(bool last);
     void pageSelection(int direction);
-    void ensureVisible(int index);
+    void ensureVisible(int index); // returns via m_scrollChanged
+    bool m_scrollChanged = false;
+    void invalidateRowRange(int first, int last); // dirty-rect: only these rows
+    void prefetchIcons(); // warm the icon cache off the paint path
     int rowAt(int y) const;
     void selectionChanged();
     int rowHeight(const Row& row) const;
