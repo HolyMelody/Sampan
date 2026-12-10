@@ -40,6 +40,75 @@ constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 
 int px(int v, UINT dpi) { return static_cast<int>((static_cast<long long>(v) * dpi + 48) / 96); }
 
+// Separable box blur over a top-down 32bpp buffer (alpha is ignored: the
+// backdrop is opaque once it is painted into the frame). Two of these give a
+// smooth, gaussian-looking falloff, which is all a frosted panel needs.
+void blurBox(BYTE* buf, int w, int h, int radius)
+{
+    if (radius < 1 || w < 2 || h < 2)
+        return;
+    std::vector<BYTE> tmp(static_cast<size_t>(w) * h * 4);
+    const int win = radius * 2 + 1;
+    for (int y = 0; y < h; ++y) {
+        const BYTE* src = buf + static_cast<size_t>(y) * w * 4;
+        BYTE* dst = tmp.data() + static_cast<size_t>(y) * w * 4;
+        int sb = 0, sg = 0, sr = 0;
+        for (int i = -radius; i <= radius; ++i) {
+            const int x = std::clamp(i, 0, w - 1) * 4;
+            sb += src[x];
+            sg += src[x + 1];
+            sr += src[x + 2];
+        }
+        for (int x = 0; x < w; ++x) {
+            dst[x * 4] = static_cast<BYTE>((sb + win / 2) / win);
+            dst[x * 4 + 1] = static_cast<BYTE>((sg + win / 2) / win);
+            dst[x * 4 + 2] = static_cast<BYTE>((sr + win / 2) / win);
+            dst[x * 4 + 3] = 255;
+            const int add = std::clamp(x + radius + 1, 0, w - 1) * 4;
+            const int sub = std::clamp(x - radius, 0, w - 1) * 4;
+            sb += src[add] - src[sub];
+            sg += src[add + 1] - src[sub + 1];
+            sr += src[add + 2] - src[sub + 2];
+        }
+    }
+    for (int x = 0; x < w; ++x) {
+        int sb = 0, sg = 0, sr = 0;
+        for (int i = -radius; i <= radius; ++i) {
+            const BYTE* s = tmp.data() + (static_cast<size_t>(std::clamp(i, 0, h - 1)) * w + x) * 4;
+            sb += s[0];
+            sg += s[1];
+            sr += s[2];
+        }
+        for (int y = 0; y < h; ++y) {
+            BYTE* d = buf + (static_cast<size_t>(y) * w + x) * 4;
+            d[0] = static_cast<BYTE>((sb + win / 2) / win);
+            d[1] = static_cast<BYTE>((sg + win / 2) / win);
+            d[2] = static_cast<BYTE>((sr + win / 2) / win);
+            d[3] = 255;
+            const BYTE* sa = tmp.data() + (static_cast<size_t>(std::clamp(y + radius + 1, 0, h - 1)) * w + x) * 4;
+            const BYTE* ss = tmp.data() + (static_cast<size_t>(std::clamp(y - radius, 0, h - 1)) * w + x) * 4;
+            sb += sa[0] - ss[0];
+            sg += sa[1] - ss[1];
+            sr += sa[2] - ss[2];
+        }
+    }
+}
+
+// Veil the backdrop towards white so text on top keeps its contrast while the
+// colour of whatever is behind still reads through.
+void veilWhite(BYTE* buf, int w, int h, int percent)
+{
+    const int a = std::clamp(percent, 0, 100);
+    if (a <= 0)
+        return;
+    for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) {
+        BYTE* p = buf + i * 4;
+        p[0] = static_cast<BYTE>(p[0] + (255 - p[0]) * a / 100);
+        p[1] = static_cast<BYTE>(p[1] + (255 - p[1]) * a / 100);
+        p[2] = static_cast<BYTE>(p[2] + (255 - p[2]) * a / 100);
+    }
+}
+
 // The "?"-prefixed help page: two cards drawn in the results area. Content is
 // static — it is rendered only while the query starts with '?' or '？'.
 struct HelpItem {
@@ -414,6 +483,7 @@ LiteWindow::LiteWindow() = default;
 
 LiteWindow::~LiteWindow()
 {
+    releaseBackdrop();
     if (m_kbHook) {
         ::UnhookWindowsHookEx(m_kbHook);
         g_doubleTapTarget = nullptr;
@@ -755,6 +825,7 @@ void LiteWindow::show(const QString& query)
     const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 8;
     ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    sampleBackdrop(); // photograph the desktop before we cover it
     ::ShowWindow(m_frame, SW_SHOW);
     updateShadow(); // position + reveal the drop shadow under the frame
     // Take the foreground like a launcher does: plain SetForegroundWindow is
@@ -1185,16 +1256,156 @@ int LiteWindow::rowHeight(const Row& row) const
                        : px(ltheme::kRowHeight, m_dpi);
 }
 
+void LiteWindow::releaseBackdrop()
+{
+    if (m_glassDc) {
+        if (m_glassOld)
+            ::SelectObject(m_glassDc, m_glassOld);
+        ::DeleteDC(m_glassDc);
+        m_glassDc = nullptr;
+        m_glassOld = nullptr;
+    }
+    if (m_glassBmp) {
+        ::DeleteObject(m_glassBmp);
+        m_glassBmp = nullptr;
+    }
+    m_glassW = 0;
+    m_glassH = 0;
+}
+
+// P4.2-A: one mugshot of the desktop behind the box, blurred and veiled, baked
+// into a bitmap at (hidden) show time. Painting is then a single SRCCOPY per
+// dirty rect, so the material costs nothing per frame and nothing per keystroke.
+void LiteWindow::sampleBackdrop()
+{
+    releaseBackdrop();
+    if (!m_frame || ::IsWindowVisible(m_frame))
+        return; // a visible box would photograph itself
+
+    wchar_t env[16] {};
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
+        return; // material off: keep the solid #F5F5F7
+    int veil = 72; // 0 = raw backdrop, 100 = flat white
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
+        veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
+
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int h = px(ltheme::kWindowMaxHeight, m_dpi); // tallest the box can get
+    if (w <= 1 || h <= 1)
+        return;
+
+    BITMAPINFO bmi {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC screen = ::GetDC(nullptr);
+    if (!screen)
+        return;
+    void* shotBits = nullptr;
+    HBITMAP shot = ::CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &shotBits, nullptr, 0);
+    HDC shotDc = shot ? ::CreateCompatibleDC(screen) : nullptr;
+    if (!shot || !shotDc) {
+        if (shot)
+            ::DeleteObject(shot);
+        if (shotDc)
+            ::DeleteDC(shotDc);
+        ::ReleaseDC(nullptr, screen);
+        return;
+    }
+    HGDIOBJ shotOld = ::SelectObject(shotDc, shot);
+    const BOOL grabbed = ::BitBlt(shotDc, 0, 0, w, h, screen, wr.left, wr.top, SRCCOPY | CAPTUREBLT);
+    ::ReleaseDC(nullptr, screen);
+    if (!grabbed) { // locked session, DRM surface, remote desktop: stay solid
+        ::SelectObject(shotDc, shotOld);
+        ::DeleteObject(shot);
+        ::DeleteDC(shotDc);
+        return;
+    }
+
+    // Quarter-scale copy: the downsample already does half the blurring, and
+    // blurring 1/16 of the pixels keeps the whole thing well under a frame.
+    const int sw = std::max(1, w / 4);
+    const int sh = std::max(1, h / 4);
+    BITMAPINFO blurBi = bmi;
+    blurBi.bmiHeader.biWidth = sw;
+    blurBi.bmiHeader.biHeight = -sh;
+    void* blurBits = nullptr;
+    HBITMAP blurBmp = ::CreateDIBSection(shotDc, &blurBi, DIB_RGB_COLORS, &blurBits, nullptr, 0);
+    HDC blurDc = blurBmp ? ::CreateCompatibleDC(shotDc) : nullptr;
+    bool ok = blurBmp && blurDc && blurBits;
+    HGDIOBJ blurOld = nullptr;
+    if (ok) {
+        blurOld = ::SelectObject(blurDc, blurBmp);
+        ::SetStretchBltMode(blurDc, HALFTONE);
+        ::SetBrushOrgEx(blurDc, 0, 0, nullptr);
+        ok = ::StretchBlt(blurDc, 0, 0, sw, sh, shotDc, 0, 0, w, h, SRCCOPY) != FALSE;
+    }
+    if (ok) {
+        auto* sp = static_cast<BYTE*>(blurBits);
+        blurBox(sp, sw, sh, 3);
+        blurBox(sp, sw, sh, 3);
+        veilWhite(sp, sw, sh, veil);
+    }
+
+    void* glassBits = nullptr;
+    HBITMAP glass = ok ? ::CreateDIBSection(shotDc, &bmi, DIB_RGB_COLORS, &glassBits, nullptr, 0) : nullptr;
+    HDC glassDc = glass ? ::CreateCompatibleDC(shotDc) : nullptr;
+    HGDIOBJ glassOld = nullptr;
+    if (glass && glassDc) {
+        glassOld = ::SelectObject(glassDc, glass);
+        ::SetStretchBltMode(glassDc, HALFTONE);
+        ::SetBrushOrgEx(glassDc, 0, 0, nullptr);
+        if (::StretchBlt(glassDc, 0, 0, w, h, blurDc, 0, 0, sw, sh, SRCCOPY)) {
+            m_glassDc = glassDc;
+            m_glassBmp = glass;
+            m_glassOld = glassOld;
+            m_glassW = w;
+            m_glassH = h;
+        } else {
+            ::SelectObject(glassDc, glassOld);
+            ::DeleteObject(glass);
+            ::DeleteDC(glassDc);
+        }
+    } else if (glass) {
+        ::DeleteObject(glass);
+    }
+
+    if (blurDc) {
+        ::SelectObject(blurDc, blurOld);
+        ::DeleteDC(blurDc);
+    }
+    if (blurBmp)
+        ::DeleteObject(blurBmp);
+    ::SelectObject(shotDc, shotOld);
+    ::DeleteObject(shot);
+    ::DeleteDC(shotDc);
+}
+
 void LiteWindow::paintBackground(HDC dc, const RECT& rc)
 {
-    // Solid fallback for now: P4.2 swaps in the sampled backdrop under it.
-    ::FillRect(dc, &rc, m_brushBg);
+    if (m_glassDc) {
+        // Baked at sample time: the material is a plain blit, clipped to the
+        // dirty rect the caller handed us.
+        ::BitBlt(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+            m_glassDc, rc.left, rc.top, SRCCOPY);
+        return;
+    }
+    ::FillRect(dc, &rc, m_brushBg); // no backdrop available: the solid base
 }
 
 void LiteWindow::paintStatus(HDC dc, const RECT& rc)
 {
     RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, m_dpi), rc.right, rc.bottom};
-    ::FillRect(dc, &strip, m_brushBg);
+    // With a material behind it the strip stays part of the same surface (only
+    // the hairline marks it off); without one it needs its own flat fill.
+    if (!m_glassDc)
+        ::FillRect(dc, &strip, m_brushBg);
     // Hairline divider between the results area and the status strip.
     RECT div {strip.left, strip.top, strip.right, strip.top + 1};
     HBRUSH divBrush = ::CreateSolidBrush(ltheme::kDivider);
@@ -1474,6 +1685,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_DPICHANGED: {
         if (self) {
             self->m_dpi = HIWORD(wp);
+            self->releaseBackdrop(); // resample at the new scale on the next show
             self->layout();
             RECT* suggested = reinterpret_cast<RECT*>(lp);
             ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,

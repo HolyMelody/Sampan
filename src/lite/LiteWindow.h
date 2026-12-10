@@ -68,6 +68,9 @@ private:
 
     void layout();
     void paintBackground(HDC dc, const RECT& rc); // the window material
+    // P4.2-A: sample + blur + veil what sits behind the box, once per show.
+    void sampleBackdrop();
+    void releaseBackdrop();
     void paintStatus(HDC dc, const RECT& rc);
     void paintResults(HDC dc, const RECT& rc);
     void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
@@ -126,6 +129,13 @@ private:
     void showTrayMenu();
 
     HWND m_frame = nullptr;
+    // The material: an off-screen bitmap holding the veiled, blurred backdrop.
+    // Empty means "no backdrop available" and paintBackground falls back to the
+    // flat #F5F5F7 — the box must look intentional either way.
+    HDC m_glassDc = nullptr;
+    HBITMAP m_glassBmp = nullptr;
+    HGDIOBJ m_glassOld = nullptr;
+    int m_glassW = 0, m_glassH = 0;
     LiteInlineEdit m_input; // the query card, drawn by us (no child control)
     // The results list and the status strip are painted by the frame: one
     // window, one surface, so the whole box can carry a single material and
