@@ -37,6 +37,9 @@ constexpr UINT_PTR kForegroundTimer = 3;
 constexpr UINT_PTR kCaretTimer = 4;
 constexpr UINT_PTR kOutsideTimer = 5; // click-away watchdog; see WM_TIMER
 constexpr UINT_PTR kScrollTimer = 6;  // help-page scroll animation, ~60 fps
+// One shot, 60 ms after a hide: takes back a shadow that a queued message put
+// back on screen. See the note in hide().
+constexpr UINT_PTR kShadowSweepTimer = 7;
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
@@ -184,10 +187,22 @@ const std::vector<HelpSection>& helpSections()
         }},
         {L"搜索", {
             {L"直接输入", L"按名称匹配，支持拼音与简拼"},
-            {L"名称/类型", L"斜杠后写类型，如 report/pdf"},
-            {L"八组类型", L"文档 图片 视频 音频 压缩包 程序 电子书 代码"},
-            {L"内容模式", L"F2 后按文件内容搜索"},
+            {L"空格+类型", L"报告 docx · 报告 文档 · 报告 pdf,docx"},
+            {L"文件夹/", L"只在这里面找：book/ · 工作/abc/"},
+            {L"内容模式", L"F2 后按文件内容搜索，可再限定类型"},
             {L"?", L"本帮助页 · 继续输入即返回搜索"},
+        }},
+        {L"搜索语法", {
+            {L"ext:", L"扩展名：ext:pdf,docx"},
+            {L"!词", L"排除：!draft · !node_modules\\"},
+            {L"\"…\"", L"整句一个词，空格也算：\"annual report\""},
+            {L"*  ?", L"通配符：*.pdf · a?c"},
+            {L"size:", L">10mb · 1mb..5mb · tiny · large"},
+            {L"dm:", L"7d · today · 2026-01 · >2026-01-15"},
+            {L"regex:", L"名称按正则：regex:^IMG_\\d+"},
+            {L"fz:", L"模糊子序列：fz:rpt 找到 bug_rpt"},
+            {L"a | b", L"或者：合同 | 协议"},
+            {L"C:\\…", L"按路径找：D:\\Book\\ 报告"},
         }},
     };
     return sections;
@@ -1168,10 +1183,16 @@ void LiteWindow::show(const QString& query)
 void LiteWindow::hide() noexcept
 {
     disarmDelete();
+    // The shadow goes first. It sits *under* the frame, so the frame keeps
+    // covering that area until it goes; hiding the frame first left the bare
+    // shadow composited on the desktop for as long as the frame's own hide
+    // took — a soft dark rounded block where the box used to be, which reads
+    // as "the glass did not go away". Measured: frame gone at 172 ms, shadow
+    // still on screen, both gone at 192 ms.
+    if (m_shadow && ::IsWindowVisible(m_shadow))
+        ::ShowWindow(m_shadow, SW_HIDE);
     if (m_frame && ::IsWindowVisible(m_frame)) {
         ::ShowWindow(m_frame, SW_HIDE);
-        if (m_shadow)
-            ::ShowWindow(m_shadow, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
         ::KillTimer(m_frame, kCaretTimer);
         ::KillTimer(m_frame, kOutsideTimer);
@@ -1185,11 +1206,13 @@ void LiteWindow::hide() noexcept
         releasePaintSurface();
         releaseHelpPage();
         m_input.setFocused(false);
-        // Hand the trimmed working set back: a burst of searching inflates
-        // RSS and Windows only reclaims it lazily, so the idle footprint
-        // otherwise sits at whatever peak the last session reached.
-        ::SetProcessWorkingSetSize(::GetCurrentProcess(),
-            static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+        // Trimming the working set pages the whole process out and can take
+        // hundreds of milliseconds — not something to do between "the user
+        // clicked away" and "the box is gone". It rides the same 60 ms sweep as
+        // the shadow, which also takes back a shadow that a queued message put
+        // back on screen after this function returned.
+        if (m_frame)
+            ::SetTimer(m_frame, kShadowSweepTimer, 60, nullptr);
         if (onHidden)
             onHidden();
     }
@@ -2533,6 +2556,11 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
         } else if (wp == kOutsideTimer && self) {
             if (!self->isVisible()) {
+                // The box is already gone; this tick is the last one. Anything of
+                // ours still composited (the shadow outlives the frame if a
+                // message storm interleaves) has to go with it.
+                if (self->m_shadow && ::IsWindowVisible(self->m_shadow))
+                    ::ShowWindow(self->m_shadow, SW_HIDE);
                 ::KillTimer(hwnd, kOutsideTimer);
                 return 0;
             }
@@ -2570,6 +2598,16 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs) {
                 self->hide();
             }
+        } else if (wp == kShadowSweepTimer && self) {
+            ::KillTimer(hwnd, kShadowSweepTimer);
+            if (self->isVisible())
+                return 0; // summoned again: nothing to sweep, nothing to trim
+            if (self->m_shadow && ::IsWindowVisible(self->m_shadow))
+                ::ShowWindow(self->m_shadow, SW_HIDE);
+            // A burst of searching inflates RSS and Windows only reclaims it
+            // lazily; hand it back once the box has been gone for a moment.
+            ::SetProcessWorkingSetSize(::GetCurrentProcess(),
+                static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         } else if (wp == kScrollTimer && self) {
             // Ease-out scroll: a quarter of the remaining distance per frame,
             // at least one pixel, so a wheel notch glides instead of jumping.

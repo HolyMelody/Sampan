@@ -1,6 +1,10 @@
-// liteprobe: headless check that the wscore engine answers a content search
-// with the same options LiteApp uses. Usage: liteprobe <indexDir> <query> [seconds]
+// liteprobe: headless checks that need no window.
+//
+//   liteprobe --parse <query>...   what the box makes of each query
+//   liteprobe <indexDir> <query> [seconds] [rescan]
+//                                  a content search, with LiteApp's options
 #include "IndexService.h"
+#include "LiteQuery.h"
 #include "Ntfs.h"
 #include "SearchEngine.h"
 
@@ -11,9 +15,32 @@
 
 using namespace ws;
 
+// The query as the box reads it: what is left to search for, and the kinds of
+// file the last word narrowed it to. Run before the engine ever sees the text,
+// so it needs no index.
+static int parseMain(int argc, char** argv)
+{
+    for (int i = 2; i < argc; ++i) {
+        const QString query = QString::fromLocal8Bit(argv[i]);
+        const std::optional<TypeSuffix> typed = splitTypeWords(query);
+        if (!typed) {
+            std::printf("%-28s text=\"%s\" kinds=none\n", argv[i], query.toUtf8().constData());
+            continue;
+        }
+        const QByteArray text = typed->text.toUtf8();
+        std::printf("%-28s text=\"%s\" label=\"%s\" n=%lld keyword=%d chinese=%d\n", argv[i],
+            text.constData(), typed->label.toUtf8().constData(), qint64(typed->extensions.size()),
+            int(typed->keyword), int(typed->chinese));
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    if (argc > 2 && QByteArray(argv[1]) == "--parse")
+        return parseMain(argc, argv);
     const QString indexDir = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("D:/Book/_tmp/litehome/index");
     const QString query = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QStringLiteral("winshun");
     const int runSeconds = argc > 3 ? QString::fromLatin1(argv[3]).toInt() : 60;

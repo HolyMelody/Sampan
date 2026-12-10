@@ -1,6 +1,7 @@
 #include "LiteApp.h"
 #include "LiteInstance.h"
 #include "LiteProbe.h"
+#include "LiteQuery.h"
 
 
 #include "Ntfs.h"
@@ -137,112 +138,6 @@ const QStringList kContentExtensions {
 const QStringList kPreferredTypes {QStringLiteral("exe"), QStringLiteral("bat"), QStringLiteral("cmd"),
     QStringLiteral("ps1"), QStringLiteral("msi")};
 
-// The "/type" suffix ("dongj/pdf"): kinds of file a query is narrowed to,
-// the same groups WinShun's 文件类型 strip offers, as name + keyword +
-// extensions. A part after the slash that is a type's name or keyword takes
-// its whole extension list; one that is a known extension (or looks like
-// one: 3+ letters/digits) is taken as that extension itself.
-struct LiteFileType {
-    const wchar_t* name;
-    const char* keyword;
-    const char* extensions;
-};
-const LiteFileType kLiteFileTypes[] = {
-    {L"文档",   "documents", "doc docx docm dot dotx rtf odt wps wpd txt md pdf xls xlsx xlsm xlsb csv ods et ppt pptx pptm pps ppsx odp dps vsd vsdx one pages numbers key"},
-    {L"图片",   "pictures",  "jpg jpeg jfif png gif bmp webp heic heif avif tif tiff ico svg psd ai raw cr2 cr3 nef arw dng orf rw2"},
-    {L"视频",   "videos",    "mp4 mkv avi mov wmv flv webm m4v mpg mpeg ts m2ts 3gp rm rmvb vob"},
-    {L"音频",   "audio",     "mp3 wav flac aac m4a ogg opus wma ape aiff alac mid midi amr"},
-    {L"压缩包", "archives",  "zip rar 7z tar gz tgz bz2 xz zst iso cab lzh arj"},
-    {L"程序",   "programs",  "exe msi msix appx bat cmd ps1 vbs com lnk"},
-    {L"电子书", "ebooks",    "epub mobi azw azw3 fb2 djvu chm cbz cbr"},
-    {L"代码",   "code",      "c h cpp hpp cc cxx cs java kt py js mjs ts jsx tsx go rs swift rb php lua html htm css scss json xml yaml yml toml ini sql sh ps1 qml vue"},
-};
-
-const QSet<QString>& knownTypeExtensions()
-{
-    static const QSet<QString> set = [] {
-        QSet<QString> out;
-        for (const LiteFileType& t : kLiteFileTypes)
-            for (const QString& e : QString::fromLatin1(t.extensions).split(u' ', Qt::SkipEmptyParts))
-                out.insert(e);
-        return out;
-    }();
-    return set;
-}
-
-bool plausibleExtension(const QString& word)
-{
-    // Letters and digits only; short ones must be on the list above ("or" in
-    // "and/or" is no extension), longer ones are taken as asked ("/foobar").
-    if (word.isEmpty() || word.size() > 10)
-        return false;
-    for (const QChar c : word) {
-        // ASCII only: extensions are latin; a CJK word after "/" is a name,
-        // not a type ("搜索/文件管理" stays literal).
-        if (c.unicode() >= 128 || !c.isLetterOrNumber())
-            return false;
-    }
-    return word.size() >= 3 || knownTypeExtensions().contains(word);
-}
-
-// "dongj/pdf" -> names "dongj", extensions {pdf}. The slash must not be part
-// of a path (what precedes it holds no ':' or '\'), and every comma-part
-// after it must name a type or an extension; else the query is literal.
-struct TypeSuffix {
-    QString text;
-    QStringList extensions;
-    QString label;
-};
-
-std::optional<TypeSuffix> splitTypeSuffix(const QString& query)
-{
-    const int slash = query.lastIndexOf(u'/');
-    if (slash < 0)
-        return std::nullopt;
-    const QString prefix = query.left(slash);
-    if (prefix.contains(u':') || prefix.contains(u'\\'))
-        return std::nullopt; // a path, not "name/type"
-    QString suffix = query.mid(slash + 1).trimmed();
-    if (suffix.isEmpty())
-        return std::nullopt;
-    TypeSuffix out;
-    out.text = prefix.trimmed();
-    QStringList labels;
-    for (const QString& raw : suffix.split(QRegularExpression(QStringLiteral("[,，、;；]+")), Qt::SkipEmptyParts)) {
-        const QString part = raw.trimmed();
-        if (part.isEmpty())
-            continue;
-        const QString lower = part.toLower();
-        const LiteFileType* type = nullptr;
-        for (const LiteFileType& t : kLiteFileTypes) {
-            if (lower == QString::fromLatin1(t.keyword) || part == QString::fromWCharArray(t.name)) {
-                type = &t;
-                break;
-            }
-        }
-        if (type) {
-            const QStringList exts = QString::fromLatin1(type->extensions).split(u' ', Qt::SkipEmptyParts);
-            for (const QString& e : exts) {
-                if (!out.extensions.contains(e))
-                    out.extensions.append(e);
-            }
-            labels.append(part == QString::fromWCharArray(type->name) ? part : QString::fromWCharArray(type->name));
-            continue;
-        }
-        QString ext = lower;
-        while (ext.startsWith(u'.'))
-            ext.remove(0, 1);
-        if (!plausibleExtension(ext))
-            return std::nullopt; // not a type: the "/" was just a character
-        if (!out.extensions.contains(ext))
-            out.extensions.append(ext);
-        labels.append(ext);
-    }
-    if (out.extensions.isEmpty())
-        return std::nullopt;
-    out.label = labels.join(u',');
-    return out;
-}
 
 // The sort orders Ctrl+Tab cycles through. SortKey::Rank defers to rankBy;
 // the rest are the panel's column sorts (SearchTypes.h SortOrder).
@@ -508,8 +403,8 @@ void LiteApp::submitSearch(const QString& text)
 void LiteApp::doSubmitSearch(const QString& text)
 {
     lprobe::Scope probe("doSubmitSearch", text.size());
-    // "dongj/pdf": names for "dongj", only .pdf files (splitTypeSuffix).
-    const std::optional<TypeSuffix> typed = splitTypeSuffix(text);
+    // "报告 docx": names for 报告, only .docx files (splitTypeWords).
+    const std::optional<TypeSuffix> typed = splitTypeWords(text);
     const QString words = typed ? typed->text : text;
     if (typed && typed->label != m_typeLabel) {
         m_typeLabel = typed->label;
@@ -1048,9 +943,9 @@ void LiteApp::pumpCliRequests()
         pumpCliRequests();
         return;
     }
-    // The same request the box builds, minus its window state; the "/type"
-    // suffix works here too.
-    const std::optional<TypeSuffix> typed = splitTypeSuffix(req.text);
+    // The same request the box builds, minus its window state; the type word
+    // ("报告 docx") works here too.
+    const std::optional<TypeSuffix> typed = splitTypeWords(req.text);
     SearchEngine::Request request;
     request.text = typed ? typed->text : req.text;
     request.scope = req.content ? Scope::Content : Scope::Files;

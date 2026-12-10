@@ -6,15 +6,17 @@ qt_add_executable(WinShunLite WIN32
     main.cpp
     LiteApp.h LiteApp.cpp
     LiteSettings.h LiteSettings.cpp
+    LiteQuery.h LiteQuery.cpp
     LiteWindow.h LiteWindow.cpp LiteTheme.h
     LiteInlineEdit.h LiteInlineEdit.cpp)
 target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32) # msimg32: TransparentBlt for the baked help page
 target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON)
 
-# liteprobe: console harness that runs one content search against an index
-# folder with LiteApp's options, to isolate engine vs UI problems.
-add_executable(liteprobe probe.cpp)
+# liteprobe: console harness — the query parser on its own (--parse), or one
+# content search against an index folder with LiteApp's options, to isolate
+# engine vs UI problems.
+add_executable(liteprobe probe.cpp LiteQuery.h LiteQuery.cpp)
 target_link_libraries(liteprobe PRIVATE wscore Qt6::Core)
 target_include_directories(liteprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(liteprobe PROPERTIES AUTOMOC OFF)
