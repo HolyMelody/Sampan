@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SearchTypes.h"
+#include "LiteTheme.h"
 
 #include <QList>
 #include <QString>
@@ -82,6 +83,11 @@ private:
     int rowAt(int y) const;
     void selectionChanged();
     int rowHeight(const Row& row) const;
+    // Chrome: fit the window height to the result count (capped), keep the
+    // drop-shadow layered window in sync, and re-apply the rounded region.
+    void fitWindowHeight();
+    void updateShadow();
+    void applyRoundRegion();
 
     QList<Row> m_rows;
     int m_selected = -1;
@@ -95,15 +101,20 @@ private:
     UINT m_hotkeyVk = 0;
     bool m_hotkeyRegistered = false;
     UINT m_dpi = 96;
-    HFONT m_fontTitle = nullptr;
-    HFONT m_fontSub = nullptr;
+    HFONT m_fontTitle = nullptr;  // input box: kTitleSize/kTitleWeight
+    HFONT m_fontName = nullptr;   // result file names: kNameSize/kNameWeight
+    HFONT m_fontSub = nullptr;    // path/snippet/hint: kPathSize/kSnippetSize
+    HFONT m_fontStatus = nullptr; // status strip + badge: kStatusSize
     HBRUSH m_brushBg = nullptr;
     HBRUSH m_brushEdit = nullptr;
     HBRUSH m_brushSel = nullptr;
+    HBRUSH m_brushHover = nullptr;
 
     HWND m_frame = nullptr;
     HWND m_edit = nullptr;
     HWND m_results = nullptr;
+    HWND m_shadow = nullptr; // layered window that paints the soft drop shadow
+    int m_shadowX = 0, m_shadowY = 0, m_shadowW = 0, m_shadowH = 0; // last ULW geometry
     HHOOK m_kbHook = nullptr;
     bool m_doubleTap = false;
     bool m_everActive = false; // had real focus; only then does focus-loss hide us

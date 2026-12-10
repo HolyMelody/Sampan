@@ -12,9 +12,12 @@
 #include <QThread>
 
 #include <windows.h>
+#include <sddl.h>
 
 #include <condition_variable>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include <algorithm>
@@ -24,11 +27,82 @@ namespace {
 const wchar_t kSingleInstance[] = L"WinShunLite.SingleInstance.v1";
 const wchar_t kCliPipe[] = L"\\\\.\\pipe\\WinShunLite";
 
+// Owner-only DACL plus a LOW mandatory-integrity label: without the label,
+// a medium-integrity copy cannot open the mutex an elevated copy created
+// (and vice versa is fine), so both would think they are alone. With it,
+// any integrity level of the same user sees the same mutex.
+// A SACL (the mandatory label below) needs SeSecurityPrivilege enabled;
+// only an elevated copy has it. Without it the secured mutex creation fails
+// and the plain fallback still works — just with a medium label.
+void enableSecurityPrivilege()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token))
+        return;
+    TOKEN_PRIVILEGES tp {};
+    tp.PrivilegeCount = 1;
+    if (::LookupPrivilegeValueW(nullptr, SE_SECURITY_NAME, &tp.Privileges[0].Luid)) {
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        ::AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
+    }
+    ::CloseHandle(token);
+}
+
+// Same rule as the CLI pipe: name the user SID, not "OW" — an elevated
+// process may own the object as Administrators, whose SID is deny-only in a
+// non-elevated token and would lock the normal copy out of its own mutex.
+std::wstring currentUserSid()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+        return {};
+    DWORD len = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+    std::wstring sid;
+    if (len) {
+        auto buf = std::make_unique<BYTE[]>(len);
+        if (::GetTokenInformation(token, TokenUser, buf.get(), len, &len)) {
+            LPWSTR text = nullptr;
+            if (::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf.get())->User.Sid, &text)) {
+                sid = text;
+                ::LocalFree(text);
+            }
+        }
+    }
+    ::CloseHandle(token);
+    return sid;
+}
+
+SECURITY_ATTRIBUTES* singleInstanceSecurity()
+{
+    static SECURITY_ATTRIBUTES sa {};
+    static PSECURITY_DESCRIPTOR sd = [] {
+        PSECURITY_DESCRIPTOR p = nullptr;
+        std::wstring who = currentUserSid();
+        if (who.empty())
+            who = L"OW";
+        const std::wstring sddl = L"D:P(A;;GA;;;" + who + L")S:(ML;;NW;;;LW)";
+        if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.c_str(), SDDL_REVISION_1, &p, nullptr))
+            return p;
+        return static_cast<PSECURITY_DESCRIPTOR>(nullptr);
+    }();
+    if (!sd)
+        return nullptr;
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    return &sa;
+}
+
 // One box at a time: a second start hands its query line to nobody and just
 // exits (its hotkey belongs to the first instance).
 HANDLE singleInstance()
 {
-    HANDLE mutex = ::CreateMutexW(nullptr, TRUE, kSingleInstance);
+    enableSecurityPrivilege();
+    HANDLE mutex = ::CreateMutexW(singleInstanceSecurity(), TRUE, kSingleInstance);
+    if (!mutex) // SACL rights missing: fall back to the default descriptor
+        mutex = ::CreateMutexW(nullptr, TRUE, kSingleInstance);
     if (!mutex)
         return nullptr;
     if (::GetLastError() == ERROR_ALREADY_EXISTS) {

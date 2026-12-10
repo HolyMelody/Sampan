@@ -21,7 +21,9 @@
 #include <shlobj.h>
 #include <shellapi.h>
 
+#include <memory>
 #include <optional>
+#include <string>
 
 using namespace ws;
 
@@ -625,14 +627,65 @@ constexpr wchar_t kCliPipeName[] = L"\\\\.\\pipe\\WinShunLite";
 
 // Owner-only pipe: any local process could otherwise enumerate filenames
 // through --cli. Same user (elevated or not) keeps working; other users and
-// services are denied.
+// services are denied. The LOW mandatory label matters as much as the DACL:
+// without it a medium-integrity --cli cannot write to a pipe an elevated
+// instance created (No-Write-Up policy), silently breaking every query.
+// Writing a SACL (the mandatory label) needs SeSecurityPrivilege enabled —
+// an elevated instance has it, a normal one doesn't (and doesn't need it:
+// its objects are already medium-integrity). Without this the secured pipe
+// creation fails and the fallback leaves a HIGH-label pipe that medium
+// --cli clients cannot write to.
+void enableSecurityPrivilege()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token))
+        return;
+    TOKEN_PRIVILEGES tp {};
+    tp.PrivilegeCount = 1;
+    if (::LookupPrivilegeValueW(nullptr, SE_SECURITY_NAME, &tp.Privileges[0].Luid)) {
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        ::AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
+    }
+    ::CloseHandle(token);
+}
+
+// The DACL must name the USER sid, not "OW": an elevated process can end up
+// owning objects as the Administrators group, and a non-elevated token's
+// Administrators SID is deny-only — it satisfies deny ACEs but never allow
+// ones, so "GA;;;OW" locked every normal --cli client out.
+std::wstring currentUserSid()
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+        return {};
+    DWORD len = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+    std::wstring sid;
+    if (len) {
+        auto buf = std::make_unique<BYTE[]>(len);
+        if (::GetTokenInformation(token, TokenUser, buf.get(), len, &len)) {
+            LPWSTR text = nullptr;
+            if (::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf.get())->User.Sid, &text)) {
+                sid = text;
+                ::LocalFree(text);
+            }
+        }
+    }
+    ::CloseHandle(token);
+    return sid;
+}
+
 SECURITY_ATTRIBUTES* cliPipeSecurity()
 {
     static SECURITY_ATTRIBUTES sa {};
     static PSECURITY_DESCRIPTOR sd = [] {
         PSECURITY_DESCRIPTOR p = nullptr;
+        std::wstring who = currentUserSid();
+        if (who.empty())
+            who = L"OW"; // owner unknown: keep the old behavior
+        const std::wstring sddl = L"D:P(A;;GA;;;" + who + L")S:(ML;;NW;;;LW)";
         if (::ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &p, nullptr))
+                sddl.c_str(), SDDL_REVISION_1, &p, nullptr))
             return p;
         return static_cast<PSECURITY_DESCRIPTOR>(nullptr);
     }();
@@ -647,6 +700,7 @@ SECURITY_ATTRIBUTES* cliPipeSecurity()
 
 void LiteApp::startCliServer()
 {
+    enableSecurityPrivilege();
     // Detached on purpose: the accept loop blocks in ConnectNamedPipe for the
     // process's lifetime; ~LiteApp only flips m_cliAlive so queued lambdas
     // stop touching members, and Qt drops posted events for the dead object.
@@ -662,6 +716,11 @@ void LiteApp::cliAcceptLoop()
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, cliPipeSecurity());
+        if (pipe == INVALID_HANDLE_VALUE) // SACL rights missing: default descriptor
+            pipe = ::CreateNamedPipeW(kCliPipeName,
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, nullptr);
         if (pipe == INVALID_HANDLE_VALUE)
             return;
         if (!::ConnectNamedPipe(pipe, nullptr) && ::GetLastError() != ERROR_PIPE_CONNECTED) {

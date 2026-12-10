@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <list>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -21,26 +23,16 @@ namespace {
 
 constexpr wchar_t kFrameClass[] = L"WinShunLiteFrame";
 constexpr wchar_t kResultsClass[] = L"WinShunLiteResults";
+constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
 constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kDebounceMs = 80;
 
-constexpr int kPad = 10;
-constexpr int kInputHeight = 34;
-constexpr int kStatusHeight = 24;
-constexpr int kGap = 6;
-// Colors: a light box, Everything-style — dark text on white reads best.
-constexpr COLORREF kBg = RGB(255, 255, 255);
-constexpr COLORREF kBgAlt = RGB(246, 247, 249);
-constexpr COLORREF kBorder = RGB(206, 210, 218);
-constexpr COLORREF kTitle = RGB(28, 30, 36);
-constexpr COLORREF kSub = RGB(104, 110, 122);
-constexpr COLORREF kSnippet = RGB(122, 128, 140);
-constexpr COLORREF kSelBg = RGB(195, 228, 255);
-constexpr COLORREF kHoverBg = RGB(240, 243, 248);
-constexpr COLORREF kBadgeBg = RGB(0, 110, 200);
+// Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
+// light palette, 12px window corners, generous padding. All sizes are 96-DPI
+// logical pixels scaled through px().
 
 int px(int v, UINT dpi) { return static_cast<int>((static_cast<long long>(v) * dpi + 48) / 96); }
 
@@ -153,14 +145,26 @@ void paintBuffered(HWND hwnd, Draw&& draw)
 
 class IconCache {
 public:
+    // Bounded LRU: every distinct real path used to add an HICON forever —
+    // hours of searching piled up thousands. 512 covers any visible page
+    // many times over; older entries are destroyed and re-fetched lazily.
+    static constexpr std::size_t kMaxIcons = 512;
+
+    struct Entry {
+        HICON icon = nullptr;
+        std::list<std::wstring>::iterator lru;
+    };
+
     HICON get(const ws::SearchResult& r, bool content)
     {
         const QString key = iconKey(r, content);
         {
             std::lock_guard lock(m_mutex);
             auto it = m_icons.find(key.toStdWString());
-            if (it != m_icons.end())
-                return it->second;
+            if (it != m_icons.end()) {
+                m_lru.splice(m_lru.end(), m_lru, it->second.lru);
+                return it->second.icon;
+            }
         }
         SHFILEINFOW sfi {};
         HICON icon = nullptr;
@@ -181,10 +185,17 @@ public:
         }
         std::lock_guard lock(m_mutex);
         // Another thread may have filled the same key while we looked it up.
-        auto [it, inserted] = m_icons.emplace(key.toStdWString(), icon);
-        if (!inserted && icon)
-            ::DestroyIcon(icon);
-        return it->second;
+        auto [it, inserted] = m_icons.try_emplace(key.toStdWString());
+        if (!inserted) {
+            if (icon)
+                ::DestroyIcon(icon);
+            m_lru.splice(m_lru.end(), m_lru, it->second.lru);
+            return it->second.icon;
+        }
+        it->second.icon = icon;
+        it->second.lru = m_lru.insert(m_lru.end(), it->first);
+        evictLocked();
+        return icon;
     }
 
     // Cache-only probe for the paint path: a real-path miss must NEVER reach
@@ -195,7 +206,10 @@ public:
         const QString key = iconKey(r, content);
         std::lock_guard lock(m_mutex);
         auto it = m_icons.find(key.toStdWString());
-        return it == m_icons.end() ? nullptr : it->second;
+        if (it == m_icons.end())
+            return nullptr;
+        m_lru.splice(m_lru.end(), m_lru, it->second.lru);
+        return it->second.icon;
     }
 
     // Warm the cache off the paint path — but ONLY the expensive lookups:
@@ -221,8 +235,11 @@ public:
             const QString key = iconKey(r, false);
             {
                 std::lock_guard lock(m_mutex);
-                if (m_icons.find(key.toStdWString()) != m_icons.end())
+                auto it = m_icons.find(key.toStdWString());
+                if (it != m_icons.end()) {
+                    m_lru.splice(m_lru.end(), m_lru, it->second.lru);
                     continue; // already warm
+                }
             }
             get(r, false);
             ++fetched;
@@ -231,12 +248,26 @@ public:
 
     ~IconCache()
     {
-        for (auto& [k, icon] : m_icons)
-            if (icon)
-                ::DestroyIcon(icon);
+        for (auto& [k, e] : m_icons)
+            if (e.icon)
+                ::DestroyIcon(e.icon);
     }
 
 private:
+    // m_mutex held. Front of m_lru is the oldest entry.
+    void evictLocked()
+    {
+        while (m_icons.size() > kMaxIcons) {
+            const std::wstring& key = m_lru.front();
+            auto it = m_icons.find(key);
+            if (it != m_icons.end() && it->second.icon)
+                ::DestroyIcon(it->second.icon);
+            if (it != m_icons.end())
+                m_icons.erase(it);
+            m_lru.pop_front();
+        }
+    }
+
     static QString iconKey(const ws::SearchResult& r, bool content)
     {
         Q_UNUSED(content);
@@ -250,7 +281,8 @@ private:
         return ext.isEmpty() ? QStringLiteral("~noext") : u'~' + ext;
     }
 
-    std::unordered_map<std::wstring, HICON> m_icons;
+    std::unordered_map<std::wstring, Entry> m_icons;
+    std::list<std::wstring> m_lru; // front = oldest; mirrors m_icons keys
     std::mutex m_mutex;
 };
 
@@ -322,14 +354,22 @@ LiteWindow::~LiteWindow()
         ::UnregisterHotKey(m_frame, m_hotkeyId);
     if (m_fontTitle)
         ::DeleteObject(m_fontTitle);
+    if (m_fontName)
+        ::DeleteObject(m_fontName);
     if (m_fontSub)
         ::DeleteObject(m_fontSub);
+    if (m_fontStatus)
+        ::DeleteObject(m_fontStatus);
     if (m_brushBg)
         ::DeleteObject(m_brushBg);
     if (m_brushEdit)
         ::DeleteObject(m_brushEdit);
     if (m_brushSel)
         ::DeleteObject(m_brushSel);
+    if (m_brushHover)
+        ::DeleteObject(m_brushHover);
+    if (m_shadow)
+        ::DestroyWindow(m_shadow);
 }
 
 bool LiteWindow::create()
@@ -340,7 +380,7 @@ bool LiteWindow::create()
     frame.lpfnWndProc = &LiteWindow::frameProc;
     frame.hInstance = GetModuleHandleW(nullptr);
     frame.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    frame.hbrBackground = CreateSolidBrush(kBg);
+    frame.hbrBackground = CreateSolidBrush(ltheme::kBg);
     frame.lpszClassName = kFrameClass;
     if (!RegisterClassExW(&frame) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
@@ -355,8 +395,19 @@ bool LiteWindow::create()
     if (!RegisterClassExW(&results) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
+    // The drop shadow is a separate layered window: WS_EX_TRANSPARENT makes it
+    // click-through, WS_EX_NOACTIVATE keeps it from stealing focus, and
+    // UpdateLayeredWindow supplies the per-pixel alpha (see updateShadow()).
+    WNDCLASSEXW shadow {};
+    shadow.cbSize = sizeof shadow;
+    shadow.lpfnWndProc = DefWindowProcW;
+    shadow.hInstance = frame.hInstance;
+    shadow.lpszClassName = kShadowClass;
+    if (!RegisterClassExW(&shadow) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return false;
+
     m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
-        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 720, 460,
+        WS_POPUP | WS_CLIPCHILDREN, 0, 0, ltheme::kWindowWidth, 460,
         nullptr, nullptr, frame.hInstance, nullptr);
     if (!m_frame)
         return false;
@@ -382,10 +433,17 @@ bool LiteWindow::create()
         return false;
     ::SetWindowLongPtrW(m_results, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-    m_brushBg = ::CreateSolidBrush(kBgAlt);
-    m_brushEdit = ::CreateSolidBrush(kBg);
-    m_brushSel = ::CreateSolidBrush(kSelBg);
+    m_shadow = ::CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        kShadowClass, L"", WS_POPUP, 0, 0, 10, 10,
+        nullptr, nullptr, frame.hInstance, nullptr);
+
+    m_brushBg = ::CreateSolidBrush(ltheme::kBg);
+    m_brushEdit = ::CreateSolidBrush(ltheme::kEditBg);
+    m_brushSel = ::CreateSolidBrush(ltheme::kRowSelected);
+    m_brushHover = ::CreateSolidBrush(ltheme::kRowHover);
     layout();
+    fitWindowHeight();
     return true;
 }
 
@@ -397,24 +455,172 @@ void LiteWindow::layout()
     ::GetClientRect(m_frame, &rc);
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
-    const int inputH = px(kInputHeight, m_dpi);
-    const int statusH = px(kStatusHeight, m_dpi);
-    const int pad = px(kPad, m_dpi);
-    ::MoveWindow(m_edit, pad, pad, w - pad * 2, inputH, TRUE);
-    ::MoveWindow(m_results, pad, pad + inputH + px(kGap, m_dpi), w - pad * 2,
-        h - pad * 2 - inputH - statusH - px(kGap, m_dpi), TRUE);
-    // Fonts follow the dpi.
+    const int inputH = px(ltheme::kInputHeight, m_dpi);
+    const int statusH = px(ltheme::kStatusHeight, m_dpi);
+    const int padx = px(ltheme::kWindowPadX, m_dpi);
+    const int pady = px(ltheme::kWindowPadY, m_dpi);
+    const int gap = px(ltheme::kGap, m_dpi);
+    ::MoveWindow(m_edit, padx, pady, w - padx * 2, inputH, TRUE);
+    ::MoveWindow(m_results, padx, pady + inputH + gap, w - padx * 2,
+        h - pady * 2 - inputH - statusH - gap, TRUE);
+    // Fonts follow the dpi: input/title, result names, sub-lines, status strip.
     if (m_fontTitle)
         ::DeleteObject(m_fontTitle);
+    if (m_fontName)
+        ::DeleteObject(m_fontName);
     if (m_fontSub)
         ::DeleteObject(m_fontSub);
-    m_fontTitle = ::CreateFontW(-px(15, m_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
-    m_fontSub = ::CreateFontW(-px(12, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    if (m_fontStatus)
+        ::DeleteObject(m_fontStatus);
+    const wchar_t* face = ltheme::kFontFamily;
+    m_fontTitle = ::CreateFontW(-px(ltheme::kTitleSize, m_dpi), 0, 0, 0, ltheme::kTitleWeight,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    m_fontName = ::CreateFontW(-px(ltheme::kNameSize, m_dpi), 0, 0, 0, ltheme::kNameWeight,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    m_fontSub = ::CreateFontW(-px(ltheme::kPathSize, m_dpi), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
+    m_fontStatus = ::CreateFontW(-px(ltheme::kStatusSize, m_dpi), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
     ::SendMessageW(m_edit, WM_SETFONT, reinterpret_cast<WPARAM>(m_fontTitle), TRUE);
+    applyRoundRegion();
+    updateShadow();
+}
+
+void LiteWindow::applyRoundRegion()
+{
+    if (!m_frame)
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    const int d = px(ltheme::kCornerRadius, m_dpi) * 2;
+    // SetWindowRgn takes ownership of the region. Aliased (no anti-aliasing)
+    // corners are the accepted Win10 trade-off; child controls stay inside
+    // the silhouette because padx/pady >= the corner radius.
+    ::SetWindowRgn(m_frame, ::CreateRoundRectRgn(0, 0, rc.right + 1, rc.bottom + 1, d, d), TRUE);
+}
+
+void LiteWindow::fitWindowHeight()
+{
+    if (!m_frame)
+        return;
+    const int chrome = px(ltheme::kWindowPadY * 2 + ltheme::kInputHeight
+        + ltheme::kStatusHeight + ltheme::kGap, m_dpi);
+    const int maxResults = std::max(1, px(ltheme::kWindowMaxHeight, m_dpi) - chrome);
+    const int minResults = px(140, m_dpi); // enough room for the empty-state hint
+    int content = 0;
+    for (const Row& r : m_rows) {
+        content += rowHeight(r);
+        if (content >= maxResults) {
+            content = maxResults;
+            break;
+        }
+    }
+    const int h = chrome + std::max(minResults, std::min(content, maxResults));
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    if (wr.bottom - wr.top != h)
+        ::SetWindowPos(m_frame, nullptr, wr.left, wr.top, w, h,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void LiteWindow::updateShadow()
+{
+    if (!m_shadow)
+        return;
+    if (!m_frame || !::IsWindowVisible(m_frame)) {
+        ::ShowWindow(m_shadow, SW_HIDE);
+        return;
+    }
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    const int margin = px(ltheme::kShadowBlur, m_dpi) + px(4, m_dpi);
+    const int offset = px(ltheme::kShadowOffsetY, m_dpi);
+    const int sw = w + margin * 2;
+    const int sh = h + margin * 2;
+    const int sx = wr.left - margin;
+    const int sy = wr.top - margin + offset;
+    // Skip only when the shadow is already shown at this exact geometry —
+    // a hidden shadow must fall through and be re-presented.
+    if (::IsWindowVisible(m_shadow) && sw == m_shadowW && sh == m_shadowH
+        && sx == m_shadowX && sy == m_shadowY)
+        return;
+
+    // Per-pixel alpha bitmap: black silhouette of the rounded window, alpha
+    // falling off smoothly with distance from the edge. Black means the RGB
+    // channels are zero, so the premultiplied-alpha requirement of
+    // UpdateLayeredWindow is trivially satisfied.
+    BITMAPINFO bmi {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sw;
+    bmi.bmiHeader.biHeight = -sh; // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = ::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp)
+            ::DeleteObject(bmp);
+        return;
+    }
+    auto* pxls = static_cast<BYTE*>(bits);
+
+    // The window rect inside the canvas: the canvas is shifted down by
+    // `offset`, so the object sits `offset` px above center — the shadow
+    // visually hangs below the window like a real drop shadow.
+    const double cx = margin + w / 2.0;
+    const double cy = margin - offset + h / 2.0;
+    const double hw = w / 2.0;
+    const double hh = h / 2.0;
+    const double radius = std::min<double>(px(ltheme::kCornerRadius, m_dpi), std::min(hw, hh));
+    const double peak = static_cast<double>((ltheme::kShadowColor >> 24) & 0xFF) / 255.0;
+    const double fade = static_cast<double>(margin);
+
+    for (int y = 0; y < sh; ++y) {
+        BYTE* row = pxls + static_cast<size_t>(y) * sw * 4;
+        const double py = std::abs(y + 0.5 - cy) - (hh - radius);
+        for (int x = 0; x < sw; ++x) {
+            const double qx = std::abs(x + 0.5 - cx) - (hw - radius);
+            const double ox = std::max(qx, 0.0);
+            const double oy = std::max(py, 0.0);
+            const double d = std::sqrt(ox * ox + oy * oy)
+                + std::min(std::max(qx, py), 0.0) - radius;
+            double t = 1.0 - d / fade;
+            t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+            const double a = peak * t * t * (3.0 - 2.0 * t); // smoothstep falloff
+            row[x * 4 + 0] = 0;
+            row[x * 4 + 1] = 0;
+            row[x * 4 + 2] = 0;
+            row[x * 4 + 3] = static_cast<BYTE>(a * 255.0 + 0.5);
+        }
+    }
+
+    HDC scr = ::GetDC(nullptr);
+    HDC mem = ::CreateCompatibleDC(scr);
+    HGDIOBJ old = ::SelectObject(mem, bmp);
+    POINT dst {sx, sy};
+    POINT src {0, 0};
+    SIZE sz {sw, sh};
+    BLENDFUNCTION bf {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    ::ShowWindow(m_shadow, SW_SHOWNOACTIVATE);
+    ::UpdateLayeredWindow(m_shadow, scr, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA);
+    // Sit directly below the frame in z-order (both are topmost).
+    ::SetWindowPos(m_shadow, m_frame, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ::SelectObject(mem, old);
+    ::DeleteDC(mem);
+    ::DeleteObject(bmp);
+    ::ReleaseDC(nullptr, scr);
+    m_shadowW = sw;
+    m_shadowH = sh;
+    m_shadowX = sx;
+    m_shadowY = sy;
 }
 
 void LiteWindow::show(const QString& query)
@@ -437,6 +643,7 @@ void LiteWindow::show(const QString& query)
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 8;
     ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     ::ShowWindow(m_frame, SW_SHOW);
+    updateShadow(); // position + reveal the drop shadow under the frame
     if (onLog)
         onLog(QStringLiteral("win show tick=%1").arg(m_shownTick));
     // Take the foreground like a launcher does: plain SetForegroundWindow is
@@ -467,6 +674,8 @@ void LiteWindow::hide() noexcept
         if (onLog)
             onLog(QStringLiteral("win hide tick=%1 everActive=%2").arg(::GetTickCount()).arg(m_everActive));
         ::ShowWindow(m_frame, SW_HIDE);
+        if (m_shadow)
+            ::ShowWindow(m_shadow, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
         if (onHidden)
             onHidden();
@@ -503,6 +712,7 @@ void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
         m_rows.append({r, false});
     m_selected = m_rows.isEmpty() ? -1 : 0;
     m_scroll = 0;
+    fitWindowHeight();
     ::InvalidateRect(m_results, nullptr, FALSE);
     selectionChanged();
     prefetchIcons();
@@ -513,6 +723,7 @@ void LiteWindow::clearResults()
     m_rows.clear();
     m_selected = -1;
     m_scroll = 0;
+    fitWindowHeight();
     ::InvalidateRect(m_results, nullptr, FALSE);
 }
 
@@ -523,6 +734,7 @@ void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
         m_rows.append({r, true});
     if (m_selected < 0 && !m_rows.isEmpty())
         m_selected = 0;
+    fitWindowHeight();
     // Appends only dirty the tail: rows already on screen stay put.
     invalidateRowRange(firstNew, static_cast<int>(m_rows.size()) - 1);
     prefetchIcons();
@@ -731,7 +943,7 @@ void LiteWindow::selectionChanged()
         return;
     RECT rc {};
     ::GetClientRect(m_frame, &rc);
-    rc.top = rc.bottom - px(kStatusHeight, m_dpi);
+    rc.top = rc.bottom - px(ltheme::kStatusHeight, m_dpi);
     ::InvalidateRect(m_frame, &rc, FALSE);
 }
 
@@ -790,50 +1002,61 @@ ws::SearchResult LiteWindow::selectedResult() const
 
 int LiteWindow::rowHeight(const Row& row) const
 {
-    // Title + path, and for a content hit a snippet line under them.
-    return row.content ? px(60, m_dpi) : px(42, m_dpi);
+    // Name + path, and for a content hit an extra snippet line.
+    return row.content ? px(ltheme::kRowHeightTall, m_dpi)
+                       : px(ltheme::kRowHeight, m_dpi);
 }
 
 void LiteWindow::paintStatus(HDC dc, const RECT& rc)
 {
-    RECT strip {rc.left, rc.bottom - px(kStatusHeight, m_dpi), rc.right, rc.bottom};
+    RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, m_dpi), rc.right, rc.bottom};
     ::FillRect(dc, &strip, m_brushBg);
+    // Hairline divider between the results area and the status strip.
+    RECT div {strip.left, strip.top, strip.right, strip.top + 1};
+    HBRUSH divBrush = ::CreateSolidBrush(ltheme::kDivider);
+    ::FillRect(dc, &div, divBrush);
+    ::DeleteObject(divBrush);
     ::SetBkMode(dc, TRANSPARENT);
 
-    int x = strip.left + px(kPad / 2, m_dpi);
+    const int edge = px(ltheme::kWindowPadX / 2, m_dpi);
+    int x = strip.left + edge;
     const int cy = (strip.top + strip.bottom) / 2;
     if (!m_badge.isEmpty()) {
         RECT badge {x, cy - px(9, m_dpi), x, cy + px(9, m_dpi)};
-        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
         SIZE sz {};
         ::GetTextExtentPoint32W(dc, u16(m_badge), static_cast<int>(m_badge.size()), &sz);
         badge.right = badge.left + sz.cx + px(10, m_dpi);
         badge.top = cy - px(9, m_dpi);
         badge.bottom = cy + px(9, m_dpi);
-        HBRUSH badgeBrush = ::CreateSolidBrush(kBadgeBg);
-        ::FillRect(dc, &badge, badgeBrush);
+        HBRUSH badgeBrush = ::CreateSolidBrush(ltheme::kBadgeBg);
+        HGDIOBJ oldPen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        HGDIOBJ oldBrush = ::SelectObject(dc, badgeBrush);
+        ::RoundRect(dc, badge.left, badge.top, badge.right, badge.bottom, px(8, m_dpi), px(8, m_dpi));
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
         ::DeleteObject(badgeBrush);
-        ::SetTextColor(dc, RGB(255, 255, 255));
+        ::SetTextColor(dc, ltheme::kBadgeText);
         RECT text {badge.left + px(5, m_dpi), badge.top, badge.right - px(5, m_dpi), badge.bottom};
         ::DrawTextW(dc, u16(m_badge), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
         ::SelectObject(dc, oldFont);
         x = badge.right + px(6, m_dpi);
     }
     if (!m_sortLabel.isEmpty()) {
-        HGDIOBJ f = ::SelectObject(dc, m_fontSub);
-        ::SetTextColor(dc, kSub);
+        HGDIOBJ f = ::SelectObject(dc, m_fontStatus);
+        ::SetTextColor(dc, ltheme::kSub);
         RECT sortRc {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
         ::DrawTextW(dc, u16(m_sortLabel), -1, &sortRc,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
         ::SelectObject(dc, f);
         SIZE sz {};
-        HGDIOBJ f2 = ::SelectObject(dc, m_fontSub);
+        HGDIOBJ f2 = ::SelectObject(dc, m_fontStatus);
         ::GetTextExtentPoint32W(dc, u16(m_sortLabel), static_cast<int>(m_sortLabel.size()), &sz);
         ::SelectObject(dc, f2);
         x += sz.cx + px(10, m_dpi);
     }
-    HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
-    ::SetTextColor(dc, kSub);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    ::SetTextColor(dc, ltheme::kSub);
     RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
     ::DrawTextW(dc, u16(m_status), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
     ::SelectObject(dc, oldFont);
@@ -842,9 +1065,9 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
     if (m_selected >= 0 && m_selected < m_rows.size()) {
         const QString path = m_rows.at(m_selected).result.path;
         if (!path.isEmpty()) {
-            HGDIOBJ f2 = ::SelectObject(dc, m_fontSub);
-            ::SetTextColor(dc, kSub);
-            RECT right {strip.right - px(400, m_dpi), strip.top, strip.right - px(kPad / 2, m_dpi), strip.bottom};
+            HGDIOBJ f2 = ::SelectObject(dc, m_fontStatus);
+            ::SetTextColor(dc, ltheme::kSub);
+            RECT right {strip.right - px(400, m_dpi), strip.top, strip.right - edge, strip.bottom};
             ::DrawTextW(dc, u16(path), -1, &right, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
             ::SelectObject(dc, f2);
         }
@@ -865,13 +1088,10 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             const RECT rowRc {rc.left, top, rc.left + w, top + rh};
             if (i == m_selected)
                 ::FillRect(dc, &rowRc, m_brushSel);
-            else if (i == m_hover) {
-                HBRUSH hover = ::CreateSolidBrush(kHoverBg);
-                ::FillRect(dc, &rowRc, hover);
-                ::DeleteObject(hover);
-            }
-            const int padX = px(8, m_dpi);
-            const int iconSize = px(16, m_dpi);
+            else if (i == m_hover)
+                ::FillRect(dc, &rowRc, m_brushHover);
+            const int padX = px(ltheme::kPadX, m_dpi);
+            const int iconSize = px(ltheme::kIconSize, m_dpi);
             const int iconY = top + (rh - iconSize) / 2;
             const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
             const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
@@ -884,33 +1104,36 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             if (icon)
                 ::DrawIconEx(dc, rc.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
             const int textX = rc.left + padX + iconSize + px(8, m_dpi);
-            RECT titleRc {textX, top + px(3, m_dpi), rc.right - padX, top + px(20, m_dpi)};
-            HGDIOBJ oldFont = ::SelectObject(dc, m_fontTitle);
-            ::SetTextColor(dc, kTitle);
+            // Text bands (px, relative to row top): name 4-23 (19px for the
+            // 14px font), then 12px lines of 16px each. Two-line rows are
+            // kRowHeight=48, three-line content rows kRowHeightTall=60.
+            RECT titleRc {textX, top + px(4, m_dpi), rc.right - padX, top + px(23, m_dpi)};
+            HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
+            ::SetTextColor(dc, ltheme::kTitle);
             ::DrawTextW(dc, u16(name), -1, &titleRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
             ::SelectObject(dc, oldFont);
             const QString dir = parentPath(row.result.path);
             if (row.content) {
                 const int line = row.result.line;
                 const QString where = line > 0 ? QStringLiteral("行 %1").arg(line) : QString();
-                RECT sub1 {textX, top + px(20, m_dpi), rc.right - padX, top + px(36, m_dpi)};
+                RECT sub1 {textX, top + px(24, m_dpi), rc.right - padX, top + px(40, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
-                ::SetTextColor(dc, kSub);
+                ::SetTextColor(dc, ltheme::kSub);
                 QString sub = dir;
                 if (!where.isEmpty())
                     sub += QStringLiteral("  ·  ") + where;
                 ::DrawTextW(dc, u16(sub), -1, &sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 if (!row.result.snippet.isEmpty()) {
-                    RECT sub2 {textX, top + px(36, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
-                    ::SetTextColor(dc, kSnippet);
+                    RECT sub2 {textX, top + px(41, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
+                    ::SetTextColor(dc, ltheme::kSnippet);
                     ::DrawTextW(dc, u16(row.result.snippet), -1, &sub2,
                         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 }
                 ::SelectObject(dc, oldFont);
             } else {
-                RECT sub {textX, top + px(20, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
+                RECT sub {textX, top + px(24, m_dpi), rc.right - padX, top + rh - px(4, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
-                ::SetTextColor(dc, kSub);
+                ::SetTextColor(dc, ltheme::kSub);
                 ::DrawTextW(dc, u16(dir), -1, &sub, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 ::SelectObject(dc, oldFont);
             }
@@ -922,8 +1145,9 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
     }
     if (m_rows.isEmpty()) {
         HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
-        ::SetTextColor(dc, kSub);
-        RECT hint {rc.left + px(12, m_dpi), rc.top + px(10, m_dpi), rc.right - px(12, m_dpi), rc.bottom};
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT hint {rc.left + px(ltheme::kPadX, m_dpi), rc.top + px(10, m_dpi),
+            rc.right - px(ltheme::kPadX, m_dpi), rc.bottom};
         ::DrawTextW(dc,
             L"输入以搜索文件、文件夹和应用\r\n"
             L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索",
@@ -942,7 +1166,7 @@ LRESULT CALLBACK LiteWindow::resultsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         return 1;
     case WM_PAINT:
         paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
-            HBRUSH bg = ::CreateSolidBrush(kBg);
+            HBRUSH bg = ::CreateSolidBrush(ltheme::kBg);
             ::FillRect(dc, &rc, bg);
             ::DeleteObject(bg);
             if (self)
@@ -1111,7 +1335,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         HDC dc = reinterpret_cast<HDC>(wp);
         RECT rc {};
         ::GetClientRect(hwnd, &rc);
-        HBRUSH bg = ::CreateSolidBrush(kBg);
+        HBRUSH bg = ::CreateSolidBrush(ltheme::kBg);
         ::FillRect(dc, &rc, bg);
         ::DeleteObject(bg);
         return 1;
@@ -1125,8 +1349,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wp);
-        ::SetTextColor(dc, kTitle);
-        ::SetBkColor(dc, kBg);
+        ::SetTextColor(dc, ltheme::kTitle);
+        ::SetBkColor(dc, ltheme::kEditBg);
         return reinterpret_cast<LRESULT>(self && self->m_brushEdit ? self->m_brushEdit : ::GetStockObject(BLACK_BRUSH));
     }
     case WM_COMMAND: {
