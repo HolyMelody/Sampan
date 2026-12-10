@@ -51,6 +51,8 @@ public:
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
     std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
     std::function<void()> onHidden;
+    // Diagnostics: window lifecycle events (show/hide/focus), for the app log.
+    std::function<void(const QString&)> onLog;
 
 private:
     struct Row {
@@ -76,6 +78,7 @@ private:
     int rowAt(int y) const;
     void selectionChanged();
     int rowHeight(const Row& row) const;
+    void applyRoundRegion();
 
     QList<Row> m_rows;
     int m_selected = -1;
@@ -103,4 +106,5 @@ private:
     bool m_everActive = false; // had real focus; only then does focus-loss hide us
     int m_fgRetries = 0;
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
+    bool m_regionChrome = false; // Win10 fallback: rounded silhouette via SetWindowRgn
 };

@@ -2,6 +2,7 @@
 
 #include <windowsx.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -27,6 +28,9 @@ constexpr int kPad = 10;
 constexpr int kInputHeight = 34;
 constexpr int kStatusHeight = 24;
 constexpr int kGap = 6;
+// Window chrome: corner radius for the Win10 region fallback (Win11 gets
+// smooth corners from DWMWA_WINDOW_CORNER_PREFERENCE instead).
+constexpr int kCornerRadius = 10;
 
 // Colors: a light box, Everything-style — dark text on white reads best.
 constexpr COLORREF kBg = RGB(255, 255, 255);
@@ -126,6 +130,45 @@ QString parentPath(const QString& path)
 {
     const int cut = path.lastIndexOf(u'\\');
     return cut > 0 ? path.left(cut) : path;
+}
+
+// RtlGetVersion tells the real build (GetVersionEx is manifest-capped).
+bool isWin11OrGreater()
+{
+    struct Osvi {
+        ULONG size;
+        ULONG major, minor, build, platform;
+        wchar_t csd[128];
+    } vi {sizeof vi, 0, 0, 0, 0, {}};
+    using Fn = LONG(WINAPI*)(Osvi*);
+    static const Fn fn = [] {
+        if (HMODULE nt = ::GetModuleHandleW(L"ntdll.dll"))
+            return reinterpret_cast<Fn>(::GetProcAddress(nt, "RtlGetVersion"));
+        return Fn {};
+    }();
+    if (!fn || fn(&vi) != 0)
+        return false;
+    return vi.major > 10 || (vi.major == 10 && vi.build >= 22000);
+}
+
+// GDI painting straight into the window DC flickers when results stream in;
+// draw into a memory DC once and BitBlt — one present per WM_PAINT.
+template <typename Draw>
+void paintBuffered(HWND hwnd, Draw&& draw)
+{
+    PAINTSTRUCT ps;
+    HDC dc = ::BeginPaint(hwnd, &ps);
+    RECT rc {};
+    ::GetClientRect(hwnd, &rc);
+    HDC mem = ::CreateCompatibleDC(dc);
+    HBITMAP bmp = ::CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+    HGDIOBJ old = ::SelectObject(mem, bmp);
+    draw(mem, rc);
+    ::BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+    ::SelectObject(mem, old);
+    ::DeleteObject(bmp);
+    ::DeleteDC(mem);
+    ::EndPaint(hwnd, &ps);
 }
 
 class IconCache {
@@ -283,11 +326,28 @@ bool LiteWindow::create()
         return false;
 
     m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
-        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 720, 460,
+        WS_POPUP | WS_CLIPCHILDREN, 0, 0, 720, 460,
         nullptr, nullptr, frame.hInstance, nullptr);
     if (!m_frame)
         return false;
     ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+    // Chrome, best available per OS:
+    //  - extend the frame into the client area: DWM draws a real drop shadow
+    //    on every Windows since 7;
+    //  - DWMWA_WINDOW_CORNER_PREFERENCE (build >= 22000) asks for smooth
+    //    round corners; on Windows 10 it fails and we fall back to a
+    //    window region, which gives the same silhouette with slightly
+    //    aliased edges — kCornerRadius stays small so it is barely visible.
+    MARGINS margins {-1, -1, -1, -1};
+    ::DwmExtendFrameIntoClientArea(m_frame, &margins);
+    DWORD corner = 2; // DWMWCP_ROUND
+    ::DwmSetWindowAttribute(m_frame, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
+        &corner, sizeof corner);
+    if (!isWin11OrGreater()) {
+        m_regionChrome = true;
+        applyRoundRegion();
+    }
 
     m_edit = ::CreateWindowExW(0, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
@@ -313,10 +373,25 @@ bool LiteWindow::create()
     return true;
 }
 
+void LiteWindow::applyRoundRegion()
+{
+    if (!m_frame)
+        return;
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    const int d = px(kCornerRadius, m_dpi) * 2;
+    // SetWindowRgn takes ownership of the region.
+    ::SetWindowRgn(m_frame, ::CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d), TRUE);
+}
+
 void LiteWindow::layout()
 {
     if (!m_frame)
         return;
+    if (m_regionChrome)
+        applyRoundRegion();
     RECT rc {};
     ::GetClientRect(m_frame, &rc);
     const int w = rc.right - rc.left;
@@ -361,6 +436,8 @@ void LiteWindow::show(const QString& query)
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 8;
     ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     ::ShowWindow(m_frame, SW_SHOW);
+    if (onLog)
+        onLog(QStringLiteral("win show tick=%1").arg(m_shownTick));
     // Take the foreground like a launcher does: plain SetForegroundWindow is
     // refused for a process that does not own the foreground, leaving the box
     // visible but inactive — untypable, and hidden by the next deactivate.
@@ -386,6 +463,8 @@ void LiteWindow::show(const QString& query)
 void LiteWindow::hide() noexcept
 {
     if (m_frame && ::IsWindowVisible(m_frame)) {
+        if (onLog)
+            onLog(QStringLiteral("win hide tick=%1 everActive=%2").arg(::GetTickCount()).arg(m_everActive));
         ::ShowWindow(m_frame, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
         if (onHidden)
@@ -783,19 +862,15 @@ LRESULT CALLBACK LiteWindow::resultsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     switch (msg) {
     case WM_ERASEBKGND:
         return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = ::BeginPaint(hwnd, &ps);
-        RECT rc {};
-        ::GetClientRect(hwnd, &rc);
-        HBRUSH bg = ::CreateSolidBrush(kBg);
-        ::FillRect(dc, &rc, bg);
-        ::DeleteObject(bg);
-        if (self)
-            self->paintResults(dc, rc);
-        ::EndPaint(hwnd, &ps);
+    case WM_PAINT:
+        paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
+            HBRUSH bg = ::CreateSolidBrush(kBg);
+            ::FillRect(dc, &rc, bg);
+            ::DeleteObject(bg);
+            if (self)
+                self->paintResults(dc, rc);
+        });
         return 0;
-    }
     case WM_MOUSEWHEEL: {
         if (!self)
             break;
@@ -956,16 +1031,12 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         ::DeleteObject(bg);
         return 1;
     }
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = ::BeginPaint(hwnd, &ps);
-        RECT rc {};
-        ::GetClientRect(hwnd, &rc);
-        if (self)
-            self->paintStatus(dc, rc);
-        ::EndPaint(hwnd, &ps);
+    case WM_PAINT:
+        paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
+            if (self)
+                self->paintStatus(dc, rc);
+        });
         return 0;
-    }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wp);
@@ -988,6 +1059,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd && self->m_fgRetries < 25) {
                 ++self->m_fgRetries;
+                if (self->m_fgRetries == 1 && self->onLog)
+                    self->onLog(QStringLiteral("win fg grab retries begin tick=%1").arg(::GetTickCount()));
                 ::SetForegroundWindow(hwnd);
                 ::SetFocus(self->m_edit);
                 ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
@@ -1008,13 +1081,24 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self) {
             if (LOWORD(wp) == WA_ACTIVE) {
                 self->m_everActive = true;
+                if (self->onLog)
+                    self->onLog(QStringLiteral("win WA_ACTIVE tick=%1").arg(::GetTickCount()));
             } else if (LOWORD(wp) == WA_INACTIVE && self->m_everActive) {
                 // Right after a summon another app may hand the foreground
                 // straight back (it still owns foreground rights). That is a
                 // bounce, not the user clicking away — take it back instead.
                 if (::GetTickCount() - self->m_shownTick < 600) {
+                    if (self->onLog)
+                        self->onLog(QStringLiteral("win focus bounce, retrying tick=%1").arg(::GetTickCount()));
                     ::SetTimer(hwnd, kForegroundTimer, 50, nullptr);
                 } else {
+                    if (self->onLog) {
+                        HWND fg = ::GetForegroundWindow();
+                        wchar_t fgTitle[128] {};
+                        ::GetWindowTextW(fg, fgTitle, 128);
+                        self->onLog(QStringLiteral("win WA_INACTIVE -> hide; fg='%1' tick=%2")
+                            .arg(QString::fromWCharArray(fgTitle)).arg(::GetTickCount()));
+                    }
                     self->m_everActive = false;
                     self->hide();
                 }

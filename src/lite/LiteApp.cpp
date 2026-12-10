@@ -335,6 +335,7 @@ bool LiteApp::start()
     connect(&m_contentDebounce, &QTimer::timeout, this,
         [this] { doSubmitSearch(m_window ? m_window->query() : QString()); });
 
+    m_window->onLog = [this](const QString& text) { debugLog(text); };
     m_window->onQuery = [this](const QString& text) { submitSearch(text); };
     m_window->onActivate = [this](const ws::SearchResult& r) { activateResult(r); };
     m_window->onToggleContent = [this] { setContentMode(!m_contentMode); };
