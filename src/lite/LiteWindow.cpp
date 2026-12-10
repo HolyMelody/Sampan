@@ -1888,7 +1888,8 @@ void LiteWindow::chooseMenuRow(int index)
 
 void LiteWindow::paintFooterChips(HDC dc, int& x)
 {
-    if (m_footerChips.empty())
+    // The help page owns the strip: its own line of keys, not the sort chips.
+    if (m_footerChips.empty() || m_helpMode)
         return;
     ::SetBkMode(dc, TRANSPARENT);
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
