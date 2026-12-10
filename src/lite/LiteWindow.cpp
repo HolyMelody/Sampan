@@ -27,8 +27,6 @@ constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
 constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
-constexpr UINT_PTR kArmTimer = 4;
-constexpr UINT kArmMs = 4000;
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kDebounceMs = 80;
 
@@ -912,7 +910,8 @@ void LiteWindow::armDelete()
     m_deleteName = r.name.isEmpty() ? r.path : r.name;
     m_deleteArmed = true;
     invalidateStatusStrip();
-    ::SetTimer(m_frame, kArmTimer, kArmMs, nullptr);
+    // No timeout: the bar stays until Enter confirms or Esc/another action
+    // cancels — deleting is rare enough that waiting is free.
 }
 
 void LiteWindow::disarmDelete()
@@ -920,7 +919,6 @@ void LiteWindow::disarmDelete()
     if (!m_deleteArmed)
         return;
     m_deleteArmed = false;
-    ::KillTimer(m_frame, kArmTimer);
     invalidateStatusStrip();
 }
 
@@ -1338,8 +1336,6 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (wp == kDebounceTimer && self) {
             ::KillTimer(hwnd, kDebounceTimer);
             self->submitQuery();
-        } else if (wp == kArmTimer && self) {
-            self->disarmDelete();
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd && self->m_fgRetries < 25) {
