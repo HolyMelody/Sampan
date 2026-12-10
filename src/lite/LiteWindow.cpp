@@ -27,6 +27,8 @@ constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
 constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
+constexpr UINT_PTR kArmTimer = 4;
+constexpr UINT kArmMs = 4000;
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kDebounceMs = 80;
 
@@ -166,23 +168,20 @@ public:
                 return it->second.icon;
             }
         }
-        SHFILEINFOW sfi {};
-        HICON icon = nullptr;
+        // Extension-keyed icons only: SHGetFileInfo with USEFILEATTRIBUTES
+        // resolves in memory — no disk, no antivirus, safe inside WM_PAINT.
+        // Real per-file icons (exe/lnk) were dropped on purpose: they needed
+        // disk access, got blank past the prefetch cap, and cost a whole
+        // background pipeline to half-work.
         const QString name = r.name.isEmpty() ? r.path : r.name;
         const bool isDir = r.isDir;
         const QString ext = isDir ? QString() : name.mid(name.lastIndexOf(u'.') + 1).toLower();
-        const bool realPath = !isDir && (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
-            || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico");
-        if (realPath && !r.path.isEmpty()) {
-            icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(r.path), 0, &sfi,
-                sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON));
-        } else {
-            const QString probe = isDir ? QStringLiteral("folder")
-                : (ext.isEmpty() ? QStringLiteral("noext") : QStringLiteral("x.") + ext);
-            const DWORD attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
-            icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(probe), attr, &sfi,
-                sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES));
-        }
+        const QString probe = isDir ? QStringLiteral("folder")
+            : (ext.isEmpty() ? QStringLiteral("noext") : QStringLiteral("x.") + ext);
+        const DWORD attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        SHFILEINFOW sfi {};
+        const HICON icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(probe), attr, &sfi,
+            sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES));
         std::lock_guard lock(m_mutex);
         // Another thread may have filled the same key while we looked it up.
         auto [it, inserted] = m_icons.try_emplace(key.toStdWString());
@@ -196,54 +195,6 @@ public:
         it->second.lru = m_lru.insert(m_lru.end(), it->first);
         evictLocked();
         return icon;
-    }
-
-    // Cache-only probe for the paint path: a real-path miss must NEVER reach
-    // SHGetFileInfo inside WM_PAINT (disk + antivirus = the typing jank).
-    // Prefetch fills these in; a row simply draws no icon until then.
-    HICON tryGet(const ws::SearchResult& r, bool content)
-    {
-        const QString key = iconKey(r, content);
-        std::lock_guard lock(m_mutex);
-        auto it = m_icons.find(key.toStdWString());
-        if (it == m_icons.end())
-            return nullptr;
-        m_lru.splice(m_lru.end(), m_lru, it->second.lru);
-        return it->second.icon;
-    }
-
-    // Warm the cache off the paint path — but ONLY the expensive lookups:
-    // real exe/lnk paths hit disk and the antivirus. Extension-keyed icons
-    // resolve in memory and need no prefetch. Cap the batch: results stream
-    // in while typing, and an uncapped prefetch becomes a disk storm that
-    // stalls the whole UI (learned the hard way).
-    void prefetch(const QList<ws::SearchResult>& rows, bool content)
-    {
-        Q_UNUSED(content);
-        int fetched = 0;
-        for (const ws::SearchResult& r : rows) {
-            if (fetched >= 40)
-                break;
-            if (r.isDir || r.path.isEmpty())
-                continue;
-            const QString name = r.name.isEmpty() ? r.path : r.name;
-            const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
-            const bool realPath = ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
-                || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico";
-            if (!realPath)
-                continue;
-            const QString key = iconKey(r, false);
-            {
-                std::lock_guard lock(m_mutex);
-                auto it = m_icons.find(key.toStdWString());
-                if (it != m_icons.end()) {
-                    m_lru.splice(m_lru.end(), m_lru, it->second.lru);
-                    continue; // already warm
-                }
-            }
-            get(r, false);
-            ++fetched;
-        }
     }
 
     ~IconCache()
@@ -275,9 +226,6 @@ private:
             return QStringLiteral("~dir");
         const QString name = r.name.isEmpty() ? r.path : r.name;
         const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
-        if (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk" || ext == u"bat"
-            || ext == u"cmd" || ext == u"ps1" || ext == u"scr" || ext == u"ico")
-            return u'~' + r.path.toLower();
         return ext.isEmpty() ? QStringLiteral("~noext") : u'~' + ext;
     }
 
@@ -523,9 +471,17 @@ void LiteWindow::fitWindowHeight()
     RECT wr {};
     ::GetWindowRect(m_frame, &wr);
     const int w = wr.right - wr.left;
-    if (wr.bottom - wr.top != h)
-        ::SetWindowPos(m_frame, nullptr, wr.left, wr.top, w, h,
-            SWP_NOZORDER | SWP_NOACTIVATE);
+    const int current = wr.bottom - wr.top;
+    // Per-keystroke result churn must not make the window breathe: only
+    // resize on a change of at least one full row (or when results appear
+    // or vanish entirely, which changes what the strip is for).
+    const int oneRow = px(ltheme::kRowHeight, m_dpi);
+    const bool edge = (m_rows.isEmpty()) != (current <= chrome + minResults + oneRow);
+    if (std::abs(h - current) >= oneRow || (m_rows.isEmpty() && h != current) || edge) {
+        if (h != current)
+            ::SetWindowPos(m_frame, nullptr, wr.left, wr.top, w, h,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
 void LiteWindow::updateShadow()
@@ -644,8 +600,6 @@ void LiteWindow::show(const QString& query)
     ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     ::ShowWindow(m_frame, SW_SHOW);
     updateShadow(); // position + reveal the drop shadow under the frame
-    if (onLog)
-        onLog(QStringLiteral("win show tick=%1").arg(m_shownTick));
     // Take the foreground like a launcher does: plain SetForegroundWindow is
     // refused for a process that does not own the foreground, leaving the box
     // visible but inactive — untypable, and hidden by the next deactivate.
@@ -670,9 +624,8 @@ void LiteWindow::show(const QString& query)
 
 void LiteWindow::hide() noexcept
 {
+    disarmDelete();
     if (m_frame && ::IsWindowVisible(m_frame)) {
-        if (onLog)
-            onLog(QStringLiteral("win hide tick=%1 everActive=%2").arg(::GetTickCount()).arg(m_everActive));
         ::ShowWindow(m_frame, SW_HIDE);
         if (m_shadow)
             ::ShowWindow(m_shadow, SW_HIDE);
@@ -715,11 +668,11 @@ void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
     fitWindowHeight();
     ::InvalidateRect(m_results, nullptr, FALSE);
     selectionChanged();
-    prefetchIcons();
 }
 
 void LiteWindow::clearResults()
 {
+    disarmDelete();
     m_rows.clear();
     m_selected = -1;
     m_scroll = 0;
@@ -737,25 +690,24 @@ void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
     fitWindowHeight();
     // Appends only dirty the tail: rows already on screen stay put.
     invalidateRowRange(firstNew, static_cast<int>(m_rows.size()) - 1);
-    prefetchIcons();
 }
 
 void LiteWindow::setStatus(const QString& text)
 {
     m_status = text;
-    ::InvalidateRect(m_frame, nullptr, FALSE);
+    invalidateStatusStrip();
 }
 
 void LiteWindow::setModeBadge(const QString& text)
 {
     m_badge = text;
-    ::InvalidateRect(m_frame, nullptr, FALSE);
+    invalidateStatusStrip();
 }
 
 void LiteWindow::setSortLabel(const QString& text)
 {
     m_sortLabel = text;
-    ::InvalidateRect(m_frame, nullptr, FALSE);
+    invalidateStatusStrip();
 }
 
 bool LiteWindow::setHotkey(const QString& spec)
@@ -936,15 +888,40 @@ int LiteWindow::rowAt(int y) const
     return -1;
 }
 
-void LiteWindow::selectionChanged()
+void LiteWindow::invalidateStatusStrip()
 {
-    // Only the bottom strip shows the selected path — repaint just it.
     if (!m_frame)
         return;
     RECT rc {};
     ::GetClientRect(m_frame, &rc);
     rc.top = rc.bottom - px(ltheme::kStatusHeight, m_dpi);
     ::InvalidateRect(m_frame, &rc, FALSE);
+}
+
+void LiteWindow::selectionChanged()
+{
+    disarmDelete(); // a new selection must never inherit an armed delete
+    invalidateStatusStrip(); // only the bottom strip shows the selected path
+}
+
+void LiteWindow::armDelete()
+{
+    if (!onDelete || m_selected < 0 || m_selected >= m_rows.size())
+        return;
+    const ws::SearchResult& r = m_rows.at(m_selected).result;
+    m_deleteName = r.name.isEmpty() ? r.path : r.name;
+    m_deleteArmed = true;
+    invalidateStatusStrip();
+    ::SetTimer(m_frame, kArmTimer, kArmMs, nullptr);
+}
+
+void LiteWindow::disarmDelete()
+{
+    if (!m_deleteArmed)
+        return;
+    m_deleteArmed = false;
+    ::KillTimer(m_frame, kArmTimer);
+    invalidateStatusStrip();
 }
 
 void LiteWindow::invalidateRowRange(int first, int last)
@@ -970,27 +947,6 @@ void LiteWindow::invalidateRowRange(int first, int last)
     rc.bottom = std::min<LONG>(rc.bottom, bottom);
     if (rc.bottom > rc.top)
         ::InvalidateRect(m_results, &rc, FALSE);
-}
-
-void LiteWindow::prefetchIcons()
-{
-    // One prefetch at a time; the gate is a function-local so the worker
-    // never touches `this` (the window may be gone by the time it finishes).
-    static std::atomic<bool> busy {false};
-    if (busy.exchange(true))
-        return;
-    QList<ws::SearchResult> rows;
-    rows.reserve(m_rows.size());
-    for (const Row& row : m_rows)
-        rows.append(row.result);
-    const bool content = !m_rows.isEmpty() && m_rows.first().content;
-    const HWND results = m_results; // raw copy: safe to test with IsWindow later
-    std::thread([rows = std::move(rows), content, results] {
-        iconCache().prefetch(rows, content);
-        busy = false;
-        if (::IsWindow(results))
-            ::InvalidateRect(results, nullptr, FALSE); // pop the warmed icons in
-    }).detach();
 }
 
 ws::SearchResult LiteWindow::selectedResult() const
@@ -1056,9 +1012,21 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
         x += sz.cx + px(10, m_dpi);
     }
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
-    ::SetTextColor(dc, ltheme::kSub);
-    RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
-    ::DrawTextW(dc, u16(m_status), -1, &text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    if (m_deleteArmed) {
+        // The confirm bar takes the status slot, in the accent color so it
+        // reads as an action waiting for Enter — not just another message.
+        ::SetTextColor(dc, ltheme::kBadgeBg);
+        const QString confirm = QStringLiteral("将「%1」移入回收站？Enter 确认 · Esc 取消")
+            .arg(m_deleteName);
+        RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+        ::DrawTextW(dc, u16(confirm), -1, &text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    } else {
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+        ::DrawTextW(dc, u16(m_status), -1, &text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     ::SelectObject(dc, oldFont);
 
     // The selected row's path, right aligned.
@@ -1093,17 +1061,11 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             const int padX = px(ltheme::kPadX, m_dpi);
             const int iconSize = px(ltheme::kIconSize, m_dpi);
             const int iconY = top + (rh - iconSize) / 2;
+            const int textX = rc.left + padX + iconSize + px(8, m_dpi);
             const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
-            const QString ext = name.mid(name.lastIndexOf(u'.') + 1).toLower();
-            const bool realPath = !row.result.isDir
-                && (ext == u"exe" || ext == u"dll" || ext == u"msi" || ext == u"lnk"
-                    || ext == u"bat" || ext == u"cmd" || ext == u"ps1" || ext == u"scr"
-                    || ext == u"ico");
-            HICON icon = realPath ? iconCache().tryGet(row.result, row.content)
-                                  : iconCache().get(row.result, row.content);
+            const HICON icon = iconCache().get(row.result, row.content);
             if (icon)
                 ::DrawIconEx(dc, rc.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
-            const int textX = rc.left + padX + iconSize + px(8, m_dpi);
             // Text bands (px, relative to row top): name 4-23 (19px for the
             // 14px font), then 12px lines of 16px each. Two-line rows are
             // kRowHeight=48, three-line content rows kRowHeightTall=60.
@@ -1250,6 +1212,19 @@ LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 {
     LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_KEYDOWN && self) {
+        if (self->m_deleteArmed) {
+            if (wp == VK_RETURN) {
+                self->disarmDelete();
+                if (self->onDelete)
+                    self->onDelete();
+                return 0;
+            }
+            if (wp == VK_ESCAPE) {
+                self->disarmDelete();
+                return 0;
+            }
+            self->disarmDelete(); // any other key cancels, then behaves normally
+        }
         switch (wp) {
         case VK_UP: self->moveSelection(-1); return 0;
         case VK_DOWN: self->moveSelection(1); return 0;
@@ -1290,8 +1265,7 @@ LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             break;
         case 'D':
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
-                if (self->onDelete)
-                    self->onDelete();
+                self->armDelete();
                 return 0;
             }
             break;
@@ -1364,12 +1338,12 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (wp == kDebounceTimer && self) {
             ::KillTimer(hwnd, kDebounceTimer);
             self->submitQuery();
+        } else if (wp == kArmTimer && self) {
+            self->disarmDelete();
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd && self->m_fgRetries < 25) {
                 ++self->m_fgRetries;
-                if (self->m_fgRetries == 1 && self->onLog)
-                    self->onLog(QStringLiteral("win fg grab retries begin tick=%1").arg(::GetTickCount()));
                 ::SetForegroundWindow(hwnd);
                 ::SetFocus(self->m_edit);
                 ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
@@ -1390,24 +1364,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self) {
             if (LOWORD(wp) == WA_ACTIVE) {
                 self->m_everActive = true;
-                if (self->onLog)
-                    self->onLog(QStringLiteral("win WA_ACTIVE tick=%1").arg(::GetTickCount()));
             } else if (LOWORD(wp) == WA_INACTIVE && self->m_everActive) {
                 // Right after a summon another app may hand the foreground
                 // straight back (it still owns foreground rights). That is a
                 // bounce, not the user clicking away — take it back instead.
                 if (::GetTickCount() - self->m_shownTick < 600) {
-                    if (self->onLog)
-                        self->onLog(QStringLiteral("win focus bounce, retrying tick=%1").arg(::GetTickCount()));
                     ::SetTimer(hwnd, kForegroundTimer, 50, nullptr);
                 } else {
-                    if (self->onLog) {
-                        HWND fg = ::GetForegroundWindow();
-                        wchar_t fgTitle[128] {};
-                        ::GetWindowTextW(fg, fgTitle, 128);
-                        self->onLog(QStringLiteral("win WA_INACTIVE -> hide; fg='%1' tick=%2")
-                            .arg(QString::fromWCharArray(fgTitle)).arg(::GetTickCount()));
-                    }
                     self->m_everActive = false;
                     self->hide();
                 }

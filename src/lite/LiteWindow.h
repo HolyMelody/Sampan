@@ -53,8 +53,6 @@ public:
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
     std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
     std::function<void()> onHidden;
-    // Diagnostics: window lifecycle events (show/hide/focus), for the app log.
-    std::function<void(const QString&)> onLog;
 
 private:
     struct Row {
@@ -79,10 +77,13 @@ private:
     void ensureVisible(int index); // returns via m_scrollChanged
     bool m_scrollChanged = false;
     void invalidateRowRange(int first, int last); // dirty-rect: only these rows
-    void prefetchIcons(); // warm the icon cache off the paint path
+    void invalidateStatusStrip(); // the bottom bar is the only thing that changed
     int rowAt(int y) const;
     void selectionChanged();
     int rowHeight(const Row& row) const;
+    // Ctrl+D arms a confirm bar first; Enter confirms, Esc/timeout cancels.
+    void armDelete();
+    void disarmDelete();
     // Chrome: fit the window height to the result count (capped), keep the
     // drop-shadow layered window in sync, and re-apply the rounded region.
     void fitWindowHeight();
@@ -94,6 +95,8 @@ private:
     int m_hover = -1;
     int m_scroll = 0; // pixels from the top
     QString m_status;
+    bool m_deleteArmed = false; // the status strip is asking "delete X?"
+    QString m_deleteName;
     QString m_badge;
     QString m_sortLabel;
     int m_hotkeyId = 0;

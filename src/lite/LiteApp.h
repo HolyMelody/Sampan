@@ -53,6 +53,7 @@ private:
     void revealSelected();   // Explorer, item selected
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
+    void actionFailed(const QString& what, INT_PTR err); // status-bar reason, window stays
 
     // CLI queries (WinShunLite --cli): a named pipe serves them through the
     // same engine, so an AI caller pays no second index. One request at a

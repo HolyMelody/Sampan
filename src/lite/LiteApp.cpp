@@ -114,34 +114,8 @@ QString parentPathOf(const QString& path)
     return cut > 0 ? path.left(cut) : QString();
 }
 
-// Temporary diagnostics; remove before release.
-void logLine(const QString& text)
-{
-    wchar_t path[MAX_PATH] {};
-    ::GetTempPathW(MAX_PATH, path);
-    ::lstrcatW(path, L"winshunlite_app.log");
-    const std::wstring w = text.toStdWString();
-    HANDLE f = ::CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE)
-        return;
-    DWORD written = 0;
-    ::WriteFile(f, w.c_str(), static_cast<DWORD>(w.size() * sizeof(wchar_t)), &written, nullptr);
-    ::WriteFile(f, L"\r\n", 4, &written, nullptr);
-    ::CloseHandle(f);
-}
-
-void debugLog(const QString& text)
-{
-    logLine(text);
-}
-
-void installLogHandler()
-{
-    qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& msg) {
-        logLine(QStringLiteral("qt[%1] %2").arg(int(type)).arg(msg));
-    });
-}
+// Diagnostics removed for release: the log file grew unbounded and every
+// Qt warning anywhere in wscore paid a synchronous file write.
 
 const QStringList kContentExtensions {
     QStringLiteral("txt"), QStringLiteral("md"), QStringLiteral("log"), QStringLiteral("csv"),
@@ -303,7 +277,6 @@ bool LiteApp::start()
     if (!m_window->create())
         return false;
 
-    installLogHandler();
     const QString indexDir = m_settings.indexDir();
     QDir().mkpath(indexDir);
 
@@ -340,7 +313,6 @@ bool LiteApp::start()
     connect(&m_contentDebounce, &QTimer::timeout, this,
         [this] { doSubmitSearch(m_window ? m_window->query() : QString()); });
 
-    m_window->onLog = [this](const QString& text) { debugLog(text); };
     m_window->onQuery = [this](const QString& text) { submitSearch(text); };
     m_window->onActivate = [this](const ws::SearchResult& r) { activateResult(r); };
     m_window->onToggleContent = [this] { setContentMode(!m_contentMode); };
@@ -597,35 +569,67 @@ QString packagedAppUserModelId(const QString& path)
     return firstId.isEmpty() ? QString() : pfn + u'!' + firstId;
 }
 
-void LiteApp::activateResult(const ws::SearchResult& result)
+// ShellExecuteExW wrapper: 0 on success, else the SE_ERR/Win32 code.
+INT_PTR shellLaunch(const wchar_t* file, const wchar_t* params = nullptr)
 {
-    if (result.path.isEmpty())
-        return;
-    const QString aumid = packagedAppUserModelId(result.path);
-    if (!aumid.isEmpty()) {
-        const std::wstring params =
-            (QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
-        SHELLEXECUTEINFOW info {};
-        info.cbSize = sizeof info;
-        info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
-        info.lpVerb = L"open";
-        info.lpFile = L"explorer.exe";
-        info.lpParameters = params.c_str();
-        info.nShow = SW_SHOWNORMAL;
-        ::ShellExecuteExW(&info);
-        m_window->hide();
-        return;
-    }
-    // "open" on a folder opens Explorer; on a file its default program.
-    const std::wstring path = result.path.toStdWString();
     SHELLEXECUTEINFOW info {};
     info.cbSize = sizeof info;
     info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = L"open";
-    info.lpFile = path.c_str();
+    info.lpFile = file;
+    info.lpParameters = params;
     info.nShow = SW_SHOWNORMAL;
     ::ShellExecuteExW(&info);
-    m_window->hide();
+    const INT_PTR inst = reinterpret_cast<INT_PTR>(info.hInstApp);
+    if (inst > 32)
+        return 0;
+    return inst ? inst : static_cast<INT_PTR>(::GetLastError());
+}
+
+QString shellErrorText(INT_PTR code)
+{
+    switch (code) {
+    case 2: return QStringLiteral("找不到文件");
+    case 3: return QStringLiteral("找不到路径");
+    case 5: return QStringLiteral("访问被拒绝");
+    case 8: return QStringLiteral("内存不足");
+    case 26: return QStringLiteral("文件被占用");
+    case 27: return QStringLiteral("文件关联不完整");
+    case 30: return QStringLiteral("DDE 关联失败");
+    case 31: case 1155: return QStringLiteral("没有关联的打开方式");
+    case 740: return QStringLiteral("需要管理员权限");
+    case 1223: return QStringLiteral("操作已取消");
+    default: return QStringLiteral("系统错误 %1").arg(static_cast<qlonglong>(code));
+    }
+}
+
+// A failed launch keeps the box open and says why in the status strip —
+// the old "ding, then the window vanishes" hid every failure (the
+// WindowsApps exe that started this).
+void LiteApp::actionFailed(const QString& what, INT_PTR err)
+{
+    m_window->setStatus(QStringLiteral("%1失败：%2").arg(what).arg(shellErrorText(err)));
+}
+
+void LiteApp::activateResult(const ws::SearchResult& result)
+{
+    if (result.path.isEmpty())
+        return;
+    INT_PTR err = 0;
+    const QString aumid = packagedAppUserModelId(result.path);
+    if (!aumid.isEmpty()) {
+        const std::wstring params =
+            (QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
+        err = shellLaunch(L"explorer.exe", params.c_str());
+    } else {
+        // "open" on a folder opens Explorer; on a file its default program.
+        err = shellLaunch(result.path.toStdWString().c_str());
+    }
+    if (err == 0) {
+        m_window->hide();
+        return;
+    }
+    actionFailed(QStringLiteral("打开"), err);
 }
 
 void LiteApp::revealSelected()
@@ -633,14 +637,26 @@ void LiteApp::revealSelected()
     const ws::SearchResult r = m_window ? m_window->selectedResult() : ws::SearchResult {};
     if (r.path.isEmpty())
         return;
-    const std::wstring path = r.path.toStdWString();
+    // Packaged apps have no folder to reveal; the apps list is the closest.
+    if (!packagedAppUserModelId(r.path).isEmpty()) {
+        const INT_PTR err = shellLaunch(L"explorer.exe", L"shell:AppsFolder");
+        if (err == 0)
+            m_window->hide();
+        else
+            actionFailed(QStringLiteral("打开应用列表"), err);
+        return;
+    }
     // Select the item inside its parent folder (works for files and folders).
     LPITEMIDLIST pidl = nullptr;
-    if (SUCCEEDED(::SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr))) {
-        ::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+    if (SUCCEEDED(::SHParseDisplayName(r.path.toStdWString().c_str(), nullptr, &pidl, 0, nullptr))
+        && SUCCEEDED(::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0))) {
         ::CoTaskMemFree(pidl);
+        m_window->hide();
+        return;
     }
-    m_window->hide();
+    if (pidl)
+        ::CoTaskMemFree(pidl);
+    m_window->setStatus(QStringLiteral("无法定位：路径无效或没有访问权限"));
 }
 
 void LiteApp::openTerminal()
@@ -654,15 +670,11 @@ void LiteApp::openTerminal()
     // cmd /k leaves a usable prompt in the folder; works with or without
     // Windows Terminal installed.
     const std::wstring cmd = (QStringLiteral("/k cd /d \"") + dir + QStringLiteral("\"")).toStdWString();
-    SHELLEXECUTEINFOW info {};
-    info.cbSize = sizeof info;
-    info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = L"open";
-    info.lpFile = L"cmd.exe";
-    info.lpParameters = cmd.c_str();
-    info.nShow = SW_SHOWNORMAL;
-    ::ShellExecuteExW(&info);
-    m_window->hide();
+    const INT_PTR err = shellLaunch(L"cmd.exe", cmd.c_str());
+    if (err == 0)
+        m_window->hide();
+    else
+        actionFailed(QStringLiteral("打开终端"), err);
 }
 
 void LiteApp::deleteSelected()
@@ -672,13 +684,20 @@ void LiteApp::deleteSelected()
         return;
     // Recycle Bin, not a hard delete: FOF_ALLOWUNDO keeps it recoverable and
     // FOF_NOCONFIRMATION|FOF_SILENT skip the dialogs (the bin is the safety).
+    // SHFileOperation wants directories with a trailing backslash.
     std::wstring from = r.path.toStdWString();
+    if (r.isDir)
+        from.push_back(L'\\');
     from.push_back(L'\0');
     SHFILEOPSTRUCTW op {};
     op.wFunc = FO_DELETE;
     op.pFrom = from.c_str();
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    ::SHFileOperationW(&op);
+    const int rc = ::SHFileOperationW(&op);
+    if (rc != 0) {
+        m_window->setStatus(QStringLiteral("删除失败：系统错误 %1").arg(rc));
+        return;
+    }
     // The index watcher will drop the row; re-running the query refreshes now.
     resubmit();
 }
@@ -775,7 +794,6 @@ void LiteApp::startCliServer()
     // stop touching members, and Qt drops posted events for the dead object.
     std::thread([this] { cliAcceptLoop(); }).detach();
     connect(&m_cliTimeout, &QTimer::timeout, this, [this] { finishCliRequest(false); });
-    debugLog(QStringLiteral("cli pipe listening"));
 }
 
 void LiteApp::cliAcceptLoop()
@@ -911,8 +929,6 @@ void LiteApp::pumpCliRequests()
     m_cliActive = std::move(req);
     m_cliTimeout.setSingleShot(true);
     m_cliTimeout.start(m_cliActive->content ? 300000 : 90000);
-    debugLog(QStringLiteral("cli submit id=%1 text='%2' content=%3")
-        .arg(m_cliActive->requestId).arg(m_cliActive->text).arg(m_cliActive->content));
 }
 
 void LiteApp::finishCliRequest(bool completed)
