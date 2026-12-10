@@ -271,7 +271,51 @@ Qt 事件派发分别计时，一次复现就能指认。
 整窗重画仍是 5 ms 量级；呼出时多一次类型条的重绘，不引入新的抓屏或 shell 调用。
 真正的成本只有一条——类型条占了 30 px，结果区少显示半行。
 
-## 十四、还没做
+## 十四、真毛玻璃（DWM 实时背景材质）
 
-- 真毛玻璃（DWM 实时背景材质）：四档降级链、上线自检、粘性降级、用户总闸，
-  以及必须先做的阴影环化与圆角处理
+窗口背景不再只有"抓屏烘一张位图"这一档，而是四档降级链，按机器能力从上往下取
+第一个能用的：
+
+| 档 | 条件 | 实现 |
+|---|---|---|
+| 1 系统材质 | Win11 22621+，DWM 合成开启 | `DWMWA_SYSTEMBACKDROP_TYPE` = `DWMSBT_TRANSIENTWINDOW` |
+| 2 亚克力 | Win10 1803+，DWM 合成开启 | `SetWindowCompositionAttribute` + `ACCENT_ENABLE_ACRYLICBLURBEHIND` |
+| 3 抓屏材质 | 以上都不行 | 抓四分之一屏、模糊两遍、盖一层白纱，再放大绘制 |
+| 0 纯色 | 远控会话 / 无 DWM / 高对比度 / 用户关掉材质 | 原来的不透明底 |
+
+- 版本判定用 `RtlGetVersion`（`GetVersionEx` 会被兼容层骗），阈值
+  `kBuildWin10_1803 = 17134`、`kBuildWin11_22H2 = 22621`。
+- 第 1、2 档是 DWM 直接在窗口底下合成，**绘制层必须交预乘 alpha**：GDI 写出来的
+  alpha 是 0，`fixAlphaForMaterial` 把整块改成 `a = 255`、颜色不动（预乘下
+  白纱本身已是不透明），只扫脏矩形，不全窗遍历。
+- 上线 120 ms 自检（`kMaterialCheckTimer`）：抓一次屏幕和窗口比，全黑
+  （`mean<12 && var<100`）或与背景平均差 `<8`（几乎全透）即判这一档不可用，
+  连续两次就 `m_materialBanned = true`，本次运行不再尝试，回落到抓屏材质。
+- `WM_DWMCOMPOSITIONCHANGED / WM_THEMECHANGED / WM_DISPLAYCHANGE /
+  WM_WTSSESSION_CHANGE` 都会重探一次，远控进来就把材质摘掉，退出远控再装回来。
+- 托盘右键多一项 `窗口材质：自动 / 磨砂 / 关闭`，存 `Window/BackdropMode`；
+  "磨砂"强制走第 3 档，"关闭"走第 0 档，都给用户一条退路。
+- 阴影跟着改：材质模式下窗口边缘若还是整块填满的方角阴影，会在窗口四周漏出
+  四条硬边，所以 `ShadowShape::alpha()` 在 `d <= 0`（落在窗口内部）处直接返回 0，
+  阴影成环。这一处改动同时覆盖快路径与 `fillShadowAlphaReference`，两条路径
+  逐字节一致的老约束还在。
+
+性能：材质模式下 `WM_PAINT` 只把缓存好的那张表面贴上去，`g_materialSurface`
+（HDC/HBITMAP/像素指针）按尺寸复用，尺寸不变就不重建——早先每帧 `CreateDIBSection`
+一张 1.7 MB 位图，1 ms 起步且不断抖动；材质装成功后立刻 `releaseBackdrop()`
+把不再使用的烘屏位图放掉，省掉常驻的两三兆。整窗重画仍在 5 ms 量级，
+探针标签沿用 `paint.*`，材质抓屏与模糊分别记 `glass.capture / glass.blur /
+glass.upscale`。
+
+一个必须知道的坑：**系统"透明效果"关掉时（`EnableTransparency = 0`），
+`probeTier()` 返回 0，真材质永远不启用**，看起来像"功能没做"。这是有意的——
+用户关掉透明效果就是不想看半透明。开发验证时设 `WINSHUNLITE_MATERIAL_FORCE=1`
+可以跳过这道门槛（远控与无 DWM 仍然拒绝），配合 `WINSHUNLITE_MATERIAL_DEBUG=1`
+把每次装/自检结果写进 `%TEMP%\winshunlite_material.log`。
+
+## 十五、还没做
+
+- 类型条上的每格计数（上游 chip 带数字），评估后先不做：每次结果变化要重算
+  十组扩展名的命中数，代价换不来多少信息。
+- 材质档在真·启用透明效果的系统上的观感复核（本机 `EnableTransparency = 0`，
+  只能用强制开关验绘制路径，验不了 DWM 的最终合成效果）。

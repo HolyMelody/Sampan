@@ -7,9 +7,9 @@ qt_add_executable(WinShunLite WIN32
     LiteApp.h LiteApp.cpp
     LiteSettings.h LiteSettings.cpp
     LiteQuery.h LiteQuery.cpp
-    LiteWindow.h LiteWindow.cpp LiteTheme.h
+    LiteWindow.h LiteWindow.cpp LiteTheme.h LiteBackdrop.h LiteBackdrop.cpp
     LiteInlineEdit.h LiteInlineEdit.cpp)
-target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32) # msimg32: TransparentBlt for the baked help page
+target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32 dwmapi) # msimg32: TransparentBlt for the baked help page; dwmapi: the real material
 target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON)
 

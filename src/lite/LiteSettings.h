@@ -21,6 +21,10 @@ public:
     // FuzzyMode name for SearchEngine::Request::fuzzyMode ("off"/"fallback"/"on").
     QString fuzzyMode() const;
 
+    // 窗口材质总闸: 0 自动 / 1 磨砂(抓屏材质) / 2 关闭(纯色). Tray menu writes.
+    int backdropMode() const;
+    void setBackdropMode(int mode);
+
     QString dataDir() const { return m_dir; }
     QString indexDir() const { return m_dir + QStringLiteral("/index"); }
 

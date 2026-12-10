@@ -191,6 +191,39 @@ start"，退出码 `-1073741515`（0xC0000135，DLL 未找到）。先
 "启动前后 pid 差集"，别再依赖 `ExecutablePath`（这台机器上提权进程与普通
 进程的 `ExecutablePath` 都可能读成空）。
 
+## 真毛玻璃（2026-12-10 第五轮，从 Devin 的 `feat/acrylic` 合进来）
+
+**一、GDI 画出来的位图没有 alpha。** 材质档靠 DWM 在窗口下面合成，背景必须交
+预乘 alpha：`CreateDIBSection` 的像素在 GDI 绘制后 alpha 全是 0，直接
+`UpdateLayeredWindow`/`DwmExtendFrameIntoClientArea` 的结果是整窗不可见或整窗纯黑。
+`fixAlphaForMaterial(bits, w, dirty)` 把脏矩形范围内的 alpha 改写成 255
+（白纱本来就有不透明底，颜色不动），**必须只扫脏矩形**——全窗 43 万像素逐点写
+在每次重画里都是白烧的毫秒。
+
+**二、材质模式不要每帧新建 DIB。** 早先每帧 `CreateDIBSection` 一张 1.7 MB 位图，
+1 ms 起步还带内存抖动。现在 `g_materialSurface` 缓存 HDC/HBITMAP/像素指针，
+尺寸变了才重建（`releaseMaterialSurface()` 负责放），和 `paintBuffered` 的后缓冲
+同一个思路。**新加缓冲一律沿用"按尺寸复用"，不要在绘制路径里分配大对象。**
+
+**三、`EnableTransparency = 0` 时材质永不启用，不是 bug。** `probeTier()` 会看
+系统"透明效果"开关（用户关掉就是不想看半透明），本机正是关着的，所以正常启动
+拿到的是第 0 档纯色。验绘制路径要 `WINSHUNLITE_MATERIAL_FORCE=1`；这个开关
+只跳过透明效果门槛，远控会话与无 DWM 仍然拒绝，不要把它做成"随时强制开"。
+
+**四、材质装成功之后要把烘好的抓屏位图放掉。** `releaseBackdrop()` 在
+`refreshMaterial()` 里紧跟成功分支，不然后台常驻两三兆——抓屏材质和 DWM 材质
+二选一，两套都留着纯属浪费。同理 `WM_DPICHANGED` 必须调 `refreshMaterial()`
+而不是 `sampleBackdrop()`，否则换了缩放比例后仍停在旧材质的观感上。
+
+**五、上线自检要能自己摘掉自己。** 120 ms 后抓一次屏幕和窗口比：全黑
+（`mean<12 && var<100`）或与背景平均差 `<8`（几乎全透）判这一档不可用，连续两次
+`m_materialBanned = true`，本次运行不再尝试。别把自检写成"只记日志"——
+DWM 在远控/虚拟机里会把亚克力渲染成近实心，用户看到的就是一块灰板。
+
+**六、启动路径上不要重复装材质。** `LiteApp::start()` 会先把保存的
+`BackdropMode` 递进来，紧接着第一次 `show()` 又装一遍，等于多抓一次屏（约 30 ms）
+加一次自检。`setBackdropMode` 在值没变时直接 return，把这件事留给 `show()`。
+
 ## 功能契约（用户已验收，别改行为）
 
 - `?`/`？` 开头 = 帮助页（`m_helpMode`），不提交引擎；

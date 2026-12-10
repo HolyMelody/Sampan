@@ -54,3 +54,14 @@ QString LiteSettings::fuzzyMode() const
 {
     return m_settings.value(QStringLiteral("Search/FuzzyMode"), QStringLiteral("fallback")).toString();
 }
+
+int LiteSettings::backdropMode() const
+{
+    return static_cast<int>(std::clamp<qlonglong>(
+        m_settings.value(QStringLiteral("Window/BackdropMode"), 0).toLongLong(), 0, 2));
+}
+
+void LiteSettings::setBackdropMode(int mode)
+{
+    m_settings.setValue(QStringLiteral("Window/BackdropMode"), std::clamp(mode, 0, 2));
+}

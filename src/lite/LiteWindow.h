@@ -3,6 +3,7 @@
 #include "SearchTypes.h"
 #include "LiteTheme.h"
 #include "LiteInlineEdit.h"
+#include "LiteBackdrop.h"
 
 #include <QList>
 #include <QString>
@@ -57,6 +58,10 @@ public:
     // the owner's: it reads this when it submits.
     int typeChip() const noexcept { return m_typeChip; }
     void setTypeChip(int chip);
+    // 窗口材质总闸: 0 自动 / 1 磨砂(抓屏材质) / 2 关闭(纯色 #F5F5F7).
+    // The app owns persistence; the window only applies it.
+    void setBackdropMode(int mode);
+    int backdropMode() const { return m_backdropMode; }
     // The highlighted row's result (empty path when nothing is selected).
     ws::SearchResult selectedResult() const;
 
@@ -71,6 +76,7 @@ public:
     std::function<void(int)> onTypeChip; // a chip of the type strip was clicked
     std::function<void()> onHidden;
     std::function<void()> onQuit; // tray menu "退出"
+    std::function<void(int)> onBackdropMode; // tray menu picked a material mode
 
 private:
     struct Row {
@@ -86,6 +92,22 @@ private:
     // P4.2-A: sample + blur + veil what sits behind the box, once per show.
     void sampleBackdrop();
     void releaseBackdrop();
+    // Real DWM material (LiteBackdrop): resolve the four-tier chain, apply
+    // it while hidden, verify it after show, degrade on failure.
+    struct QuarterBackdrop {
+        std::vector<BYTE> px; // top-down BGRA at quarter resolution
+        int w = 0, h = 0;
+        bool ok = false;
+    };
+    QuarterBackdrop grabQuarterBackdrop();
+    void bakeQuarterBackdrop(const QuarterBackdrop& q, int veil);
+    litebackdrop::Tier resolveMaterialWant(); // caches the probe (mutable state)
+    void refreshMaterial();
+    void runMaterialCheck();
+    void fixAlphaForMaterial(BYTE* bits, int w, const RECT& dirty);
+    void ensureVeilBrush();
+    void releaseVeilBrush();
+    void onEnvironmentChange(); // re-probe on DWM/theme/display/session msgs
     void paintStatus(HDC dc, const RECT& rc);
     // The type strip: chips drawn once per change, never per frame.
     void paintTypeStrip(HDC dc);
@@ -205,4 +227,16 @@ private:
     bool m_regexMode = false; // Ctrl+R: every word of the query is a regex
     int m_typeChip = -1; // the type strip's choice: -1 none, -2 folders, else a kind
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
+
+    // Material state. m_materialTier is the tier actually applied to the
+    // frame (Tier::None = the baked/solid path owns the background).
+    int m_backdropMode = 0; // 0 auto / 1 frosted / 2 off (see setBackdropMode)
+    litebackdrop::Tier m_materialTier = litebackdrop::Tier::None;
+    litebackdrop::Tier m_probeTier = litebackdrop::Tier::None;
+    bool m_probeValid = false;
+    bool m_materialBanned = false; // two consecutive self-check fails: give up for good
+    int m_materialFails = 0;
+    QuarterBackdrop m_checkBackdrop; // pre-show capture for the self-check + bake
+    HBRUSH m_brushVeil = nullptr;     // 8x8 pattern brush, premultiplied veil pixels
+    static constexpr UINT_PTR kMaterialCheckTimer = 5;
 };

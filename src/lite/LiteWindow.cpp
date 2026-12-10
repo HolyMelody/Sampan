@@ -27,6 +27,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <QByteArray>
+#include <QDateTime>
 #include <QStringList>
 
 namespace {
@@ -196,6 +198,7 @@ const std::vector<HelpSection>& helpSections()
             {L"Ctrl+F9", L"从任何地方呼出"},
             {L"点窗外", L"收起窗口"},
             {L"托盘图标", L"单击呼出 · 右键菜单"},
+            {L"窗口材质", L"托盘右键：自动 / 磨砂 / 关闭"},
         }},
         {L"搜索", {
             {L"直接输入", L"按名称匹配，支持拼音与简拼"},
@@ -256,6 +259,30 @@ void drawFittedText(HDC dc, const QString& text, const RECT& rc, UINT flags)
     }
     RECT clipped = rc;
     ::DrawTextW(dc, u16(text), len, &clipped, flags);
+}
+
+// Material diagnostics, only when WINSHUNLITE_MATERIAL_DEBUG is set: one
+// appended line per event in %TEMP%\winshunlite_material.log. Verification
+// aid for the real-material path; costs nothing when unset.
+void debugMaterial(const QString& line)
+{
+    wchar_t env[8] {};
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_MATERIAL_DEBUG", env, 8) == 0)
+        return;
+    wchar_t temp[MAX_PATH] {};
+    const DWORD n = ::GetTempPathW(MAX_PATH, temp);
+    if (!n || n >= MAX_PATH)
+        return;
+    const QString path = QString::fromWCharArray(temp) + QStringLiteral("winshunlite_material.log");
+    const QByteArray utf8 = QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8()
+        + " " + line.toUtf8() + "\n";
+    if (HANDLE f = ::CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), FILE_APPEND_DATA,
+            FILE_SHARE_READ, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        f != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        ::WriteFile(f, utf8.constData(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+        ::CloseHandle(f);
+    }
 }
 
 struct HotkeySpec {
@@ -403,6 +430,82 @@ void paintBuffered(HWND hwnd, Draw&& draw)
     // Present only what Windows asked for.
     ::BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
         g_paintSurface.dc, dirty.left, dirty.top, SRCCOPY);
+    ::EndPaint(hwnd, &ps);
+}
+
+// Real-material mode: the memory DC is a 32bpp DIB section, because a
+// compatible bitmap has no defined alpha and the BitBlt into the window
+// surface must carry premultiplied alpha for DWM to composite it. GDI
+// writes alpha 0 wherever it touches, so after all drawing fixAlpha
+// rewrites the alpha channel: veil pixels keep their translucency, every
+// content pixel becomes opaque.
+//
+// The DIB is kept between paints, exactly like the opaque path's back
+// buffer: creating a 720x600 section costs a fresh 1.7 MB allocation plus
+// the zeroing GDI does on it, and a keystroke paints several times. Only a
+// size change rebuilds it, and the alpha repair only walks the rect that
+// will be blitted.
+struct MaterialSurface {
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    BYTE* bits = nullptr;
+    int w = 0;
+    int h = 0;
+};
+MaterialSurface g_materialSurface;
+
+void releaseMaterialSurface()
+{
+    if (!g_materialSurface.dc)
+        return;
+    ::SelectObject(g_materialSurface.dc, g_materialSurface.old);
+    ::DeleteObject(g_materialSurface.bmp);
+    ::DeleteDC(g_materialSurface.dc);
+    g_materialSurface = MaterialSurface {};
+}
+
+template <typename Draw, typename FixAlpha>
+void paintBufferedMaterial(HWND hwnd, Draw&& draw, FixAlpha&& fixAlpha)
+{
+    lprobe::Scope probe("paint");
+    PAINTSTRUCT ps;
+    HDC dc = ::BeginPaint(hwnd, &ps);
+    RECT rc {};
+    ::GetClientRect(hwnd, &rc);
+    RECT dirty = ps.rcPaint;
+    if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+        dirty = rc;
+    if (!g_materialSurface.dc || g_materialSurface.w != rc.right || g_materialSurface.h != rc.bottom) {
+        releaseMaterialSurface();
+        BITMAPINFO bmi {};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = rc.right - rc.left;
+        bmi.bmiHeader.biHeight = -(rc.bottom - rc.top); // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        g_materialSurface.bmp = ::CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        g_materialSurface.dc = g_materialSurface.bmp ? ::CreateCompatibleDC(dc) : nullptr;
+        if (g_materialSurface.dc && bits) {
+            g_materialSurface.old = ::SelectObject(g_materialSurface.dc, g_materialSurface.bmp);
+            g_materialSurface.bits = static_cast<BYTE*>(bits);
+            g_materialSurface.w = rc.right;
+            g_materialSurface.h = rc.bottom;
+        } else {
+            releaseMaterialSurface();
+        }
+    }
+    if (!g_materialSurface.dc) { // no DIB: paint straight through, alpha degraded
+        draw(dc, rc, dirty);
+        ::EndPaint(hwnd, &ps);
+        return;
+    }
+    draw(g_materialSurface.dc, rc, dirty);
+    fixAlpha(g_materialSurface.bits, rc.right - rc.left, dirty);
+    ::BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
+        g_materialSurface.dc, dirty.left, dirty.top, SRCCOPY);
     ::EndPaint(hwnd, &ps);
 }
 
@@ -710,6 +813,7 @@ LiteWindow::LiteWindow() = default;
 LiteWindow::~LiteWindow()
 {
     releaseBackdrop();
+    releaseVeilBrush();
     if (m_kbHook) {
         ::UnhookWindowsHookEx(m_kbHook);
         g_doubleTapTarget = nullptr;
@@ -829,6 +933,16 @@ void LiteWindow::showTrayMenu()
         return;
     ::AppendMenuW(menu, MF_STRING, 1, L"显示搜索框");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // 窗口材质: 自动 = DWM 真材质优先、抓屏兜底; 磨砂 = 只用抓屏材质;
+    // 关闭 = 纯色 #F5F5F7。当前项打勾。
+    ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"窗口材质");
+    static const struct { UINT id; const wchar_t* label; } kModes[] = {
+        {10, L"自动"}, {11, L"磨砂"}, {12, L"关闭"},
+    };
+    for (const auto& m : kModes)
+        ::AppendMenuW(menu, MF_STRING | (m.id - 10 == static_cast<UINT>(m_backdropMode) ? MF_CHECKED : 0),
+            m.id, m.label);
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, 2, L"退出 WinShunLite");
     POINT pt {};
     ::GetCursorPos(&pt);
@@ -837,6 +951,13 @@ void LiteWindow::showTrayMenu()
     ::DestroyMenu(menu);
     if (cmd == 1) {
         show();
+    } else if (cmd >= 10 && cmd <= 12) {
+        const int mode = cmd - 10;
+        if (mode != m_backdropMode) {
+            setBackdropMode(mode);
+            if (onBackdropMode)
+                onBackdropMode(mode);
+        }
     } else if (cmd == 2 && onQuit) {
         onQuit();
     }
@@ -972,6 +1093,11 @@ struct ShadowShape {
         // Not `far`: windows.h still has that as an empty macro.
         const float outer = qx > py ? qx : py;
         const float d = std::sqrt(ox * ox + oy * oy) + (outer < 0 ? outer : 0.0f) - radius;
+        // Ring only: inside the window silhouette the shadow must be fully
+        // transparent. The box used to be opaque, so a solid peak there was
+        // invisible; with a real material it would gray the whole window.
+        if (d <= 0.0f)
+            return 0;
         float t = 1.0f - d / fade;
         t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
         const float a = peak * t * t * (3.0f - 2.0f * t); // smoothstep falloff
@@ -1157,7 +1283,7 @@ void LiteWindow::show(const QString& query)
     const int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
     const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 8;
     ::SetWindowPos(m_frame, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-    sampleBackdrop(); // photograph the desktop before we cover it
+    refreshMaterial(); // real DWM material, or the baked screenshot fallback
     ::ShowWindow(m_frame, SW_SHOW);
     updateShadow(); // position + reveal the drop shadow under the frame
     // Take the foreground like a launcher does: plain SetForegroundWindow is
@@ -1219,6 +1345,7 @@ void LiteWindow::hide() noexcept
         ::KillTimer(m_frame, kOutsideTimer);
         ::KillTimer(m_frame, kScrollTimer);
         ::KillTimer(m_frame, kForegroundTimer);
+        ::KillTimer(m_frame, kMaterialCheckTimer);
         setRawMouseSink(m_frame, false);
         m_clickDown = false;
         m_helpTarget = m_helpScroll;
@@ -1731,28 +1858,81 @@ void LiteWindow::releaseBackdrop()
     m_glassH = 0;
 }
 
-// P4.2-A: one mugshot of the desktop behind the box, blurred and veiled, baked
-// into a bitmap at (hidden) show time. Painting is then a single SRCCOPY per
-// dirty rect, so the material costs nothing per frame and nothing per keystroke.
-void LiteWindow::sampleBackdrop()
+// One screen read-back at quarter resolution: what sits behind the box,
+// before we cover it. Shared by the baked material (sampleBackdrop) and
+// the real-material self-check, which needs the same picture to compare
+// against once the window is up.
+LiteWindow::QuarterBackdrop LiteWindow::grabQuarterBackdrop()
 {
-    lprobe::Scope glassProbe("glass");
-    releaseBackdrop();
+    QuarterBackdrop q;
     if (!m_frame || ::IsWindowVisible(m_frame))
-        return; // a visible box would photograph itself
-
-    wchar_t env[16] {};
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
-        return; // material off: keep the solid #F5F5F7
-    int veil = 72; // 0 = raw backdrop, 100 = flat white
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
-        veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
+        return q; // a visible box would photograph itself
 
     RECT wr {};
     ::GetWindowRect(m_frame, &wr);
     const int w = wr.right - wr.left;
     const int h = px(ltheme::kWindowMaxHeight, m_dpi); // tallest the box can get
     if (w <= 1 || h <= 1)
+        return q;
+
+    BITMAPINFO bmi {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    const int sw = std::max(1, w / 4);
+    const int sh = std::max(1, h / 4);
+    bmi.bmiHeader.biWidth = sw;
+    bmi.bmiHeader.biHeight = -sh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC screen = ::GetDC(nullptr);
+    if (!screen)
+        return q;
+    void* bits = nullptr;
+    HBITMAP bmp = ::CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HDC dc = bmp ? ::CreateCompatibleDC(screen) : nullptr;
+    bool ok = dc && bits;
+    HGDIOBJ old = nullptr;
+    if (ok) {
+        old = ::SelectObject(dc, bmp);
+        // Nearest-neighbour, not HALFTONE: the readback is the expensive part and
+        // HALFTONE here cost 26 ms against 5 ms. Two box passes smear the result
+        // anyway, so the filtering bought nothing anyone can see under the veil.
+        ::SetStretchBltMode(dc, COLORONCOLOR);
+        // A locked session, a DRM surface or a remote desktop gives nothing
+        // back here; the box then keeps its flat #F5F5F7 and looks intentional.
+        lprobe::Scope cap("glass.capture");
+        ok = ::StretchBlt(dc, 0, 0, sw, sh, screen, wr.left, wr.top, w, h, SRCCOPY) != FALSE;
+    }
+    ::ReleaseDC(nullptr, screen);
+    if (ok) {
+        const auto* p = static_cast<const BYTE*>(bits);
+        q.px.assign(p, p + static_cast<size_t>(sw) * sh * 4);
+        q.w = sw;
+        q.h = sh;
+        q.ok = true;
+    }
+    if (dc) {
+        ::SelectObject(dc, old);
+        ::DeleteDC(dc);
+    }
+    if (bmp)
+        ::DeleteObject(bmp);
+    return q;
+}
+
+// Blur + veil + upscale a quarter-res capture into the full-size material
+// bitmap paintBackground blits. No screen read here, so it also serves the
+// self-check's fallback: the pre-show capture is still good.
+void LiteWindow::bakeQuarterBackdrop(const QuarterBackdrop& q, int veil)
+{
+    if (!q.ok || !m_frame)
+        return;
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int h = px(ltheme::kWindowMaxHeight, m_dpi);
+    if (w <= 1 || h <= 1 || q.w <= 0 || q.h <= 0)
         return;
 
     BITMAPINFO bmi {};
@@ -1763,45 +1943,38 @@ void LiteWindow::sampleBackdrop()
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    HDC screen = ::GetDC(nullptr);
-    if (!screen)
+    // Stage the quarter-res capture in its own DC so the blur reads pixels,
+    // not file state.
+    BITMAPINFO qbi = bmi;
+    qbi.bmiHeader.biWidth = q.w;
+    qbi.bmiHeader.biHeight = -q.h;
+    void* qbits = nullptr;
+    HDC refDc = ::GetDC(nullptr);
+    HBITMAP qbmp = refDc ? ::CreateDIBSection(refDc, &qbi, DIB_RGB_COLORS, &qbits, nullptr, 0) : nullptr;
+    HDC qdc = qbmp ? ::CreateCompatibleDC(refDc) : nullptr;
+    if (refDc)
+        ::ReleaseDC(nullptr, refDc);
+    if (!qdc || !qbits) {
+        if (qbmp)
+            ::DeleteObject(qbmp);
+        if (qdc)
+            ::DeleteDC(qdc);
         return;
-
-    // Capture and downsample in one stretch: the readback is the expensive part,
-    // so there is no point staging a full-size copy just to shrink it afterwards.
-    // HALFTONE here cost 26 ms against 5 ms for a plain nearest sample — and the
-    // result is smeared by two box passes anyway, so the filtering bought
-    // nothing but aliasing-free pixels nobody can see behind a 72 % veil.
-    const int sw = std::max(1, w / 4);
-    const int sh = std::max(1, h / 4);
-    BITMAPINFO blurBi = bmi;
-    blurBi.bmiHeader.biWidth = sw;
-    blurBi.bmiHeader.biHeight = -sh;
-    void* blurBits = nullptr;
-    HBITMAP blurBmp = ::CreateDIBSection(screen, &blurBi, DIB_RGB_COLORS, &blurBits, nullptr, 0);
-    HDC blurDc = blurBmp ? ::CreateCompatibleDC(screen) : nullptr;
-    bool ok = blurBmp && blurDc && blurBits;
-    HGDIOBJ blurOld = nullptr;
-    if (ok) {
-        blurOld = ::SelectObject(blurDc, blurBmp);
-        ::SetStretchBltMode(blurDc, COLORONCOLOR);
-        // A locked session, a DRM surface or a remote desktop gives nothing
-        // back here; the box then keeps its flat #F5F5F7 and looks intentional.
-        lprobe::Scope cap("glass.capture");
-        ok = ::StretchBlt(blurDc, 0, 0, sw, sh, screen, wr.left, wr.top, w, h, SRCCOPY) != FALSE;
     }
-    ::ReleaseDC(nullptr, screen);
-    if (ok) {
+    HGDIOBJ qold = ::SelectObject(qdc, qbmp);
+    std::memcpy(qbits, q.px.data(), q.px.size());
+
+    auto* sp = static_cast<BYTE*>(qbits);
+    {
         lprobe::Scope bl("glass.blur");
-        auto* sp = static_cast<BYTE*>(blurBits);
-        blurBox(sp, sw, sh, 3);
-        blurBox(sp, sw, sh, 3);
-        veilWhite(sp, sw, sh, veil);
+        blurBox(sp, q.w, q.h, 3);
+        blurBox(sp, q.w, q.h, 3);
+        veilWhite(sp, q.w, q.h, veil);
     }
 
     void* glassBits = nullptr;
-    HBITMAP glass = ok ? ::CreateDIBSection(blurDc, &bmi, DIB_RGB_COLORS, &glassBits, nullptr, 0) : nullptr;
-    HDC glassDc = glass ? ::CreateCompatibleDC(blurDc) : nullptr;
+    HBITMAP glass = ::CreateDIBSection(qdc, &bmi, DIB_RGB_COLORS, &glassBits, nullptr, 0);
+    HDC glassDc = glass ? ::CreateCompatibleDC(qdc) : nullptr;
     HGDIOBJ glassOld = nullptr;
     if (glass && glassDc) {
         glassOld = ::SelectObject(glassDc, glass);
@@ -1809,7 +1982,7 @@ void LiteWindow::sampleBackdrop()
         bool upOk = false;
         {
             lprobe::Scope up("glass.upscale");
-            upOk = ::StretchBlt(glassDc, 0, 0, w, h, blurDc, 0, 0, sw, sh, SRCCOPY) != FALSE;
+            upOk = ::StretchBlt(glassDc, 0, 0, w, h, qdc, 0, 0, q.w, q.h, SRCCOPY) != FALSE;
         }
         if (upOk) {
             m_glassDc = glassDc;
@@ -1825,17 +1998,264 @@ void LiteWindow::sampleBackdrop()
     } else if (glass) {
         ::DeleteObject(glass);
     }
+    ::SelectObject(qdc, qold);
+    ::DeleteDC(qdc);
+    ::DeleteObject(qbmp);
+}
 
-    if (blurDc) {
-        ::SelectObject(blurDc, blurOld);
-        ::DeleteDC(blurDc);
+// P4.2-A: one mugshot of the desktop behind the box, blurred and veiled, baked
+// into a bitmap. Painting is then a single SRCCOPY per dirty rect, so the
+// material costs nothing per frame and nothing per keystroke.
+void LiteWindow::sampleBackdrop()
+{
+    releaseBackdrop();
+    if (!m_frame || ::IsWindowVisible(m_frame))
+        return; // a visible box would photograph itself
+
+    wchar_t env[16] {};
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
+        return; // material off: keep the solid #F5F5F7
+    int veil = 72; // 0 = raw backdrop, 100 = flat white
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
+        veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
+
+    bakeQuarterBackdrop(grabQuarterBackdrop(), veil);
+}
+
+// ---- real DWM material ---------------------------------------------------
+
+litebackdrop::Tier LiteWindow::resolveMaterialWant()
+{
+    if (m_materialBanned || m_backdropMode == 2)
+        return litebackdrop::Tier::None;
+    // WINSHUNLITE_GLASS=0 stays the dev escape hatch: no material at all.
+    wchar_t env[16] {};
+    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
+        return litebackdrop::Tier::None;
+    if (m_backdropMode == 1)
+        return litebackdrop::Tier::None; // 磨砂: the baked capture only
+    if (!m_probeValid) {
+        m_probeTier = litebackdrop::probeTier();
+        m_probeValid = true;
     }
-    if (blurBmp)
-        ::DeleteObject(blurBmp);
+    return m_probeTier;
+}
+
+// Called before every show (window hidden) and when the tray setting
+// changes. Applies the best tier the OS offers; the baked material is only
+// sampled when no real material took the window.
+void LiteWindow::refreshMaterial()
+{
+    if (!m_frame)
+        return;
+    const litebackdrop::Tier want = resolveMaterialWant();
+    m_materialTier = litebackdrop::Tier::None;
+    if (want != litebackdrop::Tier::None) {
+        m_materialTier = litebackdrop::apply(m_frame, want);
+        if (m_materialTier != litebackdrop::Tier::None) {
+            // The baked capture is not drawn in this mode; keeping it would hold
+            // a full-size bitmap (about 2 MB) for nothing.
+            releaseBackdrop();
+            ensureVeilBrush();
+            // The backdrop the window is about to cover: the self-check
+            // compares against it, and a failed check bakes it into the
+            // fallback material without a second screen read.
+            m_checkBackdrop = grabQuarterBackdrop();
+            debugMaterial(QStringLiteral("material applied tier=%1")
+                .arg(static_cast<int>(m_materialTier)));
+        }
+    }
+    if (m_materialTier == litebackdrop::Tier::None) {
+        litebackdrop::apply(m_frame, litebackdrop::Tier::None);
+        debugMaterial(QStringLiteral("material none (mode=%1 want=%2)")
+            .arg(m_backdropMode).arg(static_cast<int>(want)));
+        sampleBackdrop();
+    }
+    if (::IsWindowVisible(m_frame))
+        ::InvalidateRect(m_frame, nullptr, FALSE);
+    if (m_materialTier != litebackdrop::Tier::None)
+        ::SetTimer(m_frame, kMaterialCheckTimer, 120, nullptr);
+}
+
+void LiteWindow::setBackdropMode(int mode)
+{
+    const int previous = m_backdropMode;
+    m_backdropMode = std::clamp(mode, 0, 2);
+    // Startup passes the saved value in before the first show, and that show
+    // applies it anyway: refreshing here would pay a screen capture for nothing.
+    if (previous == m_backdropMode)
+        return;
+    refreshMaterial();
+}
+
+// Post-show verification, ~120 ms after the material had time to composite.
+// The window is captured through the screen DC — what DWM actually put on
+// the desktop, not what we asked it to draw. Two failure shapes:
+//   black window   — mean luminance ~0 with almost no variance;
+//   fully clear    — pixels nearly identical to the backdrop behind it.
+// Either one drops this show to the baked material; two in a row bans real
+// material for the rest of the process so it cannot flicker forever.
+void LiteWindow::runMaterialCheck()
+{
+    ::KillTimer(m_frame, kMaterialCheckTimer);
+    if (m_materialTier == litebackdrop::Tier::None || !m_frame || !::IsWindowVisible(m_frame))
+        return;
+
+    RECT wr {};
+    ::GetWindowRect(m_frame, &wr);
+    const int w = wr.right - wr.left;
+    const int h = wr.bottom - wr.top;
+    if (w <= 0 || h <= 0)
+        return;
+
+    std::vector<BYTE> winPx;
+    int ww = 0, wh = 0;
+    const bool gotWin = litebackdrop::captureRegion(wr.left, wr.top, w, h, 4, winPx, ww, wh);
+
+    bool black = false;
+    bool identical = false;
+    if (gotWin && ww > 0 && wh > 0) {
+        const size_t n = static_cast<size_t>(ww) * wh;
+        double sum = 0.0, sumSq = 0.0, diff = 0.0;
+        size_t compared = 0;
+        // Compare against the pre-show backdrop where it exists; the window
+        // may have grown since, so only the overlapping top-left counts.
+        const bool haveBg = m_checkBackdrop.ok && m_checkBackdrop.w > 0 && m_checkBackdrop.h > 0;
+        const int cw = haveBg ? std::min(ww, m_checkBackdrop.w) : 0;
+        const int ch = haveBg ? std::min(wh, m_checkBackdrop.h) : 0;
+        for (int y = 0; y < wh; ++y) {
+            const BYTE* row = winPx.data() + static_cast<size_t>(y) * ww * 4;
+            for (int x = 0; x < ww; ++x) {
+                const BYTE* p = row + static_cast<size_t>(x) * 4;
+                const double lum = 0.299 * p[2] + 0.587 * p[1] + 0.114 * p[0];
+                sum += lum;
+                sumSq += lum * lum;
+                if (x < cw && y < ch) {
+                    const BYTE* b = m_checkBackdrop.px.data()
+                        + (static_cast<size_t>(y) * m_checkBackdrop.w + x) * 4;
+                    diff += std::abs(int(p[0]) - int(b[0]))
+                        + std::abs(int(p[1]) - int(b[1]))
+                        + std::abs(int(p[2]) - int(b[2]));
+                    ++compared;
+                }
+            }
+        }
+        const double mean = sum / n;
+        const double var = sumSq / n - mean * mean;
+        black = mean < 12.0 && var < 100.0;
+        identical = compared > 0 && diff / (compared * 3.0) < 8.0;
+    } else {
+        black = true; // cannot read the screen: cannot verify, do not trust it
+    }
+
+    if (black || identical) {
+        ++m_materialFails;
+        debugMaterial(QStringLiteral("material check FAILED black=%1 identical=%2 fails=%3")
+            .arg(black).arg(identical).arg(m_materialFails));
+        litebackdrop::apply(m_frame, litebackdrop::Tier::None);
+        m_materialTier = litebackdrop::Tier::None;
+        if (m_checkBackdrop.ok) {
+            wchar_t env[16] {};
+            int veil = 72;
+            if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
+                veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
+            bakeQuarterBackdrop(m_checkBackdrop, veil);
+        }
+        m_checkBackdrop = QuarterBackdrop {};
+        if (m_materialFails >= 2)
+            m_materialBanned = true;
+        ::InvalidateRect(m_frame, nullptr, FALSE);
+        return;
+    }
+    m_materialFails = 0;
+    m_checkBackdrop = QuarterBackdrop {}; // verified: the capture is spent
+    debugMaterial(QStringLiteral("material check ok"));
+}
+
+// Repair the alpha channel after GDI drawing. GDI writes alpha 0 (or
+// garbage) everywhere it touches, which under alpha compositing means
+// "fully clear". Pixels still holding the exact veil tint are the untouched
+// background: they get the veil's translucency with premultiplied channels.
+// Everything else becomes opaque — its RGB is already full-strength, which
+// is what premultiplied alpha 255 wants.
+void LiteWindow::fixAlphaForMaterial(BYTE* bits, int w, const RECT& dirty)
+{
+    if (!bits || w <= 0 || dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+        return;
+    const COLORREF tint = static_cast<COLORREF>(litebackdrop::tintColor());
+    const int a = litebackdrop::kVeilAlpha;
+    const BYTE tintR = static_cast<BYTE>(tint & 0xFF);
+    const BYTE tintG = static_cast<BYTE>((tint >> 8) & 0xFF);
+    const BYTE tintB = static_cast<BYTE>((tint >> 16) & 0xFF);
+    const BYTE veilB = static_cast<BYTE>(tintB * a / 255);
+    const BYTE veilG = static_cast<BYTE>(tintG * a / 255);
+    const BYTE veilR = static_cast<BYTE>(tintR * a / 255);
+    for (int y = dirty.top; y < dirty.bottom; ++y) {
+        BYTE* row = bits + static_cast<size_t>(y) * w * 4;
+        for (int x = dirty.left; x < dirty.right; ++x) {
+            BYTE* p = row + static_cast<size_t>(x) * 4;
+            if (p[2] == tintR && p[1] == tintG && p[0] == tintB) {
+                p[0] = veilB;
+                p[1] = veilG;
+                p[2] = veilR;
+                p[3] = static_cast<BYTE>(a);
+            } else {
+                p[3] = 255;
+            }
+        }
+    }
+}
+
+void LiteWindow::ensureVeilBrush()
+{
+    if (m_brushVeil)
+        return;
+    // A solid brush of the veil tint: FillRect marks the background pixels,
+    // and fixAlphaForMaterial turns exactly those into translucent
+    // premultiplied pixels after drawing. (A pattern brush would not carry
+    // the alpha byte reliably through GDI fills.)
+    m_brushVeil = ::CreateSolidBrush(static_cast<COLORREF>(litebackdrop::tintColor()));
+}
+
+void LiteWindow::releaseVeilBrush()
+{
+    if (m_brushVeil) {
+        ::DeleteObject(m_brushVeil);
+        m_brushVeil = nullptr;
+    }
+}
+
+void LiteWindow::onEnvironmentChange()
+{
+    // DWM composition toggled, theme/display/session changed: capabilities
+    // may differ now. Re-probe; if a real material is up, re-resolve it.
+    m_probeValid = false;
+    if (m_materialTier != litebackdrop::Tier::None && ::IsWindowVisible(m_frame)) {
+        const litebackdrop::Tier want = resolveMaterialWant();
+        const litebackdrop::Tier applied = litebackdrop::apply(m_frame, want);
+        if (applied == litebackdrop::Tier::None) {
+            m_materialTier = litebackdrop::Tier::None;
+            releaseBackdrop(); // no capture possible while we cover the screen
+            ::InvalidateRect(m_frame, nullptr, FALSE);
+        } else {
+            m_materialTier = applied;
+            ::InvalidateRect(m_frame, nullptr, FALSE);
+        }
+    }
 }
 
 void LiteWindow::paintBackground(HDC dc, const RECT& rc)
 {
+    if (m_materialTier != litebackdrop::Tier::None) {
+        // The real material is drawn by DWM behind the window; our pixels
+        // only carry the veil that keeps text contrast. The pattern brush
+        // writes premultiplied alpha, which is what the surface needs.
+        if (m_brushVeil)
+            ::FillRect(dc, &rc, m_brushVeil);
+        else
+            ::FillRect(dc, &rc, m_brushBg);
+        return;
+    }
     if (m_glassDc) {
         // Baked at sample time: the material is a plain blit, clipped to the
         // dirty rect the caller handed us.
@@ -2358,7 +2778,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // blink when the user changes a display scale beats a grey box.
             if (::IsWindowVisible(hwnd)) {
                 ::ShowWindow(hwnd, SW_HIDE);
-                self->sampleBackdrop();
+                self->refreshMaterial(); // re-applies the material, or re-bakes
                 ::ShowWindow(hwnd, SW_SHOW);
                 self->updateShadow();
                 ::InvalidateRect(hwnd, nullptr, FALSE); // a resize: every pixel moved
@@ -2379,32 +2799,61 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 1;
     }
     case WM_PAINT:
-        // One surface: background (the material), the query card, the list,
-        // then the strip.
-        paintBuffered(hwnd, [self](HDC dc, const RECT& rc, const RECT& dirty) {
-            if (!self)
-                return;
-            {
-                lprobe::Scope stage("paint.bg");
-                self->paintBackground(dc, rc);
-            }
-            {
-                lprobe::Scope stage("paint.input");
-                self->m_input.paint(dc);
-            }
-            {
-                lprobe::Scope stage("paint.type");
-                self->paintTypeStrip(dc);
-            }
-            {
-                lprobe::Scope stage("paint.results");
-                self->paintResults(dc, rc, dirty);
-            }
-            {
-                lprobe::Scope stage("paint.status");
-                self->paintStatus(dc, rc);
-            }
-        });
+        // One surface: background (the material), the query card, the type
+        // strip, the list, then the status strip. Real-material mode needs the
+        // DIB path so the alpha we write reaches the window surface; every
+        // other mode paints opaque and copies straight out.
+        if (self && self->m_materialTier != litebackdrop::Tier::None) {
+            paintBufferedMaterial(hwnd, [self](HDC dc, const RECT& rc, const RECT& dirty) {
+                {
+                    lprobe::Scope stage("paint.bg");
+                    self->paintBackground(dc, rc);
+                }
+                {
+                    lprobe::Scope stage("paint.input");
+                    self->m_input.paint(dc);
+                }
+                {
+                    lprobe::Scope stage("paint.type");
+                    self->paintTypeStrip(dc);
+                }
+                {
+                    lprobe::Scope stage("paint.results");
+                    self->paintResults(dc, rc, dirty);
+                }
+                {
+                    lprobe::Scope stage("paint.status");
+                    self->paintStatus(dc, rc);
+                }
+            }, [self](BYTE* bits, int w, const RECT& dirty) {
+                self->fixAlphaForMaterial(bits, w, dirty);
+            });
+        } else {
+            paintBuffered(hwnd, [self](HDC dc, const RECT& rc, const RECT& dirty) {
+                if (!self)
+                    return;
+                {
+                    lprobe::Scope stage("paint.bg");
+                    self->paintBackground(dc, rc);
+                }
+                {
+                    lprobe::Scope stage("paint.input");
+                    self->m_input.paint(dc);
+                }
+                {
+                    lprobe::Scope stage("paint.type");
+                    self->paintTypeStrip(dc);
+                }
+                {
+                    lprobe::Scope stage("paint.results");
+                    self->paintResults(dc, rc, dirty);
+                }
+                {
+                    lprobe::Scope stage("paint.status");
+                    self->paintStatus(dc, rc);
+                }
+            });
+        }
         return 0;
     case kIconMessage:
         // An icon resolved off-thread: the rows that asked for it are on screen,
@@ -2679,6 +3128,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         } else if (wp == kCaretTimer && self) {
             self->m_input.tickBlink();
             self->invalidateInputRegion();
+        } else if (wp == kMaterialCheckTimer && self) {
+            self->runMaterialCheck();
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd) {
@@ -2799,6 +3250,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self)
             self->hide();
         return 0;
+    case WM_DWMCOMPOSITIONCHANGED: // 0x031E
+    case WM_THEMECHANGED:          // 0x031A
+    case WM_DISPLAYCHANGE:         // 0x007E
+    case WM_WTSSESSION_CHANGE:     // 0x02B1
+        if (self)
+            self->onEnvironmentChange();
+        break;
     }
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }

@@ -232,6 +232,8 @@ bool LiteApp::start()
     // No cancel on hide: a content scan takes minutes, and hiding the box must
     // not kill it — the rows are there when the box comes back.
     m_window->setHotkey(m_settings.hotkey());
+    m_window->setBackdropMode(m_settings.backdropMode());
+    m_window->onBackdropMode = [this](int mode) { m_settings.setBackdropMode(mode); };
     m_window->setModeBadge({});
     applySort();
     updateStatus();
