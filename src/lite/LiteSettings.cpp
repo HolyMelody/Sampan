@@ -32,11 +32,9 @@ LiteSettings::LiteSettings(const QString& filePath)
 
 QString LiteSettings::hotkey() const
 {
-    // Two quick F9 taps summon the box: F9 is unbound in nearly every app,
-    // unlike the modifier keys other launchers double-tap (WinShun owns
-    // double-Ctrl, Ctrl+Shift flips input methods). Any "Double<Key>" or
-    // "Ctrl+Alt+X" chord works through the Hotkey setting.
-    return m_settings.value(QStringLiteral("Hotkey"), QStringLiteral("DoubleF9")).toString();
+    // Ctrl+F9: F-keys alone are app territory (F9 opened 设置 here), so the
+    // chord keeps it safe; "Double<Key>" tap-watches also work via Hotkey.
+    return m_settings.value(QStringLiteral("Hotkey"), QStringLiteral("Ctrl+F9")).toString();
 }
 
 void LiteSettings::setHotkey(const QString& value)
