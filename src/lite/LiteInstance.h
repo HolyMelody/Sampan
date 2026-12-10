@@ -19,8 +19,11 @@ namespace lite_instance {
 inline const std::wstring& tag()
 {
     static const std::wstring value = [] {
-        const char* raw = std::getenv("WINSHUNLITE_INSTANCE");
-        if (!raw || !*raw)
+        // _dupenv_s, not getenv: the CRT marks getenv deprecated and the build
+        // is warning-free otherwise.
+        char* raw = nullptr;
+        size_t len = 0;
+        if (_dupenv_s(&raw, &len, "WINSHUNLITE_INSTANCE") != 0 || !raw)
             return std::wstring();
         std::wstring out;
         for (const char* p = raw; *p && out.size() < 32; ++p) {
@@ -30,6 +33,7 @@ inline const std::wstring& tag()
                 continue;
             out.push_back(static_cast<wchar_t>(c));
         }
+        std::free(raw);
         if (out.empty())
             return std::wstring();
         return out.insert(0, L"."); // ".dev"
