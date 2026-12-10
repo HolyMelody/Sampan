@@ -300,3 +300,20 @@ DWM 在远控/虚拟机里会把亚克力渲染成近实心，用户看到的就
 - 图标 LRU 上限 512。
 - 内容搜索是分钟级后台扫描，期间打字不卡但结果慢——正常。
 - 静态 Qt 单文件化已评估放弃（官方无静态库，要编译 qtbase）。
+
+- **`NameSet::HiddenFolders` 不是"再搜排除目录"**。它是在索引里翻"当年因为
+  目录被跳过而没进索引的条目"，走名字 lane；索引看不见的盘、按规则排除的
+  系统目录，它一样看不见。要真的去盘上找，用 `Request::walkFolders`
+  （按优先级走多个根，进度走 `driveProgress`、行走 `driveResults`）。
+- **`NameLeftOut::hiddenFolders` 是命中条数，不是目录个数**。想显示
+  "N 个排除目录没搜"，得从自己的规则表里算（展开 `%WINDIR%` 这类变量、
+  判存在），别拿这个数当目录数。
+- **PostMessage 点击要先声明 DPI 感知**。不声明时同一条 `WM_LBUTTONDOWN`
+  到窗口里坐标被放大 1.5 倍（144 DPI），看着"点了没反应"，其实是打偏了；
+  抓图脚本先 `SetProcessDpiAwarenessContext(-4)`，点击坐标才是窗口坐标。
+- **用户正在用电脑时不要 `CopyFromScreen`**。抓到的会是别人窗口；用
+  `PrintWindow(hwnd, dc, 2)`（`PW_RENDERFULLCONTENT`）拿本窗口的像素，
+  不抢焦点、不动屏幕，分层窗口也能取到内容。
+- **帮助页的卡片拼装**：`helpSections()` 现在是按值返回（静态键位卡 +
+  `excludeCard()` 动态卡）。往里加卡用 `sections.push_back({L"标题", {...}})`，
+  漏了 `push_back` 编译会从结构体处一路报语法错，看不出真实原因。

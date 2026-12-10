@@ -163,17 +163,50 @@ struct HelpSection {
     const wchar_t* title;
     std::vector<HelpItem> items;
 };
-const std::vector<HelpSection>& helpSections()
+// The 排除规则 card is filled from the crawl rules the app hands us (see
+// setExcludeRules), so the page says what "N 个排除目录没搜" kept out instead
+// of only counting it. The strings live in function statics: the card holds
+// pointers, and they have to outlive the paint that reads them.
+QStringList g_excludeCard; // one "key\ttext" line per rule
+std::vector<std::wstring> g_excludeKeys;
+std::vector<std::wstring> g_excludeTexts;
+std::vector<HelpItem> g_excludeItems;
+bool g_excludeCardBuilt = false;
+
+const HelpSection* excludeCard()
 {
-    static const std::vector<HelpSection> sections = {
-        {L"移动", {
+    if (g_excludeCard.isEmpty())
+        return nullptr;
+    if (!g_excludeCardBuilt) {
+        g_excludeKeys.reserve(g_excludeCard.size());
+        g_excludeTexts.reserve(g_excludeCard.size());
+        for (const QString& line : g_excludeCard) {
+            const int cut = line.indexOf(u'\t');
+            g_excludeKeys.push_back((cut < 0 ? QString() : line.left(cut)).toStdWString());
+            g_excludeTexts.push_back((cut < 0 ? line : line.mid(cut + 1)).toStdWString());
+        }
+        g_excludeItems.reserve(g_excludeCard.size());
+        for (size_t i = 0; i < g_excludeKeys.size(); ++i)
+            g_excludeItems.push_back({g_excludeKeys[i].c_str(), g_excludeTexts[i].c_str()});
+        g_excludeCardBuilt = true;
+    }
+    static HelpSection card;
+    card = HelpSection {L"排除规则", g_excludeItems};
+    return &card;
+}
+
+std::vector<HelpSection> helpSections()
+{
+    static const std::vector<HelpSection> base = [] {
+        std::vector<HelpSection> sections;
+        sections.push_back({L"移动", {
             {L"↑ ↓", L"逐行移动选择"},
             {L"PgUp / PgDn", L"整页翻动"},
             {L"Home / End", L"跳到首行 / 末行"},
             {L"滚轮", L"滚动结果列表"},
             {L"单击", L"选中这一行"},
-        }},
-        {L"范围与筛选", {
+        }});
+        sections.push_back({L"范围与筛选", {
             {L"Tab / Shift+Tab", L"切换范围：全部 → 文件 → 内容"},
             {L"全部 / 文件 / 内容", L"窗口右上角，点一下只留那一类结果"},
             {L"Ctrl+Tab", L"换类型：不限 → 文件夹 → 文档 → 图片…"},
@@ -181,30 +214,32 @@ const std::vector<HelpSection>& helpSections()
             {L"Ctrl+1 … 9", L"类型条：文件夹、文档、图片…逐格选"},
             {L"Ctrl+0", L"类型条回到「不限」"},
             {L"Ctrl+R", L"正则模式：整个查询按正则解释"},
-        }},
-        {L"打开与操作", {
+        }});
+        sections.push_back({L"打开与操作", {
             {L"Enter", L"打开文件 · 运行程序"},
             {L"双击", L"打开这一行，同 Enter"},
             {L"Ctrl+Enter", L"在文件夹中显示"},
             {L"Ctrl+C", L"复制选中项的完整路径"},
             {L"Ctrl+T", L"在所在文件夹打开终端"},
             {L"Ctrl+D", L"移入回收站（需确认）"},
-        }},
-        {L"输入框", {
+        }});
+        sections.push_back({L"输入框", {
             {L"Ctrl+A", L"全选"},
             {L"Ctrl+Z", L"撤销上一次改动"},
             {L"Ctrl+X / V", L"剪切 · 粘贴"},
             {L"Ctrl+← →", L"按词移动光标"},
             {L"?", L"本帮助页 · 继续输入即返回搜索"},
-        }},
-        {L"窗口", {
+        }});
+        sections.push_back({L"窗口", {
             {L"Esc", L"关闭窗口"},
             {L"Ctrl+F9", L"从任何地方呼出"},
             {L"点窗外", L"收起窗口"},
             {L"托盘图标", L"单击呼出 · 右键菜单"},
             {L"窗口材质", L"托盘右键：自动 / 磨砂 / 关闭"},
-        }},
-        {L"搜索", {
+            {L"状态条 ⓘ", L"打开本帮助页，不用敲问号"},
+            {L"状态条扫帚", L"清空「最近打开」的历史"},
+        }});
+        sections.push_back({L"搜索", {
             {L"直接输入", L"按名称匹配，支持拼音与简拼"},
             {L"空输入", L"底部「最近修改 / 最近打开」：最近写过的、最近开过的"},
             {L"排序条", L"底部「最匹配 / 最新 / 最早」，或「更多」里按名称、文件夹、类型、大小"},
@@ -212,8 +247,10 @@ const std::vector<HelpSection>& helpSections()
             {L"空格+类型", L"报告 docx · 报告 文档 · 报告 pdf,docx"},
             {L"文件夹/", L"只在这里面找：book/ · 工作/abc/"},
             {L"内容模式", L"F2 后按文件内容搜索，可再限定类型"},
-        }},
-        {L"搜索语法", {
+            {L"没找到 + 也搜这些", L"索引不看的排除目录里再走一遍，边找边报进度"},
+            {L"没找到 + 排除规则…", L"看被排除的目录和名称（本页最后一张卡）"},
+        }});
+        sections.push_back({L"搜索语法", {
             {L"documents:", L"类型在任意位置：documents: 报告 · 报告 :documents"},
             {L"文档:", L"用中文名也行：文档: 报告 · 图片,视频: 头像"},
             {L"类型+空格", L"打完类型按空格自动补冒号：documents␣→ documents:␣"},
@@ -227,9 +264,13 @@ const std::vector<HelpSection>& helpSections()
             {L"fz:", L"模糊子序列：fz:rpt 找到 bug_rpt"},
             {L"a | b", L"或者：合同 | 协议"},
             {L"C:\\…", L"按路径找：D:\\Book\\ 报告"},
-        }},
-    };
-    return sections;
+        }});
+        return sections;
+    }();
+    std::vector<HelpSection> out = base;
+    if (const HelpSection* card = excludeCard())
+        out.push_back(*card);
+    return out;
 }
 // Logical-px card body: 12 pad + 26 title + n*24 rows + 12 pad.
 int helpCardHeight(const HelpSection& s) { return 50 + 24 * static_cast<int>(s.items.size()); }
@@ -1020,6 +1061,7 @@ void LiteWindow::layout()
     m_input.setCard(m_inputRect);
     layoutTypeChips();
     layoutFooterChips();
+    layoutFooterIcons();
     applyRoundRegion();
     updateShadow();
 }
@@ -1034,6 +1076,8 @@ void LiteWindow::rebuildFonts()
         ::DeleteObject(m_fontSub);
     if (m_fontStatus)
         ::DeleteObject(m_fontStatus);
+    if (m_fontGlyph)
+        ::DeleteObject(m_fontGlyph);
     const wchar_t* face = ltheme::kFontFamily;
     m_fontTitle = ::CreateFontW(-px(ltheme::kTitleSize, m_dpi), 0, 0, 0, ltheme::kTitleWeight,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -1049,6 +1093,11 @@ void LiteWindow::rebuildFonts()
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
     m_input.setFont(m_fontTitle);
     m_hintWrapW = 0; // the wrap was measured with the old faces
+    // The status strip's two icons: ⓘ and the broom, as glyphs of the icon
+    // face Windows 10 ships (E946 Info, E894 Clear).
+    m_fontGlyph = ::CreateFontW(-px(16, m_dpi), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe MDL2 Assets");
 }
 
 void LiteWindow::applyRoundRegion()
@@ -1415,6 +1464,21 @@ QString LiteWindow::query() const
     return m_input.text();
 }
 
+// The ⓘ in the status strip does what typing "?" does, without the keystroke.
+// atEnd lands on the page's last card — the 排除规则 one the empty page's
+// "排除规则…" link points at.
+void LiteWindow::showHelp(bool atEnd)
+{
+    setQuery(QStringLiteral("?"));
+    if (!m_helpMode)
+        return;
+    if (atEnd) {
+        m_helpScroll = helpMaxScroll();
+        m_helpTarget = m_helpScroll;
+        invalidateResultsRegion();
+    }
+}
+
 void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
 {
     lprobe::Scope probe("setNameResults", static_cast<int>(results.size()));
@@ -1720,6 +1784,61 @@ void LiteWindow::invalidateInputRegion()
 
 // The footer's chips and the 更多 menu, measured once per layout: a click tests
 // the same rects the paint drew, so the two can never disagree.
+// ⓘ and the clear-history broom, at the right end of the status strip. Fixed
+// positions (no measuring, no font metrics needed for the glyphs): the two
+// squares are what paintStatus draws and what a click tests.
+void LiteWindow::layoutFooterIcons()
+{
+    m_iconInfo = RECT {};
+    m_iconBroom = RECT {};
+    if (!m_frame)
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    const int statusH = px(ltheme::kStatusHeight, m_dpi);
+    const int size = px(22, m_dpi);
+    const int gap = px(2, m_dpi);
+    const int edge = px(8, m_dpi);
+    const int top = rc.bottom - statusH + (statusH - size) / 2;
+    m_iconBroom = RECT {rc.right - edge - size, top, rc.right - edge, top + size};
+    m_iconInfo = RECT {m_iconBroom.left - gap - size, top, m_iconBroom.left - gap, top + size};
+}
+
+int LiteWindow::footerIconAt(int x, int y) const
+{
+    const POINT pt {x, y};
+    if (::PtInRect(&m_iconInfo, pt))
+        return 0;
+    if (::PtInRect(&m_iconBroom, pt))
+        return 1;
+    return -1;
+}
+
+void LiteWindow::setLeftOutFolders(int count)
+{
+    if (m_leftOutFolders == count)
+        return;
+    m_leftOutFolders = count;
+    if (m_rows.isEmpty() && !m_helpMode)
+        invalidateResultsRegion(); // the empty page's honesty line changed
+}
+
+void LiteWindow::setExcludeRules(const QStringList& paths, const QStringList& names)
+{
+    m_excludePaths = paths;
+    m_excludeNames = names;
+    g_excludeCard.clear();
+    for (const QString& path : paths)
+        g_excludeCard.append(QStringLiteral("目录\t%1").arg(path));
+    for (const QString& name : names)
+        g_excludeCard.append(QStringLiteral("名称\t%1").arg(name));
+    g_excludeKeys.clear();
+    g_excludeTexts.clear();
+    g_excludeItems.clear();
+    g_excludeCardBuilt = false;
+    releaseHelpPage(); // rebuilt with the 排除规则 card on the next paint
+}
+
 void LiteWindow::layoutFooterChips()
 {
     m_footerChips.clear();
@@ -2719,16 +2838,42 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
     }
     ::SelectObject(dc, oldFont);
 
-    // The selected row's path, right aligned.
+    // The selected row's path, right aligned — it stops where the icons begin.
+    const int pathRight = m_iconInfo.left > strip.left ? m_iconInfo.left - px(8, m_dpi)
+                                                       : strip.right - edge;
     if (m_selected >= 0 && m_selected < m_rows.size()) {
         const QString path = m_rows.at(m_selected).result.path;
         if (!path.isEmpty()) {
             HGDIOBJ f2 = ::SelectObject(dc, m_fontStatus);
             ::SetTextColor(dc, ltheme::kSub);
-            RECT right {strip.right - px(400, m_dpi), strip.top, strip.right - edge, strip.bottom};
+            RECT right {strip.right - px(400, m_dpi), strip.top, pathRight, strip.bottom};
             ::DrawTextW(dc, u16(path), -1, &right, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_END_ELLIPSIS | DT_NOPREFIX);
             ::SelectObject(dc, f2);
         }
+    }
+    // The status strip's own icons: ⓘ (this help page) and the broom (clear
+    // the query history). Right end, where WinShun keeps them.
+    if (m_fontGlyph && m_iconBroom.right > m_iconBroom.left) {
+        const auto glyph = [&](const RECT& box, wchar_t code, bool on) {
+            if (on) {
+                HBRUSH hover = ::CreateSolidBrush(ltheme::kRowHover);
+                HGDIOBJ ob = ::SelectObject(dc, hover);
+                HGDIOBJ op = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+                const int r = px(6, m_dpi) * 2;
+                ::RoundRect(dc, box.left, box.top, box.right, box.bottom, r, r);
+                ::SelectObject(dc, op);
+                ::SelectObject(dc, ob);
+                ::DeleteObject(hover);
+            }
+            HGDIOBJ f = ::SelectObject(dc, m_fontGlyph);
+            ::SetTextColor(dc, on ? ltheme::kTitle : ltheme::kSub);
+            RECT t = box;
+            const wchar_t text[2] {code, 0};
+            ::DrawTextW(dc, text, 1, &t, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+            ::SelectObject(dc, f);
+        };
+        glyph(m_iconInfo, 0xE946, m_iconHover == 0);
+        glyph(m_iconBroom, 0xEA99, m_iconHover == 1); // Broom, not Clear (0xE894)
     }
     // Last, so it covers the list and the strip alike.
     paintSortMenu(dc);
@@ -2979,6 +3124,70 @@ void LiteWindow::paintHint(HDC dc)
         ::DrawTextW(dc, L"按 Ctrl+Tab 换个类型，Tab 切换范围", -1, &advice,
             DT_CENTER | DT_SINGLELINE | DT_TOP | DT_NOPREFIX);
         y += lineH + px(6, m_dpi);
+    }
+    // The excluded folders, when nothing came back: "没有找到" on its own reads
+    // as "the file is gone", and the index never looked there. The same line
+    // WinShun shows, with 也搜这些 and 排除规则… as the two things one can do
+    // about it.
+    m_excludeBar = RECT {};
+    m_linkSearch = RECT {};
+    m_linkRules = RECT {};
+    if (!typed.isEmpty() && m_leftOutFolders > 0 && y + px(30, m_dpi) < m_resultsRect.bottom) {
+        HGDIOBJ f = ::SelectObject(dc, m_fontStatus);
+        // "%TEMP% 等 9 个排除目录没搜", as WinShun words it: the first folder by
+        // name, then the count.
+        QString label;
+        if (!m_excludePaths.isEmpty()) {
+            const QString first = QString(m_excludePaths.first()).replace(u'\\', u'/');
+            label = first.section(u'/', -1);
+        }
+        const QString head = m_leftOutFolders == 1
+            ? QStringLiteral("排除目录 %1 没搜").arg(label)
+            : QStringLiteral("%1 等 %2 个排除目录没搜").arg(label).arg(m_leftOutFolders);
+        const QString search = QStringLiteral("也搜这些");
+        const QString rules = QStringLiteral("排除规则…");
+        SIZE sHead {}, sSearch {}, sRules {};
+        ::GetTextExtentPoint32W(dc, u16(head), static_cast<int>(head.size()), &sHead);
+        ::GetTextExtentPoint32W(dc, u16(search), static_cast<int>(search.size()), &sSearch);
+        ::GetTextExtentPoint32W(dc, u16(rules), static_cast<int>(rules.size()), &sRules);
+        const int inset = px(10, m_dpi);
+        const int gap = px(10, m_dpi);
+        const int barH = px(24, m_dpi);
+        const int barW = sHead.cx + gap + sSearch.cx + gap + sRules.cx + inset * 2;
+        const int cx = (m_resultsRect.left + m_resultsRect.right) / 2;
+        RECT bar {cx - barW / 2, y, cx + barW / 2, y + barH};
+        if (bar.left < m_resultsRect.left + padX) {
+            bar.left = m_resultsRect.left + padX;
+            bar.right = bar.left + barW;
+        }
+        if (bar.right > m_resultsRect.right - padX) {
+            bar.right = m_resultsRect.right - padX;
+            bar.left = bar.right - barW;
+        }
+        HBRUSH bg = ::CreateSolidBrush(ltheme::kRowSelected);
+        HGDIOBJ oldBrush = ::SelectObject(dc, bg);
+        HGDIOBJ oldPen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        const int radius = px(6, m_dpi) * 2;
+        ::RoundRect(dc, bar.left, bar.top, bar.right, bar.bottom, radius, radius);
+        ::SelectObject(dc, oldPen);
+        ::SelectObject(dc, oldBrush);
+        ::DeleteObject(bg);
+        int tx = bar.left + inset;
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT tHead {tx, bar.top, tx + sHead.cx, bar.bottom};
+        ::DrawTextW(dc, u16(head), -1, &tHead, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        tx += sHead.cx + gap;
+        ::SetTextColor(dc, ltheme::kBadgeBg);
+        RECT tSearch {tx, bar.top, tx + sSearch.cx, bar.bottom};
+        ::DrawTextW(dc, u16(search), -1, &tSearch, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        tx += sSearch.cx + gap;
+        RECT tRules {tx, bar.top, tx + sRules.cx, bar.bottom};
+        ::DrawTextW(dc, u16(rules), -1, &tRules, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        ::SelectObject(dc, f);
+        m_excludeBar = bar;
+        m_linkSearch = tSearch;
+        m_linkRules = tRules;
+        y += barH + px(10, m_dpi);
     }
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
     const int oldMode = ::SetBkMode(dc, TRANSPARENT);
@@ -3567,6 +3776,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // Hover on the footer's chips and in the 更多 menu: a fill, not a
         // repaint of the list.
         {
+            const int overIcon = self->footerIconAt(x, y);
+            if (overIcon != self->m_iconHover) {
+                self->m_iconHover = overIcon;
+                self->invalidateStatusStrip();
+            }
+        }
+        {
             const int over = self->m_menuOpen ? self->menuItemAt(x, y) : -1;
             if (over != self->m_menuHover) {
                 self->m_menuHover = over;
@@ -3620,6 +3836,18 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 self->onScopeTab(tab);
             return 0;
         }
+        // The status strip's ⓘ and broom.
+        const int icon = self->footerIconAt(x, y);
+        if (icon == 0) {
+            if (self->onHelp)
+                self->onHelp();
+            return 0;
+        }
+        if (icon == 1) {
+            if (self->onClearHistory)
+                self->onClearHistory();
+            return 0;
+        }
         // A footer chip: a sort, or the 更多 chip that opens the menu.
         const int choice = self->footerChoiceAt(x, y);
         if (choice >= 0) {
@@ -3641,6 +3869,20 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (self->onTypeChip)
                 self->onTypeChip(self->typeChipAt(x, y));
             return 0;
+        }
+        // The empty page's two links sit above the (empty) list.
+        if (self->m_rows.isEmpty() && !self->m_helpMode) {
+            const POINT pt {x, y};
+            if (::PtInRect(&self->m_linkSearch, pt)) {
+                if (self->onSearchExcluded)
+                    self->onSearchExcluded();
+                return 0;
+            }
+            if (::PtInRect(&self->m_linkRules, pt)) {
+                if (self->onShowExcludes)
+                    self->onShowExcludes();
+                return 0;
+            }
         }
         const int row = self->rowAt(y - self->m_resultsRect.top);
         if (row >= 0 && row != self->m_selected) {

@@ -38,10 +38,12 @@ namespace {
 
 // The default crawl rules, as WinShun's Settings builds them (its own data
 // folders excluded too: the index must not index itself).
-CrawlRules liteRules(const QString& dataDir, const QString& indexDir)
+// The system folders the index never looks in (the 排除目录 of WinShun's
+// settings): the empty page counts them and the help page lists them, so both
+// read this one list.
+QStringList liteExcludedDirs()
 {
-    CrawlRules rules;
-    const QStringList excludedPaths {
+    const QStringList raw {
         QStringLiteral("%WINDIR%/WinSxS"),
         QStringLiteral("%WINDIR%/Installer"),
         QStringLiteral("%WINDIR%/servicing"),
@@ -52,8 +54,17 @@ CrawlRules liteRules(const QString& dataDir, const QString& indexDir)
         QStringLiteral("%SystemDrive%/$WinREAgent"),
         QStringLiteral("%TEMP%"),
     };
-    for (const QString& p : excludedPaths)
-        rules.excludedPaths.push_back(win32::expandEnvironment(p.toStdWString()));
+    QStringList out;
+    for (const QString& p : raw)
+        out.append(QString::fromStdWString(win32::expandEnvironment(p.toStdWString())));
+    return out;
+}
+
+CrawlRules liteRules(const QString& dataDir, const QString& indexDir)
+{
+    CrawlRules rules;
+    for (const QString& p : liteExcludedDirs())
+        rules.excludedPaths.push_back(p.toStdWString());
     const QStringList excludedNames {
         QStringLiteral("$Recycle.Bin"), QStringLiteral("System Volume Information"),
         QStringLiteral("$SysReset"), QStringLiteral("Config.Msi"), QStringLiteral(".git/objects"),
@@ -193,6 +204,26 @@ bool LiteApp::start()
 
     IndexService::Options options;
     options.rules = liteRules(m_settings.dataDir(), indexDir);
+    // The empty page says "N 个排除目录没搜" and the help page lists the rules:
+    // both read the same crawl rules the index was built with, not a copy.
+    {
+        QStringList paths;
+        QStringList names;
+        // Only the system folders and names: the app's own data folders are
+        // excluded for its own sake, not something a reader of the help page
+        // needs to see.
+        for (const QString& path : liteExcludedDirs())
+            paths.append(path);
+        for (const std::wstring& name : options.rules.excludedNames)
+            names.append(QString::fromStdWString(name));
+        m_window->setExcludeRules(paths, names);
+        // The count behind "N 个排除目录没搜": the ones that exist, so a rule
+        // for a folder this machine does not have is not advertised.
+        for (const QString& path : liteExcludedDirs()) {
+            if (QFileInfo::exists(path))
+                m_excludedDirs.append(path);
+        }
+    }
     options.includeRemovable = false;
     options.rescanOnStartup = true;
     options.indexPrivateBudget = m_settings.indexPrivateBudget();
@@ -218,6 +249,8 @@ bool LiteApp::start()
     connect(m_engine.get(), &SearchEngine::nameLeftOut, this, &LiteApp::onNameLeftOut);
     connect(m_engine.get(), &SearchEngine::contentResults, this, &LiteApp::onContentResults);
     connect(m_engine.get(), &SearchEngine::contentProgress, this, &LiteApp::onContentProgress);
+    connect(m_engine.get(), &SearchEngine::driveResults, this, &LiteApp::onRevealResults);
+    connect(m_engine.get(), &SearchEngine::driveProgress, this, &LiteApp::onRevealProgress);
     connect(m_index.get(), &IndexService::stateChanged, this, &LiteApp::onIndexStateChanged);
     m_contentDebounce.setSingleShot(true);
     m_contentDebounce.setInterval(400);
@@ -231,6 +264,27 @@ bool LiteApp::start()
     m_window->onToggleRegex = [this] { toggleRegex(); };
     m_window->onTypeChip = [this](int chip) { setTypeChip(chip); };
     m_window->onScopeTab = [this](int tab) { setScopeTab(tab); };
+    // The status strip's ⓘ: the same page "?" opens.
+    m_window->onHelp = [this] {
+        if (m_window)
+            m_window->showHelp();
+    };
+    // The broom: forget the paths 最近打开 counted, and say so.
+    m_window->onClearHistory = [this] {
+        m_history.clear();
+        m_settings.setHistory(m_history);
+        if (m_window) {
+            if (m_window->query().trimmed().isEmpty())
+                resubmit(); // 最近打开 has nothing left: the list reloads
+            m_window->setStatus(QStringLiteral("已清空打开历史"));
+        }
+    };
+    // The empty page's 也搜这些 / 排除规则….
+    m_window->onSearchExcluded = [this] { searchExcluded(); };
+    m_window->onShowExcludes = [this] {
+        if (m_window)
+            m_window->showHelp(true);
+    };
     m_window->onFooterChoice = [this](int choice) {
         // At rest the chips are the start lists; with words typed they are the
         // three orders that fit, the fourth chip being 更多 (the window opens
@@ -578,9 +632,16 @@ void LiteApp::doSubmitSearch(const QString& text)
         request.contentThreads = 4;
         request.maxContentResults = 300;
     }
+    // Kept for 也搜这些 (the empty page's "the index did not look there" link):
+    // the same search, run over the excluded folders instead.
+    m_lastRequest = request;
+    m_revealId = 0; // a new search replaces any reveal in flight
     m_requestId = m_engine->submit(std::move(request));
-    m_leftOutFolders = 0; // the previous search's count is not this one's
     m_leftOutFiles = 0;
+    // The excluded folders did not change with the query; the empty page only
+    // needs the count to say what was not looked at.
+    if (m_window)
+        m_window->setLeftOutFolders(static_cast<int>(m_excludedDirs.size()));
     m_contentBatches = false;
     if (m_contentMode)
         m_window->clearResults();
@@ -607,18 +668,77 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
     refreshNameStatus();
 }
 
-// "9 个排除目录没搜": the index held those entries back (hidden folders and
-// the user's exclude rules), so a search that came up empty is not proof the
-// file is gone. Said in the status strip, next to the count it qualifies.
+// The status line: how many rows and how long the name search took. The
+// excluded folders are said on the empty page, where they answer "why not
+// found" (paintHint), not here where the count would read as a result count.
 void LiteApp::refreshNameStatus()
 {
-    QString status = QStringLiteral("%1 个结果 · %2 ms")
-        .arg(m_statusCount).arg(m_statusElapsedUs / 1000);
-    if (m_leftOutFolders > 0)
-        status += QStringLiteral(" · %1 个排除目录没搜").arg(m_leftOutFolders);
-    m_window->setStatus(status);
+    m_window->setStatus(QStringLiteral("%1 个结果 · %2 ms")
+        .arg(m_statusCount).arg(m_statusElapsedUs / 1000));
 }
 
+void LiteApp::searchExcluded()
+{
+    if (!m_engine || !m_window)
+        return;
+    // The same search, over the folders the index left out: Request::walkFolders
+    // is the engine's "walk these roots on the disk, in this priority order"
+    // (excluded folders on demand). The rows stream back through driveResults,
+    // with how far it is through driveProgress; nothing touches the index.
+    // The small folders go first so the first rows arrive before the walk
+    // reaches WinSxS, which is the big one.
+    QStringList roots;
+    for (const QString& path : m_excludedDirs) {
+        if (path.endsWith(QStringLiteral("WinSxS"), Qt::CaseInsensitive)
+            || path.endsWith(QStringLiteral("DriverStore"), Qt::CaseInsensitive))
+            continue;
+        roots.append(path);
+    }
+    for (const QString& path : m_excludedDirs) {
+        if (!roots.contains(path))
+            roots.append(path);
+    }
+    ws::SearchEngine::Request request = m_lastRequest;
+    request.nameSet = ws::SearchEngine::NameSet::Shown;
+    request.scope = ws::Scope::All;
+    request.contentExtensions.clear();
+    request.contentDocuments = false;
+    request.walkFolders = roots;
+    request.limit = 300;
+    if (request.text.trimmed().isEmpty() || roots.isEmpty())
+        return; // 也搜这些 is meaningless on the start list, or with nothing excluded
+    m_revealRows.clear();
+    m_revealId = m_engine->submit(std::move(request));
+    m_window->clearResults();
+    m_window->setHintOverride(QStringLiteral("正在排除目录里找…"));
+    m_window->setStatus(QStringLiteral("在排除目录里搜索…"));
+}
+
+void LiteApp::onRevealResults(quint64 id, const ws::SearchResults& results)
+{
+    if (!id || id != m_revealId)
+        return;
+    for (const ws::SearchResult& row : results) {
+        if (m_revealRows.size() < 300)
+            m_revealRows.append(row);
+    }
+}
+
+void LiteApp::onRevealProgress(quint64 id, int seen, bool finished)
+{
+    if (!id || id != m_revealId || !m_window)
+        return;
+    if (!finished) {
+        m_window->setStatus(QStringLiteral("在排除目录里搜索… 已看 %1 项").arg(seen));
+        return;
+    }
+    m_revealId = 0;
+    m_window->setHintOverride({});
+    m_window->setNameResults(m_revealRows);
+    m_window->setStatus(m_revealRows.isEmpty()
+            ? QStringLiteral("排除目录里也没有 · 已看 %1 项").arg(seen)
+            : QStringLiteral("排除目录里找到 %1 个 · 已看 %2 项").arg(m_revealRows.size()).arg(seen));
+}
 void LiteApp::onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut)
 {
     if (id != m_requestId)

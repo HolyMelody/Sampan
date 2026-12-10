@@ -61,6 +61,16 @@ private:
     void onContentResults(quint64 id, const ws::SearchResults& results);
     void onContentProgress(quint64 id, int scanned, int total, bool finished);
     void onIndexStateChanged();
+    // 也搜这些: the same query, run over the folders the index leaves out.
+    // The rows come through driveResults; nothing is shown until the walk is
+    // done (batching them in would make the list jump once per second).
+    void searchExcluded();
+    void onRevealResults(quint64 id, const ws::SearchResults& results);
+    void onRevealProgress(quint64 id, int seen, bool finished);
+    ws::SearchEngine::Request m_lastRequest; // the last name search, for searchExcluded
+    quint64 m_revealId = 0;
+    ws::SearchResults m_revealRows;
+    QStringList m_excludedDirs; // existing excluded folders, for the empty page's line
 
     void activateResult(const ws::SearchResult& result);
     void noteOpened(const QString& path); // feeds 最近打开 (Request::history)

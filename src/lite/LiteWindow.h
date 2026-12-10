@@ -34,6 +34,7 @@ public:
     void hide() noexcept;
     bool isVisible() const noexcept;
     void setQuery(const QString& text); // into the box, caret at the end
+    void showHelp(bool atEnd = false);  // the ⓘ button: the "?" page, no keystroke
     QString query() const;
 
     // Results. Name rows and content rows are kept apart so the view knows a
@@ -56,6 +57,12 @@ public:
     // The scope tabs at the right of the query row: 0 全部 / 1 文件 / 2 内容. With
     // 文件夹 chosen on the type strip, 文件 carries it as a smaller label.
     void setScopeTab(int tab, bool folders);
+    // The empty page's honesty line: how many excluded folders this search
+    // skipped, so "没有找到" is not read as "the file is gone". 0 hides it.
+    void setLeftOutFolders(int count);
+    // What the excluded rules actually are, for the help page's 排除规则 card
+    // (the empty page's "排除规则…" link lands there).
+    void setExcludeRules(const QStringList& paths, const QStringList& names);
 
     // "Ctrl+Alt+Space" style; empty unregisters. The window toggles itself.
     bool setHotkey(const QString& spec);
@@ -88,6 +95,14 @@ public:
     std::function<void(int)> onFooterChoice; // a footer chip: 0..2 a sort, 3 the 更多 chip
     std::function<void(int)> onMenuChoice;   // an item of the 更多 menu
     std::function<void(int)> onScopeTab;     // 0 全部 / 1 文件 / 2 内容
+    // The status strip's two icons, right: ⓘ opens this help page, the broom
+    // clears the query history the start list counts.
+    std::function<void()> onHelp;
+    std::function<void()> onClearHistory;
+    // The empty page's two links: search the excluded folders after all, and
+    // look at the rules that kept them out.
+    std::function<void()> onSearchExcluded;
+    std::function<void()> onShowExcludes;
     std::function<void()> onHidden;
     std::function<void()> onShown; // the box just came up: the start list is due
     std::function<void()> onQuit; // tray menu "退出"
@@ -131,6 +146,8 @@ private:
     void paintScopeTabs(HDC dc);
     void paintSortMenu(HDC dc);
     int footerChoiceAt(int x, int y) const;
+    int footerIconAt(int x, int y) const; // 0 ⓘ, 1 清历史 broom; -1 neither
+    void layoutFooterIcons();
     int scopeTabAt(int x, int y) const;
     int menuItemAt(int x, int y) const;
     void openSortMenu();
@@ -281,6 +298,21 @@ private:
     bool m_regexMode = false; // Ctrl+R: every word of the query is a regex
     int m_typeChip = -1; // the type strip's choice: -1 none, -2 folders, else a kind
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
+    // Status strip, right end: ⓘ and the clear-history broom, drawn as glyphs
+    // from Segoe MDL2 Assets (present on every Windows 10), hit-tested on the
+    // same rects they are painted into.
+    RECT m_iconInfo {};
+    RECT m_iconBroom {};
+    HFONT m_fontGlyph = nullptr;
+    int m_iconHover = -1; // 0 ⓘ, 1 broom, -1 none
+    // Empty page: the excluded-folders line and its two links.
+    int m_leftOutFolders = 0;
+    RECT m_excludeBar {};
+    RECT m_linkSearch {};
+    RECT m_linkRules {};
+    // Help page's 排除规则 card content, straight from the crawl rules.
+    QStringList m_excludePaths;
+    QStringList m_excludeNames;
 
     // Material state. m_materialTier is the tier actually applied to the
     // frame (Tier::None = the baked/solid path owns the background).
