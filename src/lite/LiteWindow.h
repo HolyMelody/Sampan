@@ -7,6 +7,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <functional>
@@ -41,10 +42,20 @@ public:
     void clearResults(); // a new search of the other mode starts: drop every row
     void addContentResults(const QList<ws::SearchResult>& results);
     void setStatus(const QString& text);
+    // What the empty list says while the content scan is still running ("正在
+    // 搜索文件内容… 12 340 个文件"), instead of the key hints. Empty clears it.
+    void setHintOverride(const QString& text);
     // The mode badge by the status ("内容" while content search is on).
     void setModeBadge(const QString& text);
-    // The current sort, shown beside the badge ("最匹配" etc.).
-    void setSortLabel(const QString& text);
+    // The footer's choices, bottom left: 最匹配 / 最新 / 最早 / 更多 while words
+    // are typed, 最近修改 / 最近打开 while the box is empty (WinShun's two start
+    // lists). `menu` is what 更多 opens; `current` / `menuCurrent` say which one
+    // is on (-1: none, and the 更多 chip keeps its own word).
+    void setFooterChoices(const QStringList& labels, int current, const QStringList& menu,
+        int menuCurrent);
+    // The scope tabs at the right of the query row: 0 全部 / 1 文件 / 2 内容. With
+    // 文件夹 chosen on the type strip, 文件 carries it as a smaller label.
+    void setScopeTab(int tab, bool folders);
 
     // "Ctrl+Alt+Space" style; empty unregisters. The window toggles itself.
     bool setHotkey(const QString& spec);
@@ -71,10 +82,14 @@ public:
     std::function<void()> onTerminal; // Ctrl+T: open containing folder in a terminal
     std::function<void()> onDelete;   // Ctrl+D: delete to the Recycle Bin
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
-    std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
+    std::function<void()> onCycleSort; // Ctrl+Tab / Ctrl+S: next sort order
     std::function<void()> onToggleRegex; // Ctrl+R: regex mode on or off
     std::function<void(int)> onTypeChip; // a chip of the type strip was clicked
+    std::function<void(int)> onFooterChoice; // a footer chip: 0..2 a sort, 3 the 更多 chip
+    std::function<void(int)> onMenuChoice;   // an item of the 更多 menu
+    std::function<void(int)> onScopeTab;     // 0 全部 / 1 文件 / 2 内容
     std::function<void()> onHidden;
+    std::function<void()> onShown; // the box just came up: the start list is due
     std::function<void()> onQuit; // tray menu "退出"
     std::function<void(int)> onBackdropMode; // tray menu picked a material mode
 
@@ -109,6 +124,18 @@ private:
     void releaseVeilBrush();
     void onEnvironmentChange(); // re-probe on DWM/theme/display/session msgs
     void paintStatus(HDC dc, const RECT& rc);
+    // The bottom-left choices and the menu 更多 opens.
+    void layoutFooterChips();
+    void layoutScopeTabs();
+    void paintFooterChips(HDC dc, int& x);
+    void paintScopeTabs(HDC dc);
+    void paintSortMenu(HDC dc);
+    int footerChoiceAt(int x, int y) const;
+    int scopeTabAt(int x, int y) const;
+    int menuItemAt(int x, int y) const;
+    void openSortMenu();
+    void closeSortMenu();
+    void chooseMenuRow(int index); // keyboard: the arrow keys then Enter
     // The type strip: chips drawn once per change, never per frame.
     void paintTypeStrip(HDC dc);
     void invalidateTypeStrip();
@@ -164,10 +191,25 @@ private:
     int m_hover = -1;
     int m_scroll = 0; // pixels from the top
     QString m_status;
+    QString m_hintOverride;
     bool m_deleteArmed = false; // the status strip is asking "delete X?"
     QString m_deleteName;
     QString m_badge;
-    QString m_sortLabel;
+    // Footer: the choices drawn bottom left, and the 更多 menu's rows. Both are
+    // measured in layout (one DrawText each per change), never per frame.
+    QStringList m_footerLabels;
+    QStringList m_menuItems;
+    int m_footerCurrent = -1;
+    int m_menuCurrent = -1;
+    int m_footerHover = -1;
+    bool m_menuOpen = false;
+    int m_menuHover = -1;
+    RECT m_menuRect {};
+    std::vector<Chip> m_footerChips; // ids: index in m_footerLabels
+    // Scope tabs: 0 全部 / 1 文件 / 2 内容, ids match their indices.
+    std::vector<Chip> m_scopeChips;
+    int m_scopeTab = 0;
+    bool m_scopeFolders = false;
     bool m_helpMode = false; // query starts with '?' — results area shows help
     int m_helpScroll = 0;    // the help page is taller than the list: scroll offset
     int m_helpTarget = 0;    // where the smooth scroll is heading

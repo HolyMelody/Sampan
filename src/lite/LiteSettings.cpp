@@ -1,7 +1,9 @@
 #include "LiteSettings.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
+#include <QStringList>
 
 #include <algorithm>
 #include <cstdlib>
@@ -64,4 +66,41 @@ int LiteSettings::backdropMode() const
 void LiteSettings::setBackdropMode(int mode)
 {
     m_settings.setValue(QStringLiteral("Window/BackdropMode"), std::clamp(mode, 0, 2));
+}
+
+int LiteSettings::scope() const
+{
+    return static_cast<int>(std::clamp<qlonglong>(
+        m_settings.value(QStringLiteral("Window/Scope"), 0).toLongLong(), 0, 2));
+}
+
+void LiteSettings::setScope(int tab)
+{
+    m_settings.setValue(QStringLiteral("Window/Scope"), std::clamp(tab, 0, 2));
+}
+
+int LiteSettings::startList() const
+{
+    return static_cast<int>(std::clamp<qlonglong>(
+        m_settings.value(QStringLiteral("Window/StartList"), 0).toLongLong(), 0, 1));
+}
+
+void LiteSettings::setStartList(int which)
+{
+    m_settings.setValue(QStringLiteral("Window/StartList"), std::clamp(which, 0, 1));
+}
+
+QStringList LiteSettings::history() const
+{
+    QStringList paths = m_settings.value(QStringLiteral("Window/History")).toStringList();
+    // A path that no longer exists is not worth a row at rest.
+    paths.erase(std::remove_if(paths.begin(), paths.end(),
+                    [](const QString& p) { return !QFileInfo::exists(p); }),
+        paths.end());
+    return paths;
+}
+
+void LiteSettings::setHistory(const QStringList& paths)
+{
+    m_settings.setValue(QStringLiteral("Window/History"), paths);
 }

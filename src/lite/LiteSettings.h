@@ -25,6 +25,17 @@ public:
     int backdropMode() const;
     void setBackdropMode(int mode);
 
+    // 范围标签: 0 全部 / 1 文件 / 2 内容 (the tabs at the right of the query row).
+    int scope() const;
+    void setScope(int tab);
+    // At rest: 0 最近修改 / 1 最近打开.
+    int startList() const;
+    void setStartList(int which);
+    // Opened paths, newest first: what 最近打开 lists, and what the engine
+    // resolves through RecentOnDisk.
+    QStringList history() const;
+    void setHistory(const QStringList& paths);
+
     QString dataDir() const { return m_dir; }
     QString indexDir() const { return m_dir + QStringLiteral("/index"); }
 

@@ -39,6 +39,10 @@ private:
     void doSubmitSearch(const QString& text); // the request itself; content mode debounces into it
     void resubmit(); // same text, other mode or sort
     void setContentMode(bool on);
+    // 全部 / 文件 / 内容, as the tabs at the right of the query row do it.
+    void setScopeTab(int tab);
+    // The footer's chips: 更多 opens the menu, released as onMenuChoice.
+    void refreshFooter();
     void updateBadge(); // the mode badge: 内容, the type a word named, and 正则
     void cycleSort();
     void toggleRegex(); // Ctrl+R: every word of the query is a regex
@@ -59,6 +63,7 @@ private:
     void onIndexStateChanged();
 
     void activateResult(const ws::SearchResult& result);
+    void noteOpened(const QString& path); // feeds 最近打开 (Request::history)
     void revealSelected();   // Explorer, item selected
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
@@ -108,10 +113,14 @@ private:
     std::unique_ptr<ws::SystemCatalog> m_places;
     std::unique_ptr<ws::SearchEngine> m_engine;
     bool m_contentMode = false;
-    int m_sortMode = 0;
+    int m_sortMode = 0;       // index into kSortModes (LiteApp.cpp)
+    int m_scopeTab = 0;       // 0 全部 / 1 文件 / 2 内容 (Window/Scope)
+    bool m_startOpened = false; // at rest: 最近打开 (yes) or 最近修改 (no)
     quint64 m_requestId = 0;
     bool m_contentBatches = false; // content rows of the current request arrived
+    bool m_indexWasReady = false; // the loading→ready edge was already answered
     QString m_typeLabel; // the "/type" suffix of the current query, for the badge
+    QStringList m_history; // opened paths, newest first (Window/History)
     QTimer m_contentDebounce; // a content scan costs minutes: one per pause in typing, not per key
     std::deque<CliRequest> m_cliQueue;
     std::optional<CliRequest> m_cliActive;

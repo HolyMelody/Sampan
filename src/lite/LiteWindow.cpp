@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwctype>
 #include <deque>
@@ -55,7 +56,7 @@ constexpr int kForegroundRetries = 8;
 // The card carries the placeholder, so the list only teaches the keys that are
 // not discoverable from the field.
 constexpr wchar_t kHintText[] =
-    L"Enter 打开 · Ctrl+Enter 文件位置 · Tab 换范围 · Ctrl+Tab 换排序 · Ctrl+1…9 换类型 · F2 内容搜索";
+    L"Enter 打开 · Ctrl+Enter 文件位置 · Tab 换范围 · Ctrl+Tab 换类型 · Ctrl+S 换排序 · F2 内容搜索";
 // Text and shapes cannot express "leave this pixel alone" in GDI, so the cached
 // help page is drawn on this colour and blitted with TransparentBlt.
 constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
@@ -172,8 +173,10 @@ const std::vector<HelpSection>& helpSections()
             {L"单击", L"选中这一行"},
         }},
         {L"范围与筛选", {
-            {L"Tab", L"切换范围：名称 → 内容（同 F2）"},
-            {L"Ctrl+Tab", L"换个排序方式"},
+            {L"Tab / Shift+Tab", L"切换范围：全部 → 文件 → 内容"},
+            {L"全部 / 文件 / 内容", L"窗口右上角，点一下只留那一类结果"},
+            {L"Ctrl+Tab", L"换类型：不限 → 文件夹 → 文档 → 图片…"},
+            {L"Ctrl+S", L"换排序：最匹配 → 最新 → 最早 → 更多里的各项"},
             {L"Ctrl+1 … 9", L"类型条：文件夹、文档、图片…逐格选"},
             {L"Ctrl+0", L"类型条回到「不限」"},
             {L"Ctrl+R", L"正则模式：整个查询按正则解释"},
@@ -202,6 +205,8 @@ const std::vector<HelpSection>& helpSections()
         }},
         {L"搜索", {
             {L"直接输入", L"按名称匹配，支持拼音与简拼"},
+            {L"空输入", L"底部「最近修改 / 最近打开」：最近写过的、最近开过的"},
+            {L"排序条", L"底部「最匹配 / 最新 / 最早」，或「更多」里按名称、文件夹、类型、大小"},
             {L"类型条", L"点顶上一排格子，只留这一类；再点「不限」放开"},
             {L"空格+类型", L"报告 docx · 报告 文档 · 报告 pdf,docx"},
             {L"文件夹/", L"只在这里面找：book/ · 工作/abc/"},
@@ -873,6 +878,12 @@ bool LiteWindow::create()
     // NOTE: DwmExtendFrameIntoClientArea(-1) made the whole window glass on Win10
     // and broke input — do not re-add without the ULW repaint path.
     m_dpi = ::GetDpiForWindow(m_frame);
+    // The window was created before the scale was known (DPI awareness is set
+    // by main before any window, so this is the monitor's real scale): give it
+    // the DIP-scaled size now instead of leaving a 720-pixel box on a 150%
+    // screen.
+    ::SetWindowPos(m_frame, nullptr, 0, 0, px(ltheme::kWindowWidth, m_dpi),
+        px(460, m_dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
     // The query line is drawn by us into the frame's back buffer: no child
     // window, so the card, the magnifier and the caret are one surface.
@@ -979,6 +990,9 @@ void LiteWindow::layout()
     const int gap = px(ltheme::kGap, m_dpi);
     (void)gap;
     m_inputRect = {padx, pady, w - padx, pady + inputH};
+    // The scope tabs take the right end of the query row, as WinShun's do: the
+    // card ends where they begin.
+    layoutScopeTabs();
     // The type strip sits under the card, one line of chips; the results take
     // what is left down to the status strip.
     const int stripH = px(ltheme::kTypeStripHeight, m_dpi);
@@ -994,6 +1008,7 @@ void LiteWindow::layout()
     m_input.setFont(m_fontTitle);
     m_input.setCard(m_inputRect);
     layoutTypeChips();
+    layoutFooterChips();
     applyRoundRegion();
     updateShadow();
 }
@@ -1325,11 +1340,18 @@ void LiteWindow::show(const QString& query)
     // two cheap API calls, and the press closes the box the moment it happens.
     ::SetTimer(m_frame, kOutsideTimer, kOutsidePollMs, nullptr);
     setRawMouseSink(m_frame, true);
+    // Nothing typed yet: the start list (最近修改 / 最近打开) has to be asked
+    // for on every summon — the newest files are not the same as last time.
+    if (onShown)
+        onShown();
 }
 
 void LiteWindow::hide() noexcept
 {
     disarmDelete();
+    // An open 更多 menu never outlives the box.
+    m_menuOpen = false;
+    m_menuHover = -1;
     // The shadow goes first. It sits *under* the frame, so the frame keeps
     // covering that area until it goes; hiding the frame first left the bare
     // shadow composited on the desktop for as long as the frame's own hide
@@ -1430,15 +1452,18 @@ void LiteWindow::setStatus(const QString& text)
     invalidateStatusStrip();
 }
 
+void LiteWindow::setHintOverride(const QString& text)
+{
+    if (m_hintOverride == text)
+        return;
+    m_hintOverride = text;
+    if (m_rows.isEmpty())
+        invalidateResultsRegion();
+}
+
 void LiteWindow::setModeBadge(const QString& text)
 {
     m_badge = text;
-    invalidateStatusStrip();
-}
-
-void LiteWindow::setSortLabel(const QString& text)
-{
-    m_sortLabel = text;
     invalidateStatusStrip();
 }
 
@@ -1678,6 +1703,318 @@ void LiteWindow::invalidateInputRegion()
     ::InvalidateRect(m_frame, &rc, FALSE);
 }
 
+// The footer's chips and the 更多 menu, measured once per layout: a click tests
+// the same rects the paint drew, so the two can never disagree.
+void LiteWindow::layoutFooterChips()
+{
+    m_footerChips.clear();
+    if (!m_frame || !m_fontStatus || m_footerLabels.isEmpty())
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    const int statusH = px(ltheme::kStatusHeight, m_dpi);
+    RECT strip {0, rc.bottom - statusH, rc.right, rc.bottom};
+    HDC dc = ::GetDC(m_frame);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    const int gapX = px(3, m_dpi);
+    const int padX = px(12, m_dpi);
+    int x = strip.left + px(6, m_dpi);
+    for (int i = 0; i < m_footerLabels.size(); ++i) {
+        SIZE sz {};
+        ::GetTextExtentPoint32W(dc, u16(m_footerLabels[i]),
+            static_cast<int>(m_footerLabels[i].size()), &sz);
+        // The 更多 chip carries a caret after its word.
+        const int extra = i == m_footerLabels.size() - 1 && !m_menuItems.isEmpty() ? px(10, m_dpi) : 0;
+        const int w = sz.cx + padX + extra;
+        m_footerChips.push_back({i, {x, strip.top, x + w, strip.bottom}, m_footerLabels[i]});
+        x += w + gapX;
+    }
+    // The menu sits above the 更多 chip, as tall as its rows.
+    if (!m_menuItems.isEmpty() && m_footerChips.size() == static_cast<std::size_t>(m_footerLabels.size())) {
+        const Chip& more = m_footerChips.back();
+        const int itemH = px(28, m_dpi);
+        const int w = px(150, m_dpi);
+        RECT r {more.rc.left, strip.top - px(4, m_dpi) - itemH * static_cast<int>(m_menuItems.size()),
+            more.rc.left + w, strip.top - px(4, m_dpi)};
+        if (r.right > rc.right - px(6, m_dpi)) { // keep it inside the window
+            const int shift = r.right - (rc.right - px(6, m_dpi));
+            r.left -= shift;
+            r.right -= shift;
+        }
+        m_menuRect = r;
+    }
+    ::SelectObject(dc, oldFont);
+    ::ReleaseDC(m_frame, dc);
+}
+
+// 全部 / 文件 / 内容 at the right of the query row: the card ends where they
+// begin, so the typed words never run underneath. 文件 reserves the width of
+// 文件夹: the smaller label must not make the row jump when it appears.
+void LiteWindow::layoutScopeTabs()
+{
+    m_scopeChips.clear();
+    if (!m_frame || !m_fontStatus)
+        return;
+    RECT rc {};
+    ::GetClientRect(m_frame, &rc);
+    const int padx = px(ltheme::kWindowPadX, m_dpi);
+    const int inputH = px(ltheme::kInputHeight, m_dpi);
+    const int tabH = std::min(inputH - px(4, m_dpi), px(26, m_dpi));
+    const int padX = px(12, m_dpi);
+    const int gap = px(3, m_dpi);
+    const QStringList labels {QStringLiteral("全部"), QStringLiteral("文件"),
+        QStringLiteral("内容")};
+
+    HDC dc = ::GetDC(m_frame);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    int widths[3] {};
+    SIZE sz {};
+    ::GetTextExtentPoint32W(dc, u16(labels[0]), static_cast<int>(labels[0].size()), &sz);
+    widths[0] = sz.cx + padX;
+    ::GetTextExtentPoint32W(dc, u16(QStringLiteral("文件夹")), 3, &sz);
+    widths[1] = sz.cx + padX;
+    ::GetTextExtentPoint32W(dc, u16(labels[2]), static_cast<int>(labels[2].size()), &sz);
+    widths[2] = sz.cx + padX;
+    ::SelectObject(dc, oldFont);
+    ::ReleaseDC(m_frame, dc);
+
+    int right = rc.right - padx;
+    int left = right - (widths[0] + widths[1] + widths[2] + gap * 2);
+    // Nothing typed and nothing to choose: the box still shows them, as the
+    // upstream launcher does, but never at the cost of the field itself.
+    if (left < rc.left + px(200, m_dpi))
+        return;
+    const int top = px(ltheme::kWindowPadY, m_dpi) + (inputH - tabH) / 2;
+    for (int i = 0; i < 3; ++i) {
+        const QString text = (i == 1 && m_scopeFolders) ? QStringLiteral("文件夹") : labels[i];
+        m_scopeChips.push_back({i, {left, top, left + widths[i], top + tabH}, text});
+        left += widths[i] + gap;
+    }
+    // The card gives its right end to them.
+    m_inputRect.right = m_scopeChips.front().rc.left - px(8, m_dpi);
+}
+
+void LiteWindow::setFooterChoices(const QStringList& labels, int current,
+    const QStringList& menu, int menuCurrent)
+{
+    const bool same = labels == m_footerLabels && current == m_footerCurrent
+        && menu == m_menuItems && menuCurrent == m_menuCurrent;
+    m_footerLabels = labels;
+    m_footerCurrent = current;
+    m_menuItems = menu;
+    m_menuCurrent = menuCurrent;
+    if (!same) {
+        if (m_menuOpen && menu.isEmpty())
+            m_menuOpen = false;
+        m_footerHover = -1;
+        layoutFooterChips();
+        invalidateStatusStrip();
+    }
+}
+
+void LiteWindow::setScopeTab(int tab, bool folders)
+{
+    tab = std::clamp(tab, 0, 2);
+    if (tab == m_scopeTab && folders == m_scopeFolders)
+        return;
+    m_scopeTab = tab;
+    m_scopeFolders = folders;
+    layout(); // the 文件 tab's width may change, and so may the card's
+    invalidateInputRegion();
+    invalidateStatusStrip();
+}
+
+int LiteWindow::footerChoiceAt(int x, int y) const
+{
+    POINT pt {x, y};
+    for (const Chip& chip : m_footerChips)
+        if (::PtInRect(&chip.rc, pt))
+            return chip.id;
+    return -1;
+}
+
+int LiteWindow::scopeTabAt(int x, int y) const
+{
+    POINT pt {x, y};
+    for (const Chip& chip : m_scopeChips)
+        if (::PtInRect(&chip.rc, pt))
+            return chip.id;
+    return -1;
+}
+
+int LiteWindow::menuItemAt(int x, int y) const
+{
+    if (!m_menuOpen || m_menuItems.isEmpty())
+        return -1;
+    POINT pt {x, y};
+    if (!::PtInRect(&m_menuRect, pt))
+        return -1;
+    const int itemH = (m_menuRect.bottom - m_menuRect.top) / static_cast<int>(m_menuItems.size());
+    const int index = (y - m_menuRect.top) / std::max(1, itemH);
+    return index >= 0 && index < m_menuItems.size() ? index : -1;
+}
+
+void LiteWindow::openSortMenu()
+{
+    if (m_menuItems.isEmpty() || m_menuOpen)
+        return;
+    m_menuOpen = true;
+    m_menuHover = -1;
+    layoutFooterChips();
+    RECT rc = m_menuRect;
+    ::InflateRect(&rc, px(2, m_dpi), px(2, m_dpi));
+    ::InvalidateRect(m_frame, &rc, FALSE);
+}
+
+void LiteWindow::closeSortMenu()
+{
+    if (!m_menuOpen)
+        return;
+    m_menuOpen = false;
+    m_menuHover = -1;
+    RECT rc = m_menuRect;
+    ::InflateRect(&rc, px(2, m_dpi), px(2, m_dpi));
+    ::InvalidateRect(m_frame, &rc, FALSE);
+}
+
+void LiteWindow::chooseMenuRow(int index)
+{
+    if (index < 0 || index >= m_menuItems.size())
+        return;
+    closeSortMenu();
+    if (onMenuChoice)
+        onMenuChoice(index);
+}
+
+void LiteWindow::paintFooterChips(HDC dc, int& x)
+{
+    if (m_footerChips.empty())
+        return;
+    ::SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HBRUSH pill = ::CreateSolidBrush(ltheme::kEditBg);
+    HBRUSH hover = ::CreateSolidBrush(ltheme::kRowHover);
+    for (const Chip& chip : m_footerChips) {
+        const bool active = chip.id == m_footerCurrent;
+        const bool hot = chip.id == m_footerHover;
+        RECT rc = chip.rc;
+        ::InflateRect(&rc, 0, -px(4, m_dpi));
+        if (active || hot) {
+            HGDIOBJ oldBrush = ::SelectObject(dc, active ? pill : hover);
+            ::RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom,
+                px(9, m_dpi), px(9, m_dpi));
+            ::SelectObject(dc, oldBrush);
+        }
+        ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
+        RECT tr = chip.rc;
+        const bool caret = chip.id == m_footerChips.size() - 1 && !m_menuItems.isEmpty();
+        if (caret)
+            tr.right -= px(10, m_dpi);
+        ::DrawTextW(dc, u16(chip.text), -1, &tr,
+            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        if (caret) {
+            // A small triangle, not a font glyph: nothing here may trigger
+            // system font fallback.
+            const int cx = tr.right + px(5, m_dpi);
+            const int cy = (rc.top + rc.bottom) / 2;
+            POINT tri[3] {{cx - px(3, m_dpi), cy - px(2, m_dpi)},
+                {cx + px(3, m_dpi), cy - px(2, m_dpi)}, {cx, cy + px(3, m_dpi)}};
+            HGDIOBJ oldB = ::SelectObject(dc, ::GetStockObject(NULL_BRUSH));
+            HBRUSH solid = ::CreateSolidBrush(ltheme::kSub);
+            HGDIOBJ oldBB = ::SelectObject(dc, solid);
+            ::Polygon(dc, tri, 3);
+            ::SelectObject(dc, oldBB);
+            ::DeleteObject(solid);
+            ::SelectObject(dc, oldB);
+        }
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(pill);
+    ::DeleteObject(hover);
+    ::DeleteObject(pen);
+    ::SelectObject(dc, oldFont);
+    x = m_footerChips.back().rc.right + px(10, m_dpi);
+}
+
+void LiteWindow::paintScopeTabs(HDC dc)
+{
+    if (m_scopeChips.empty())
+        return;
+    ::SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HBRUSH pill = ::CreateSolidBrush(ltheme::kEditBg);
+    for (const Chip& chip : m_scopeChips) {
+        const bool active = chip.id == m_scopeTab;
+        if (active) {
+            HGDIOBJ oldBrush = ::SelectObject(dc, pill);
+            ::RoundRect(dc, chip.rc.left, chip.rc.top, chip.rc.right, chip.rc.bottom,
+                px(10, m_dpi), px(10, m_dpi));
+            ::SelectObject(dc, oldBrush);
+        }
+        ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
+        RECT tr = chip.rc;
+        ::DrawTextW(dc, u16(chip.text), -1, &tr,
+            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(pill);
+    ::DeleteObject(pen);
+    ::SelectObject(dc, oldFont);
+}
+
+// The 更多 menu: a card over the list, above the chip that opened it.
+void LiteWindow::paintSortMenu(HDC dc)
+{
+    if (!m_menuOpen || m_menuItems.isEmpty())
+        return;
+    const int rad = px(10, m_dpi) * 2;
+    // Its own soft edge: a hairline plus a white card, no shadow window.
+    HBRUSH card = ::CreateSolidBrush(ltheme::kEditBg);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldBrush = ::SelectObject(dc, card);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    ::RoundRect(dc, m_menuRect.left, m_menuRect.top, m_menuRect.right, m_menuRect.bottom, rad, rad);
+    ::SelectObject(dc, oldBrush);
+    ::SelectObject(dc, oldPen);
+
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    ::SetBkMode(dc, TRANSPARENT);
+    const int itemH = (m_menuRect.bottom - m_menuRect.top) / static_cast<int>(m_menuItems.size());
+    HBRUSH hot = ::CreateSolidBrush(ltheme::kRowHover);
+    for (int i = 0; i < m_menuItems.size(); ++i) {
+        RECT row {m_menuRect.left, m_menuRect.top + itemH * i, m_menuRect.right,
+            m_menuRect.top + itemH * (i + 1)};
+        if (i == m_menuHover) {
+            HGDIOBJ oldB = ::SelectObject(dc, hot);
+            HGDIOBJ oldP = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+            RECT in = row;
+            ::InflateRect(&in, -px(4, m_dpi), 0);
+            ::RoundRect(dc, in.left, in.top, in.right, in.bottom, px(6, m_dpi), px(6, m_dpi));
+            ::SelectObject(dc, oldB);
+            ::SelectObject(dc, oldP);
+        }
+        if (i == m_menuCurrent) { // the one in force: a bar, not a font tick
+            RECT bar {row.left + px(8, m_dpi), row.top + px(8, m_dpi),
+                row.left + px(10, m_dpi), row.bottom - px(8, m_dpi)};
+            HBRUSH accent = ::CreateSolidBrush(ltheme::kBadgeBg);
+            ::FillRect(dc, &bar, accent);
+            ::DeleteObject(accent);
+        }
+        ::SetTextColor(dc, i == m_menuCurrent ? ltheme::kTitle : ltheme::kSub);
+        RECT text {row.left + px(18, m_dpi), row.top, row.right - px(10, m_dpi), row.bottom};
+        ::DrawTextW(dc, u16(m_menuItems[i]), -1, &text,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    }
+    ::DeleteObject(hot);
+    ::SelectObject(dc, oldFont);
+    ::DeleteObject(card);
+    ::DeleteObject(pen);
+}
+
 void LiteWindow::invalidateStatusStrip(){
     if (!m_frame)
         return;
@@ -1737,8 +2074,8 @@ void LiteWindow::layoutTypeChips()
         return;
     HDC dc = ::GetDC(m_frame);
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
-    const int gapX = px(4, m_dpi);
-    const int padX = px(18, m_dpi);
+    const int gapX = px(3, m_dpi);
+    const int padX = px(12, m_dpi);
     int x = m_typeStripRect.left + px(2, m_dpi);
     const auto add = [&](const QString& text, int id) {
         SIZE sz {};
@@ -2283,6 +2620,8 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
     const int edge = px(ltheme::kWindowPadX / 2, m_dpi);
     int x = strip.left + edge;
     const int cy = (strip.top + strip.bottom) / 2;
+    // Bottom left first: how the list is chosen (WinShun's chips).
+    paintFooterChips(dc, x);
     if (!m_badge.isEmpty()) {
         RECT badge {x, cy - px(9, m_dpi), x, cy + px(9, m_dpi)};
         HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
@@ -2304,32 +2643,25 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
         ::SelectObject(dc, oldFont);
         x = badge.right + px(6, m_dpi);
     }
-    if (!m_sortLabel.isEmpty()) {
-        HGDIOBJ f = ::SelectObject(dc, m_fontStatus);
-        ::SetTextColor(dc, ltheme::kSub);
-        RECT sortRc {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
-        ::DrawTextW(dc, u16(m_sortLabel), -1, &sortRc,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
-        ::SelectObject(dc, f);
-        SIZE sz {};
-        HGDIOBJ f2 = ::SelectObject(dc, m_fontStatus);
-        ::GetTextExtentPoint32W(dc, u16(m_sortLabel), static_cast<int>(m_sortLabel.size()), &sz);
-        ::SelectObject(dc, f2);
-        x += sz.cx + px(10, m_dpi);
-    }
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    // The selected row's path owns the right end; the status stops short of it
+    // so the two never overprint each other.
+    const bool pathShown = m_selected >= 0 && m_selected < m_rows.size()
+        && !m_rows.at(m_selected).result.path.isEmpty();
+    const int statusRight = pathShown ? strip.right - px(400, m_dpi) - px(12, m_dpi)
+                                      : strip.right - px(12, m_dpi);
     if (m_deleteArmed) {
         // The confirm bar takes the status slot, in the accent color so it
         // reads as an action waiting for Enter — not just another message.
         ::SetTextColor(dc, ltheme::kBadgeBg);
         const QString confirm = QStringLiteral("将「%1」移入回收站？Enter 确认 · Esc 取消")
             .arg(m_deleteName);
-        RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+        RECT text {x, strip.top, statusRight, strip.bottom};
         ::DrawTextW(dc, u16(confirm), -1, &text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
     } else {
         ::SetTextColor(dc, ltheme::kSub);
-        RECT text {x, strip.top, strip.right - px(200, m_dpi), strip.bottom};
+        RECT text {x, strip.top, statusRight, strip.bottom};
         ::DrawTextW(dc, u16(m_status), -1, &text,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
@@ -2346,6 +2678,8 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
             ::SelectObject(dc, f2);
         }
     }
+    // Last, so it covers the list and the strip alike.
+    paintSortMenu(dc);
 }
 
 void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
@@ -2520,11 +2854,45 @@ void LiteWindow::paintHint(HDC dc)
         return;
     if (m_hintWrapW != boxW || m_hintLines.empty())
         wrapHint(boxW);
+    int y = m_resultsRect.top + px(10, m_dpi);
+    const int lineH = px(21, m_dpi);
+    // A content scan runs over hundreds of thousands of files: while it does,
+    // the empty list says so instead of teaching keys over a blank page.
+    if (!m_hintOverride.isEmpty()) {
+        HGDIOBJ f = ::SelectObject(dc, m_fontStatus);
+        const int oldBg = ::SetBkMode(dc, TRANSPARENT);
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT rc {m_resultsRect.left + padX, y + px(18, m_dpi), m_resultsRect.right - padX,
+            y + px(18, m_dpi) + px(24, m_dpi)};
+        ::DrawTextW(dc, u16(m_hintOverride), -1, &rc,
+            DT_CENTER | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX);
+        ::SetBkMode(dc, oldBg);
+        ::SelectObject(dc, f);
+        return;
+    }
+    // Nothing found with words typed: say which query came back empty, and what
+    // loosens it, before the key list. (Upstream's "没有找到 “x”" line.)
+    const QString typed = query().trimmed();
+    if (!typed.isEmpty() && y + lineH * 3 < m_resultsRect.bottom) {
+        ::SelectObject(dc, m_fontTitle);
+        ::SetBkMode(dc, TRANSPARENT);
+        ::SetTextColor(dc, ltheme::kTitle);
+        y += px(6, m_dpi);
+        RECT head {m_resultsRect.left + padX, y, m_resultsRect.right - padX, y + px(24, m_dpi)};
+        const QString line = QStringLiteral("没有找到 “%1”").arg(typed);
+        ::DrawTextW(dc, u16(line), -1, &head,
+            DT_CENTER | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS | DT_NOPREFIX);
+        y += px(28, m_dpi);
+        ::SelectObject(dc, m_fontSub);
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT advice {m_resultsRect.left + padX, y, m_resultsRect.right - padX, y + lineH};
+        ::DrawTextW(dc, L"按 Ctrl+Tab 换个类型，Tab 切换范围", -1, &advice,
+            DT_CENTER | DT_SINGLELINE | DT_TOP | DT_NOPREFIX);
+        y += lineH + px(6, m_dpi);
+    }
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
     const int oldMode = ::SetBkMode(dc, TRANSPARENT);
     ::SetTextColor(dc, ltheme::kSub);
-    int y = m_resultsRect.top + px(10, m_dpi);
-    const int lineH = px(21, m_dpi);
     for (const std::wstring& line : m_hintLines) {
         RECT rc {m_resultsRect.left + padX, y, m_resultsRect.right - padX, y + lineH};
         ::DrawTextW(dc, line.c_str(), -1, &rc, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
@@ -2812,6 +3180,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 {
                     lprobe::Scope stage("paint.input");
                     self->m_input.paint(dc);
+                    self->paintScopeTabs(dc);
                 }
                 {
                     lprobe::Scope stage("paint.type");
@@ -2839,6 +3208,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 {
                     lprobe::Scope stage("paint.input");
                     self->m_input.paint(dc);
+                    self->paintScopeTabs(dc);
                 }
                 {
                     lprobe::Scope stage("paint.type");
@@ -2911,6 +3281,27 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // Editing keys first; everything else is the box's own behaviour.
         if (self->m_input.onKeyDown(wp))
             return 0;
+        // The 更多 menu, while it is open, owns the arrow keys, Enter and Esc
+        // (Esc closes just the menu, as WinShun's does).
+        if (self->m_menuOpen) {
+            const int count = static_cast<int>(self->m_menuItems.size());
+            switch (wp) {
+            case VK_UP:
+                self->m_menuHover = self->m_menuHover <= 0 ? count - 1 : self->m_menuHover - 1;
+                ::InvalidateRect(hwnd, &self->m_menuRect, FALSE);
+                return 0;
+            case VK_DOWN:
+                self->m_menuHover = (self->m_menuHover + 1) % std::max(1, count);
+                ::InvalidateRect(hwnd, &self->m_menuRect, FALSE);
+                return 0;
+            case VK_RETURN:
+                self->chooseMenuRow(self->m_menuHover >= 0 ? self->m_menuHover : self->m_menuCurrent);
+                return 0;
+            case VK_ESCAPE:
+                self->closeSortMenu();
+                return 0;
+            }
+        }
         switch (wp) {
         case VK_UP: self->moveSelection(-1); return 0;
         case VK_DOWN: self->moveSelection(1); return 0;
@@ -2930,15 +3321,36 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case VK_F2: self->toggleMode(); return 0;
         case VK_TAB:
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
-                if (self->onCycleSort)
-                    self->onCycleSort();
+                // Ctrl+Tab walks the type strip, as WinShun's hint says.
+                if (self->onTypeChip) {
+                    const int count = fileTypeCount();
+                    // -1 不限, -2 文件夹, then the kinds: all of them, in order.
+                    const int order = self->m_typeChip == -1 ? 0
+                        : (self->m_typeChip == -2 ? 1 : self->m_typeChip + 2);
+                    const int step = (::GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+                    const int next = ((order + step) % (count + 2) + (count + 2)) % (count + 2);
+                    self->onTypeChip(next == 0 ? -1 : (next == 1 ? -2 : next - 2));
+                }
             } else {
-                self->toggleMode();
+                // Tab alone switches the scope: 全部 → 文件 → 内容 → 全部.
+                const int step = (::GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+                const int next = ((self->m_scopeTab + step) % 3 + 3) % 3;
+                if (self->onScopeTab)
+                    self->onScopeTab(next);
             }
             return 0;
         case 'E':
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
                 self->toggleMode();
+                return 0;
+            }
+            break;
+        case 'S':
+            // Ctrl+S cycles the order, as WinShun's footer says; Ctrl+Tab keeps
+            // working for anyone used to this box.
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onCycleSort)
+                    self->onCycleSort();
                 return 0;
             }
             break;
@@ -3022,6 +3434,21 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         const int y = GET_Y_LPARAM(lp);
         if (::GetCapture() == hwnd)
             self->m_input.onMouseMove(x); // drag-select inside the card
+        // Hover on the footer's chips and in the 更多 menu: a fill, not a
+        // repaint of the list.
+        {
+            const int over = self->m_menuOpen ? self->menuItemAt(x, y) : -1;
+            if (over != self->m_menuHover) {
+                self->m_menuHover = over;
+                RECT rc = self->m_menuRect;
+                ::InvalidateRect(hwnd, &rc, FALSE);
+            }
+            const int chip = self->footerChoiceAt(x, y);
+            if (chip != self->m_footerHover) {
+                self->m_footerHover = chip;
+                self->invalidateStatusStrip();
+            }
+        }
         const int row = self->rowAt(y - self->m_resultsRect.top);
         if (row != self->m_hover) {
             const int old = self->m_hover;
@@ -3045,6 +3472,35 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
         ::SetFocus(hwnd);
+        // An open 更多 menu takes the click first: on a row it chooses, anywhere
+        // else it just closes and the click does what it would have done.
+        if (self->m_menuOpen) {
+            const int item = self->menuItemAt(x, y);
+            self->closeSortMenu();
+            if (item >= 0) {
+                if (self->onMenuChoice)
+                    self->onMenuChoice(item);
+                return 0;
+            }
+        }
+        // A scope tab: 全部 / 文件 / 内容.
+        const int tab = self->scopeTabAt(x, y);
+        if (tab >= 0) {
+            if (self->onScopeTab)
+                self->onScopeTab(tab);
+            return 0;
+        }
+        // A footer chip: a sort, or the 更多 chip that opens the menu.
+        const int choice = self->footerChoiceAt(x, y);
+        if (choice >= 0) {
+            const bool more = !self->m_menuItems.isEmpty()
+                && choice == static_cast<int>(self->m_footerChips.size()) - 1;
+            if (more)
+                self->m_menuOpen ? self->closeSortMenu() : self->openSortMenu();
+            else if (self->onFooterChoice)
+                self->onFooterChoice(choice);
+            return 0;
+        }
         // The card takes its own clicks: caret placement and drag selection.
         if (self->m_input.onMouseDown(x, y)) {
             ::SetCapture(hwnd);

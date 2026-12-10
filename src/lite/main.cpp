@@ -263,6 +263,20 @@ int runCli(const QStringList& args)
 
 int main(int argc, char** argv)
 {
+    // Per-monitor v2 DPI awareness, asked for before any window exists. Without
+    // it Windows takes the box for a 96-DPI program: it is drawn at 720x600 and
+    // then stretched 1.5x on a 150% screen (soft glyphs, hairline borders gone),
+    // and every mouse position comes back in virtual pixels. The fallbacks cover
+    // builds of Windows older than 10 1703.
+    if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+        using SetCtx = BOOL(WINAPI*)(HANDLE);
+        if (auto setCtx = reinterpret_cast<SetCtx>(
+                ::GetProcAddress(user32, "SetProcessDpiAwarenessContext"))) {
+            // -4: PER_MONITOR_AWARE_V2, -3: PER_MONITOR_AWARE
+            if (!setCtx(reinterpret_cast<HANDLE>(-4)))
+                setCtx(reinterpret_cast<HANDLE>(-3));
+        }
+    }
     // Only --help-like text; everything else is the hotkey's business.
     ProbeApp app(argc, argv);    QCoreApplication::setOrganizationName(QStringLiteral("WinShun"));
     QCoreApplication::setApplicationName(QStringLiteral("WinShunLite"));

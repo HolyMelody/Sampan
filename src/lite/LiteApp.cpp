@@ -139,22 +139,28 @@ const QStringList kPreferredTypes {QStringLiteral("exe"), QStringLiteral("bat"),
     QStringLiteral("ps1"), QStringLiteral("msi")};
 
 
-// The sort orders Ctrl+Tab cycles through. SortKey::Rank defers to rankBy;
-// the rest are the panel's column sorts (SearchTypes.h SortOrder).
+// The orders the footer's chips and Ctrl+Tab / Ctrl+S reach. The first three are
+// chips of their own, as WinShun's footer has them; the rest live in 更多.
+// SortKey::Rank defers to rankBy; the others are the panel's column sorts.
 struct SortMode {
-    const wchar_t* label;
+    const wchar_t* label;     // the menu's words
+    const wchar_t* chipLabel; // the 更多 chip's short word while this one is on
     ws::SortOrder order;
     ws::RankBy rankBy;
 };
 const SortMode kSortModes[] = {
-    {L"最匹配",  {ws::SortKey::Rank,     false}, ws::RankBy::Match},
-    {L"最新",    {ws::SortKey::Rank,     false}, ws::RankBy::Newest},
-    {L"最早",    {ws::SortKey::Rank,     false}, ws::RankBy::Oldest},
-    {L"名称",    {ws::SortKey::Name,     false}, ws::RankBy::Match},
-    {L"大小",    {ws::SortKey::Size,     true},  ws::RankBy::Match},
-    {L"修改时间",{ws::SortKey::Modified, true},  ws::RankBy::Match},
+    {L"最匹配",     L"最匹配", {ws::SortKey::Rank,     false}, ws::RankBy::Match},
+    {L"最新",       L"最新",   {ws::SortKey::Rank,     false}, ws::RankBy::Newest},
+    {L"最早",       L"最早",   {ws::SortKey::Rank,     false}, ws::RankBy::Oldest},
+    {L"名称",       L"名称",   {ws::SortKey::Name,     false}, ws::RankBy::Match},
+    {L"所在文件夹", L"文件夹", {ws::SortKey::Folder,   false}, ws::RankBy::Match},
+    {L"类型",       L"类型",   {ws::SortKey::Type,     false}, ws::RankBy::Match},
+    {L"大的在前",   L"大在前", {ws::SortKey::Size,     true},  ws::RankBy::Match},
+    {L"小的在前",   L"小在前", {ws::SortKey::Size,     false}, ws::RankBy::Match},
 };
 constexpr int kSortModeCount = sizeof(kSortModes) / sizeof(kSortModes[0]);
+constexpr int kSortChips = 3; // 最匹配 / 最新 / 最早; the fourth chip is 更多
+constexpr int kMoreSorts = kSortModeCount - kSortChips;
 // Type strip ids that are not kinds: 不限 and 文件夹 (the kinds start at 0).
 constexpr int kAllChip = -1;
 constexpr int kFoldersChip = -2;
@@ -199,8 +205,7 @@ bool LiteApp::start()
     options.content.documents = true;
     options.content.local = true;
 
-    m_index = std::make_unique<IndexService>(indexDir, std::move(options));
-    // Apps and Windows settings pages join the name search; both catalogs
+    m_index = std::make_unique<IndexService>(indexDir, std::move(options));    // Apps and Windows settings pages join the name search; both catalogs
     // read the shell in the background and cost a few MB, nothing like the
     // QML UI they replace.
     m_apps = std::make_unique<ws::AppCatalog>(this);
@@ -225,7 +230,34 @@ bool LiteApp::start()
     m_window->onCycleSort = [this] { cycleSort(); };
     m_window->onToggleRegex = [this] { toggleRegex(); };
     m_window->onTypeChip = [this](int chip) { setTypeChip(chip); };
+    m_window->onScopeTab = [this](int tab) { setScopeTab(tab); };
+    m_window->onFooterChoice = [this](int choice) {
+        // At rest the chips are the start lists; with words typed they are the
+        // three orders that fit, the fourth chip being 更多 (the window opens
+        // its menu itself and never reports that one).
+        if (!m_contentMode && m_window->query().trimmed().isEmpty()) {
+            m_startOpened = choice == 1;
+            m_settings.setStartList(m_startOpened ? 1 : 0);
+            refreshFooter();
+            resubmit();
+            return;
+        }
+        m_sortMode = choice;
+        applySort();
+        resubmit();
+    };
+    m_window->onMenuChoice = [this](int index) {
+        m_sortMode = std::clamp(kSortChips + index, 0, kSortModeCount - 1);
+        applySort();
+        resubmit();
+    };
     m_window->onReveal = [this] { revealSelected(); };
+    // Summoned with an empty box: list 最近修改 / 最近打开 straight away, as the
+    // launcher does. A typed summon brings its own query through onQuery.
+    m_window->onShown = [this] {
+        if (m_window && m_window->query().trimmed().isEmpty())
+            resubmit();
+    };
     m_window->onTerminal = [this] { openTerminal(); };
     m_window->onDelete = [this] { deleteSelected(); };
     m_window->onQuit = [] { QCoreApplication::quit(); };
@@ -235,7 +267,12 @@ bool LiteApp::start()
     m_window->setBackdropMode(m_settings.backdropMode());
     m_window->onBackdropMode = [this](int mode) { m_settings.setBackdropMode(mode); };
     m_window->setModeBadge({});
+    // Saved scope, start list and the paths opened before: the tabs and the
+    // chips show them from the first summon.
+    m_history = m_settings.history();
     applySort();
+    m_window->setScopeTab(m_scopeTab, false);
+    refreshFooter();
     updateStatus();
     startCliServer();
 
@@ -360,9 +397,50 @@ void LiteApp::openQuery(const QString& text)
 
 void LiteApp::setContentMode(bool on)
 {
-    m_contentMode = on;
+    // 内容 is the third tab; leaving it goes back to 文件 unless the user had
+    // 全部 chosen before.
+    setScopeTab(on ? 2 : (m_scopeTab == 2 ? 1 : m_scopeTab));
+}
+
+void LiteApp::setScopeTab(int tab)
+{
+    tab = std::clamp(tab, 0, 2);
+    m_scopeTab = tab;
+    m_contentMode = tab == 2;
+    m_settings.setScope(tab);
+    if (m_window) {
+        m_window->setScopeTab(tab, m_window->typeChip() == kFoldersChip);
+        // The scan's own progress line replaces the key hints while the list is
+        // still empty; leaving 内容 puts the hints back.
+        m_window->setHintOverride(m_contentMode ? QStringLiteral("正在搜索文件内容…") : QString());
+    }
     updateBadge();
+    refreshFooter();
     resubmit();
+}
+
+// The footer's choices: at rest the two start lists, else the order. Rebuilt
+// from the state, never accumulated, so a chip can never show a stale word.
+void LiteApp::refreshFooter()
+{
+    if (!m_window)
+        return;
+    const bool typed = !m_window->query().trimmed().isEmpty();
+    if (!typed && !m_contentMode) {
+        m_window->setFooterChoices({QStringLiteral("最近修改"), QStringLiteral("最近打开")},
+            m_startOpened ? 1 : 0, {}, -1);
+        return;
+    }
+    QStringList labels;
+    for (int i = 0; i < kSortChips; ++i)
+        labels << QString::fromWCharArray(kSortModes[i].chipLabel);
+    labels << QString::fromWCharArray(
+        m_sortMode >= kSortChips ? kSortModes[m_sortMode].chipLabel : L"更多");
+    QStringList menu;
+    for (int i = kSortChips; i < kSortModeCount; ++i)
+        menu << QString::fromWCharArray(kSortModes[i].label);
+    m_window->setFooterChoices(labels, m_sortMode < kSortChips ? m_sortMode : kSortChips,
+        menu, m_sortMode >= kSortChips ? m_sortMode - kSortChips : -1);
 }
 
 void LiteApp::updateBadge()
@@ -390,6 +468,15 @@ void LiteApp::setTypeChip(int chip)
     if (!m_window)
         return;
     m_window->setTypeChip(chip);
+    // 文件夹 is a scope, not a kind: choosing it puts 文件 › 文件夹 on the tabs,
+    // exactly where WinShun keeps it.
+    if (chip == kFoldersChip && m_scopeTab == 0) {
+        m_scopeTab = 1;
+        m_settings.setScope(1);
+    }
+    m_window->setScopeTab(m_contentMode ? 2 : m_scopeTab, chip == kFoldersChip);
+    updateBadge();
+    refreshFooter();
     resubmit();
 }
 
@@ -413,8 +500,7 @@ void LiteApp::applySort()
 {
     if (!m_window)
         return;
-    const SortMode& mode = kSortModes[m_sortMode];
-    m_window->setSortLabel(QString::fromWCharArray(mode.label));
+    refreshFooter();
 }
 
 void LiteApp::resubmit()
@@ -426,6 +512,9 @@ void LiteApp::submitSearch(const QString& text)
 {
     if (!m_engine || !m_window)
         return;
+    // The chips follow the box: at rest they are the start lists, typed they
+    // are the orders, and they must flip on the same keystroke the results do.
+    refreshFooter();
     if (m_contentMode) {
         // A content scan reads hundreds of thousands of files: restarting it
         // per keystroke means it never finishes. Wait for a pause in typing.
@@ -451,8 +540,11 @@ void LiteApp::doSubmitSearch(const QString& text)
     const int chip = m_window->typeChip();
     SearchEngine::Request request;
     request.text = words;
+    // 全部 also brings apps and settings pages, as WinShun's first tab does;
+    // 文件夹 (a chip, or 文件 › 文件夹 on the tabs) narrows to directories.
     request.scope = m_contentMode ? Scope::Content
-        : (chip == kFoldersChip ? Scope::Folders : Scope::Files);
+        : (chip == kFoldersChip ? Scope::Folders
+                                : (m_scopeTab == 0 ? Scope::All : Scope::Files));
     request.limit = 300;
     request.regex = m_window->regexMode();
     const SortMode& sort = kSortModes[m_sortMode];
@@ -471,7 +563,13 @@ void LiteApp::doSubmitSearch(const QString& text)
             request.extensions = kinds;
     }
     if (words.isEmpty()) {
-        request.startList = StartList::Modified; // with nothing typed: what was written last
+        // With nothing typed: what was opened last (the footer's 最近打开) or
+        // what was written last (最近修改). Opened needs the history we keep;
+        // with none yet, the modified list is the honest answer.
+        request.startList = m_startOpened ? StartList::Opened : StartList::Modified;
+        if (m_startOpened && m_history.isEmpty())
+            request.startList = StartList::Modified;
+        request.history = m_history;
         request.limit = 100;
     }
     if (m_contentMode) {
@@ -561,11 +659,25 @@ void LiteApp::onContentProgress(quint64 id, int scanned, int total, bool finishe
         return;
     m_window->setStatus(finished ? QStringLiteral("内容搜索完成 · 已检查 %1 个文件").arg(scanned)
                                  : QStringLiteral("正在搜索文件内容 %1/%2").arg(scanned).arg(total));
+    // The list is empty until the first batch lands: say what is going on.
+    m_window->setHintOverride(finished
+            ? QString()
+            : QStringLiteral("正在搜索文件内容… 已检查 %1 个文件").arg(scanned));
 }
 
 void LiteApp::onIndexStateChanged()
 {
     updateStatus();
+    // A search asked for while the index was still loading answers with an
+    // empty list; the moment it is ready, that same question is worth asking
+    // again (the start list, and anything typed before the index woke up).
+    const bool ready = m_index && m_index->state() == IndexService::State::Ready;
+    if (ready && !m_indexWasReady && m_window && ::IsWindowVisible(m_window->hwnd())) {
+        m_indexWasReady = true;
+        resubmit();
+    } else if (!ready) {
+        m_indexWasReady = false;
+    }
     pumpCliRequests();
 }
 
@@ -717,12 +829,27 @@ void LiteApp::activateResult(const ws::SearchResult& result)
         }
         // "open" on a folder opens Explorer; on a file its default program.
         return shellLaunch(path.toStdWString().c_str());
-    }, [this](INT_PTR err) {
-        if (err == 0)
+    }, [this, path](INT_PTR err) {
+        if (err == 0) {
+            noteOpened(path);
             m_window->hide();
+        }
         else
             actionFailed(QStringLiteral("打开"), err);
     });
+}
+
+// 最近打开 is only as good as what we remember being opened: keep a short
+// newest-first list of the paths this box launched (Window/History).
+void LiteApp::noteOpened(const QString& path)
+{
+    if (path.isEmpty())
+        return;
+    m_history.removeAll(path);
+    m_history.prepend(path);
+    while (m_history.size() > 20)
+        m_history.removeLast();
+    m_settings.setHistory(m_history);
 }
 
 void LiteApp::revealSelected()
