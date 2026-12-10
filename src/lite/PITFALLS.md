@@ -161,6 +161,36 @@ UI 线程上**禁止**出现可能阻塞的调用：
 start"，退出码 `-1073741515`（0xC0000135，DLL 未找到）。先
 `. .\scripts\devshell.ps1` 再 `Start-Process`，否则 `vcruntime140` 一类找不到。
 
+## 类型条、冒号语法与"推的到底是谁的历史"（2026-12-10 第四轮）
+
+**一、类型条的格子只在布局时量一次。** 十个格子的宽度靠
+`GetTextExtentPoint32W` 得到，而 `WM_PAINT` 每次重画都会走 `paintTypeStrip`。
+如果在那里现量，每帧多十次 GDI 文本量宽；所以 `layoutTypeChips()` 在
+`layout()` 里算好并缓存 `m_chips`（id + rect + 文本），绘制和点击**共用同一份
+矩形**——点击命中用另一套坐标算出来的话，格子会"看着在那儿、点不动"。
+
+**二、格子顺序就是快捷键顺序。** `不限 / 文件夹 / 八组类型` 固定这个次序，
+`Ctrl+0` 回不限、`Ctrl+1` 文件夹、`Ctrl+2…9` 依次是类型；任何一侧改了顺序，
+另一侧必须同步，否则快捷键会选错格子。
+
+**三、类型条的筛选必须让位给查询里写的类型。** 用户刚打了 `报告 docx`，
+手指还在输入框里，这时类型条上的旧选择不该把它覆盖掉：
+`typed ? typed->extensions : (chip >= 0 ? 类型扩展名 : 空)`。
+`文件夹` 格走 `Scope::Folders`（引擎原生 folders-only），不是"扩展名为空"。
+
+**四、推的只能是本地提交，一次都不能碰上游历史。** 用户说"完整历史"指的是
+自己在 `D:\Wu\WinShunLite-phase4` 上的提交，上游 `LingCore/WinShun` 的对象
+一个都不要下载、不要推。曾误按"把仓库历史搬一遍"理解，被明确纠正。
+规矩：`git log` 只看本地分支；`git push https://github.com/HolyMelody/WinShun.git`
+只推当前 HEAD（`<sha>:refs/heads/main`），永远不要 `--mirror`、不要
+`git fetch` 上游后再推。
+
+**五、`Get-Process` 的对象没有 `ProcessId` 字段。** 截图脚本里按
+`$t.ProcessId` 取 pid 会拿到空串，随后 `Find(0)` 返回 0、截图尺寸 0×0，
+报错却是"bitmap 参数无效"。用 `$t.Id`；顺手把"新起的进程"判成
+"启动前后 pid 差集"，别再依赖 `ExecutablePath`（这台机器上提权进程与普通
+进程的 `ExecutablePath` 都可能读成空）。
+
 ## 功能契约（用户已验收，别改行为）
 
 - `?`/`？` 开头 = 帮助页（`m_helpMode`），不提交引擎；
@@ -168,6 +198,12 @@ start"，退出码 `-1073741515`（0xC0000135，DLL 未找到）。先
   卡片高度由条目数推（`helpCardHeight`），加一条自动变高，别手写常量。
 - 类型由**空格后的最后一个词**限定（`报告 docx`），斜杠只属于文件夹
   （`book/`）；`dongj/pdf` 作旧写法保留。见 `LiteQuery.h`。
+- 类型也可以用上游那种冒号写：`documents: 报告` / `报告 :documents` /
+  `文档: 报告`（中文名是我们多出来的超集）；打完关键字按空格自动补 `: `。
+- 类型条常驻在输入卡下方（`kTypeStripHeight`），点格子筛类型、`Ctrl+0..9`
+  同效；查询里写了类型时以查询为准，徽章把两者都写出来。
+- `Ctrl+R` 正则模式：整个查询按正则解释，徽章追加"正则"；
+  `--cli` 侧对应 `--regex`。
 - Ctrl+D 删除确认条常驻直到 Enter/Esc/换选中/新结果。
 - 商店应用（`WindowsApps` 路径）走 `packagedAppUserModelId` +
   `shell:AppsFolder`，不要直接 ShellExecute exe。

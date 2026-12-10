@@ -25,6 +25,11 @@ struct LiteFileType {
 // Every extension any group holds, folded: what a word has to be to name a
 // kind rather than be a name to look for.
 const QSet<QString>& knownTypeExtensions();
+// The kinds, in the strip's order, for the type chips (文档 图片 …).
+const LiteFileType* fileTypeAt(int index);
+int fileTypeCount();
+// The extensions of one kind, folded and without the dot.
+QStringList fileTypeExtensions(int index);
 // Whether a word after a slash looks like an extension: 3+ letters or digits,
 // or a short one every group knows ("or" in "and/or" is no extension).
 bool plausibleExtension(const QString& word);
@@ -38,11 +43,12 @@ struct TypeSuffix {
     bool chinese = false; // ... and its Chinese name (文档), never a file's
 };
 
-// The kinds a query names by its last word, if any:
+// The kinds a query names, if any, whichever way it names them:
 //
 //   报告 docx       names for 报告, only .docx
 //   报告 文档        ... only the kinds 文档 stands for
-//   报告 pdf,docx    ... either of the two
+//   报告 doc:       WinShun's own: the keyword anywhere, with a colon on
+//   报告 :documents  either side; documents,pictures: names several groups
 //   文档            every file of that kind (its Chinese name is no file name)
 //
 // "report final" keeps both words, and "docx" alone stays a name to look for:
@@ -51,3 +57,8 @@ struct TypeSuffix {
 // instead would be a trap; it applies only with a kind after it and no second
 // slash, which is never how a folder is written ("book/", "工作/abc/", "/abc").
 std::optional<TypeSuffix> splitTypeWords(const QString& query);
+
+// Whether a word is a kind's keyword, or a comma list of them: typing a space
+// after it becomes ": " (WinShun's TypeKeywordSpace), so "documents" needs no
+// colon typed by hand.
+bool completesTypeKeyword(QStringView word);

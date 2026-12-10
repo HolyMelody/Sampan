@@ -47,6 +47,16 @@ public:
 
     // "Ctrl+Alt+Space" style; empty unregisters. The window toggles itself.
     bool setHotkey(const QString& spec);
+    // Every word of the query is a regular expression (Ctrl+R, as WinShun's):
+    // the box says so in the badge while it is on. The search itself is the
+    // owner's: it reads this when it submits.
+    bool regexMode() const noexcept { return m_regexMode; }
+    void setRegexMode(bool on);
+    // The kinds, as the strip above the list names them: -1 nothing chosen,
+    // -2 folders alone, otherwise an index in the kinds table. The search is
+    // the owner's: it reads this when it submits.
+    int typeChip() const noexcept { return m_typeChip; }
+    void setTypeChip(int chip);
     // The highlighted row's result (empty path when nothing is selected).
     ws::SearchResult selectedResult() const;
 
@@ -57,6 +67,8 @@ public:
     std::function<void()> onDelete;   // Ctrl+D: delete to the Recycle Bin
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
     std::function<void()> onCycleSort; // Ctrl+Tab: next sort order
+    std::function<void()> onToggleRegex; // Ctrl+R: regex mode on or off
+    std::function<void(int)> onTypeChip; // a chip of the type strip was clicked
     std::function<void()> onHidden;
     std::function<void()> onQuit; // tray menu "退出"
 
@@ -75,6 +87,19 @@ private:
     void sampleBackdrop();
     void releaseBackdrop();
     void paintStatus(HDC dc, const RECT& rc);
+    // The type strip: chips drawn once per change, never per frame.
+    void paintTypeStrip(HDC dc);
+    void invalidateTypeStrip();
+    // The chips' rects, in strip order (index 0 is 不限, 1 文件夹, then the
+    // kinds); what paintTypeStrip draws and a click tests against.
+    void layoutTypeChips();
+    int typeChipAt(int x, int y) const;
+    struct Chip {
+        int id = -1;
+        RECT rc {};
+        QString text;
+    };
+    std::vector<Chip> m_chips;
     void paintResults(HDC dc, const RECT& rc, const RECT& dirty);
     // The empty-list hint: wrapped once per width, then drawn line by line.
     void paintHint(HDC dc);
@@ -168,6 +193,7 @@ private:
     // window, one surface, so the whole box can carry a single material and
     // the input card is not a child window floating on top of it.
     RECT m_resultsRect {}; // client coords of the scrollable result area
+    RECT m_typeStripRect {}; // client coords of the type strip above it
     RECT m_inputRect {};   // client coords of the query card
     HWND m_shadow = nullptr; // layered window that paints the soft drop shadow
     NOTIFYICONDATAW m_tray {}; // resident tray icon: alive indicator + quit path
@@ -176,5 +202,7 @@ private:
     bool m_doubleTap = false;
     bool m_everActive = false; // had real focus; only then does focus-loss hide us
     int m_fgRetries = 0;
+    bool m_regexMode = false; // Ctrl+R: every word of the query is a regex
+    int m_typeChip = -1; // the type strip's choice: -1 none, -2 folders, else a kind
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
 };

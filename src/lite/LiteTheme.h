@@ -244,6 +244,11 @@ inline constexpr int kInputHeight = 32;
 // 22px 装 11px 字够用且更退后。
 inline constexpr int kStatusHeight = 22;
 
+// 类型条高度（不限 / 文件夹 / 文档 …）。30px：11px 字装得下，
+// 与状态栏同一字级，读起来是一条"筛选带"而不是第二排按钮。
+// 只在结果区上方常驻，结果区高度相应少这么多。
+inline constexpr int kTypeStripHeight = 30;
+
 // 三行行高（content 命中行：文件名 + 出处 + 片段）。60px：
 // 14px 名(19px 行带) + 12px 出处(16px) + 12px 片段(16px)
 // + 上下留白 ≈ 58-60，取 60 保证 12px 字不被行带裁切。

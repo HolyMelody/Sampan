@@ -39,13 +39,21 @@ private:
     void doSubmitSearch(const QString& text); // the request itself; content mode debounces into it
     void resubmit(); // same text, other mode or sort
     void setContentMode(bool on);
-    void updateBadge(); // the mode badge: 内容 and/or the /type suffix
+    void updateBadge(); // the mode badge: 内容, the type a word named, and 正则
     void cycleSort();
+    void toggleRegex(); // Ctrl+R: every word of the query is a regex
+    void setTypeChip(int chip); // a chip of the type strip
     void applySort(); // write the current mode into the window and the next request
     void updateStatus();
 
     // IndexService / SearchEngine signals (queued to this thread).
     void onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs);
+    void onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut);
+    void refreshNameStatus();
+    qsizetype m_statusCount = 0;
+    qint64 m_statusElapsedUs = 0;
+    int m_leftOutFolders = 0;
+    int m_leftOutFiles = 0;
     void onContentResults(quint64 id, const ws::SearchResults& results);
     void onContentProgress(quint64 id, int scanned, int total, bool finished);
     void onIndexStateChanged();
@@ -76,6 +84,8 @@ private:
         std::shared_ptr<CliPipeCtx> ctx;
         QString text;
         bool content = false;
+        bool regex = false;
+        int chip = -1; // the type strip's chip: -1 不限, -2 文件夹, 0.. kinds
         int limit = 100;
         quint64 requestId = 0;
         QList<ws::SearchResult> rows;

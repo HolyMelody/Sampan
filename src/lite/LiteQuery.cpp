@@ -2,6 +2,8 @@
 
 #include <QRegularExpression>
 
+#include <vector>
+
 using namespace Qt::StringLiterals;
 
 const LiteFileType kLiteFileTypes[] = {
@@ -27,6 +29,26 @@ const QSet<QString>& knownTypeExtensions()
     return set;
 }
 
+const LiteFileType* fileTypeAt(int index)
+{
+    if (index < 0 || index >= fileTypeCount())
+        return nullptr;
+    return &kLiteFileTypes[index];
+}
+
+int fileTypeCount()
+{
+    return static_cast<int>(sizeof kLiteFileTypes / sizeof kLiteFileTypes[0]);
+}
+
+QStringList fileTypeExtensions(int index)
+{
+    const LiteFileType* type = fileTypeAt(index);
+    if (!type)
+        return {};
+    return QString::fromLatin1(type->extensions).split(u' ', Qt::SkipEmptyParts);
+}
+
 bool plausibleExtension(const QString& word)
 {
     // Letters and digits only; short ones must be on the list above ("or" in
@@ -44,7 +66,18 @@ bool plausibleExtension(const QString& word)
 
 namespace {
 
-// One of the kinds a word in the query may name, by its keyword or its name.
+// What a word may name a kind by. The colon form ("documents:") is WinShun's
+// own and takes keywords; a bare word after a space must be an extension (an
+// English keyword there would eat "项目 code" — "code" is a kind's name too);
+// the old slash form takes any extension-looking word, as it always did.
+struct KindRules {
+    bool englishKeywords;
+    bool chineseKeywords;
+    bool knownExtensions;
+    bool anyExtension;
+};
+
+// One of the kinds a word names, by its keyword or its name.
 const LiteFileType* typeKeyword(QStringView word, bool* chinese = nullptr)
 {
     for (const LiteFileType& t : kLiteFileTypes) {
@@ -62,11 +95,8 @@ const LiteFileType* typeKeyword(QStringView word, bool* chinese = nullptr)
     return nullptr;
 }
 
-// "pdf,docx" -> {pdf, docx}; "文档" -> the extensions it stands for. `loose`
-// takes any extension-looking word (what a slash used to allow); strictly,
-// only the kinds' keywords and the extensions every group knows count, so an
-// ordinary word ("final") stays a word to look for.
-std::optional<TypeSuffix> typeKindsOf(const QString& word, bool loose)
+// "pdf,docx" -> {pdf, docx}; "文档" -> the extensions it stands for.
+std::optional<TypeSuffix> typeKindsOf(const QString& word, KindRules rules)
 {
     if (word.isEmpty() || word.size() > 64)
         return std::nullopt;
@@ -82,6 +112,8 @@ std::optional<TypeSuffix> typeKindsOf(const QString& word, bool loose)
             continue;
         bool chinese = false;
         if (const LiteFileType* type = typeKeyword(part, &chinese)) {
+            if (!(chinese ? rules.chineseKeywords : rules.englishKeywords))
+                return std::nullopt;
             const QStringList exts = QString::fromLatin1(type->extensions).split(u' ', Qt::SkipEmptyParts);
             for (const QString& e : exts) {
                 if (!out.extensions.contains(e))
@@ -95,7 +127,8 @@ std::optional<TypeSuffix> typeKindsOf(const QString& word, bool loose)
         QString ext = part.toLower();
         while (ext.startsWith(u'.'))
             ext.remove(0, 1);
-        if (loose ? !plausibleExtension(ext) : !knownTypeExtensions().contains(ext))
+        if (rules.anyExtension ? !plausibleExtension(ext)
+                               : !(rules.knownExtensions && knownTypeExtensions().contains(ext)))
             return std::nullopt; // not a kind: the word was a name
         if (!out.extensions.contains(ext))
             out.extensions.append(ext);
@@ -107,35 +140,126 @@ std::optional<TypeSuffix> typeKindsOf(const QString& word, bool loose)
     return out;
 }
 
+constexpr KindRules kColonRules {true, true, true, false};
+constexpr KindRules kBareRules {false, true, true, false};
+constexpr KindRules kSlashRules {true, true, false, true};
+
+// The text of `trimmed` without the token that spans [from, to), one space
+// between what is left (and never two).
+QString withoutSpan(const QString& trimmed, int from, int to)
+{
+    QString out = trimmed.left(from).trimmed();
+    const QString tail = trimmed.mid(to).trimmed();
+    if (out.isEmpty())
+        return tail;
+    if (!tail.isEmpty())
+        out += u' ';
+    return out + tail;
+}
+
+struct Span {
+    int from = 0;
+    int to = 0;
+    QString text;
+};
+
+// The query's words, with their spans. A token that holds a quote (or begins
+// one) is never a keyword: what is quoted is a name as typed.
+std::vector<Span> tokensOf(const QString& trimmed)
+{
+    std::vector<Span> out;
+    for (int start = 0; start < trimmed.size();) {
+        while (start < trimmed.size() && trimmed[start].isSpace())
+            ++start;
+        if (start >= trimmed.size())
+            break;
+        int end = start;
+        bool quoted = false;
+        while (end < trimmed.size() && (quoted || !trimmed[end].isSpace())) {
+            if (trimmed[end] == u'"')
+                quoted = !quoted;
+            ++end;
+        }
+        out.push_back({start, end, trimmed.mid(start, end - start)});
+        start = end;
+    }
+    return out;
+}
+
+// The word a "keyword:" or ":keyword" token names, without its colon; empty
+// for a token that is no such thing ("C:", a word, "ext:pdf" has its colon
+// inside and never qualifies).
+QString colonKeywordOf(const QString& token)
+{
+    if (token.size() < 2 || token.contains(u'"'))
+        return {};
+    if (token.front() == u':' || token.front() == u'\uFF1A')
+        return token.mid(1);
+    if (token.back() == u':' || token.back() == u'\uFF1A') {
+        if (token.size() == 2 && token.front().isLetter())
+            return {}; // a drive, "C:"
+        return token.chopped(1);
+    }
+    return {};
+}
+
 } // namespace
+
+bool completesTypeKeyword(QStringView word)
+{
+    if (word.isEmpty() || word.size() > 48)
+        return false;
+    bool chinese = false;
+    for (const QString& part : word.toString().split(QRegularExpression(QStringLiteral("[,，、]")), Qt::SkipEmptyParts)) {
+        const QString piece = part.trimmed();
+        if (piece.isEmpty() || !typeKeyword(piece, &chinese))
+            return false;
+    }
+    return true;
+}
 
 std::optional<TypeSuffix> splitTypeWords(const QString& query)
 {
     const QString trimmed = query.trimmed();
     if (trimmed.isEmpty())
         return std::nullopt;
-    int cut = -1; // the last space (a full-width one too) splits off the word
-    for (int i = int(trimmed.size()) - 1; i >= 0; --i) {
-        const QChar c = trimmed.at(i);
-        if (c == u' ' || c == u'\u3000') {
-            cut = i;
-            break;
-        }
-    }
-    if (cut >= 0) {
-        if (auto kinds = typeKindsOf(trimmed.mid(cut + 1).trimmed(), false)) {
-            kinds->text = trimmed.left(cut).trimmed();
+    const std::vector<Span> tokens = tokensOf(trimmed);
+    // A kind named with a colon wins wherever it stands: "documents: 报告",
+    // "报告 :documents", "documents,pictures: 头像" — WinShun's own syntax.
+    for (const Span& token : tokens) {
+        const QString word = colonKeywordOf(token.text);
+        if (word.isEmpty())
+            continue;
+        if (auto kinds = typeKindsOf(word, kColonRules)) {
+            kinds->text = withoutSpan(trimmed, token.from, token.to);
             return kinds;
         }
-    } else if (auto kinds = typeKindsOf(trimmed, false); kinds && kinds->chinese) {
-        kinds->text.clear(); // "文档" alone: every file of that kind
-        return kinds;
     }
+    // A bare word after the last space: only an extension this program knows,
+    // or a kind's Chinese name — an English keyword here would turn
+    // "项目 code" into a type and lose the word.
+    if (tokens.size() >= 2) {
+        if (auto kinds = typeKindsOf(tokens.back().text, kBareRules)) {
+            kinds->text = withoutSpan(trimmed, tokens.back().from, tokens.back().to);
+            return kinds;
+        }
+    }
+    // One word alone: a kind's Chinese name is no file name, so it may stand
+    // for the whole group ("文档": every document).
+    if (tokens.size() == 1) {
+        if (auto kinds = typeKindsOf(tokens.front().text, kBareRules); kinds && kinds->chinese) {
+            kinds->text.clear();
+            return kinds;
+        }
+    }
+    // "dongj/pdf": the older way to name a kind. It applies only with a kind
+    // after the slash and no drive before it ("book/" is a folder: nothing
+    // after the slash).
     const int slash = trimmed.lastIndexOf(u'/');
     if (slash >= 0) {
         const QString prefix = trimmed.left(slash);
         if (!prefix.contains(u':') && !prefix.contains(u'\\')) {
-            if (auto kinds = typeKindsOf(trimmed.mid(slash + 1).trimmed(), true)) {
+            if (auto kinds = typeKindsOf(trimmed.mid(slash + 1).trimmed(), kSlashRules)) {
                 kinds->text = prefix.trimmed();
                 return kinds;
             }

@@ -155,6 +155,9 @@ const SortMode kSortModes[] = {
     {L"修改时间",{ws::SortKey::Modified, true},  ws::RankBy::Match},
 };
 constexpr int kSortModeCount = sizeof(kSortModes) / sizeof(kSortModes[0]);
+// Type strip ids that are not kinds: 不限 and 文件夹 (the kinds start at 0).
+constexpr int kAllChip = -1;
+constexpr int kFoldersChip = -2;
 
 } // namespace
 
@@ -207,6 +210,7 @@ bool LiteApp::start()
     m_engine = std::make_unique<SearchEngine>(m_index.get(), m_apps.get(), m_places.get(), this);
 
     connect(m_engine.get(), &SearchEngine::resultsReady, this, &LiteApp::onResultsReady);
+    connect(m_engine.get(), &SearchEngine::nameLeftOut, this, &LiteApp::onNameLeftOut);
     connect(m_engine.get(), &SearchEngine::contentResults, this, &LiteApp::onContentResults);
     connect(m_engine.get(), &SearchEngine::contentProgress, this, &LiteApp::onContentProgress);
     connect(m_index.get(), &IndexService::stateChanged, this, &LiteApp::onIndexStateChanged);
@@ -219,6 +223,8 @@ bool LiteApp::start()
     m_window->onActivate = [this](const ws::SearchResult& r) { activateResult(r); };
     m_window->onToggleContent = [this] { setContentMode(!m_contentMode); };
     m_window->onCycleSort = [this] { cycleSort(); };
+    m_window->onToggleRegex = [this] { toggleRegex(); };
+    m_window->onTypeChip = [this](int chip) { setTypeChip(chip); };
     m_window->onReveal = [this] { revealSelected(); };
     m_window->onTerminal = [this] { openTerminal(); };
     m_window->onDelete = [this] { deleteSelected(); };
@@ -364,7 +370,34 @@ void LiteApp::updateBadge()
     QString badge = m_contentMode ? QStringLiteral("内容") : QString();
     if (!m_typeLabel.isEmpty())
         badge += badge.isEmpty() ? m_typeLabel : QStringLiteral("·") + m_typeLabel;
+    // The type strip's choice, as its chip reads: 文件夹 or a kind's name.
+    const int chip = m_window->typeChip();
+    const QString chipLabel = chip == kFoldersChip ? QStringLiteral("文件夹")
+        : (chip >= 0 && fileTypeAt(chip) ? QString::fromWCharArray(fileTypeAt(chip)->name) : QString());
+    if (!chipLabel.isEmpty())
+        badge += badge.isEmpty() ? chipLabel : QStringLiteral("·") + chipLabel;
+    // Every word read as a regular expression changes what the box finds, so
+    // the strip says so the whole time it is on.
+    if (m_window->regexMode())
+        badge += badge.isEmpty() ? QStringLiteral("正则") : QStringLiteral("·正则");
     m_window->setModeBadge(badge);
+}
+
+void LiteApp::setTypeChip(int chip)
+{
+    if (!m_window)
+        return;
+    m_window->setTypeChip(chip);
+    resubmit();
+}
+
+void LiteApp::toggleRegex()
+{
+    if (!m_window)
+        return;
+    m_window->setRegexMode(!m_window->regexMode());
+    updateBadge();
+    resubmit();
 }
 
 void LiteApp::cycleSort()
@@ -413,20 +446,27 @@ void LiteApp::doSubmitSearch(const QString& text)
         m_typeLabel.clear();
         updateBadge();
     }
+    const int chip = m_window->typeChip();
     SearchEngine::Request request;
     request.text = words;
-    request.scope = m_contentMode ? Scope::Content : Scope::Files;
+    request.scope = m_contentMode ? Scope::Content
+        : (chip == kFoldersChip ? Scope::Folders : Scope::Files);
     request.limit = 300;
+    request.regex = m_window->regexMode();
     const SortMode& sort = kSortModes[m_sortMode];
     request.order = sort.order;
     request.rankBy = sort.rankBy;
     request.fuzzyMode = fuzzyModeFromName(m_settings.fuzzyMode());
     request.preferredTypes = kPreferredTypes;
-    if (typed) {
+    // The kinds of file to keep: one named in the query wins over the strip
+    // (it was just typed), the strip's chip applies when the query names none.
+    const QStringList kinds = typed ? typed->extensions
+        : (chip >= 0 ? fileTypeExtensions(chip) : QStringList());
+    if (!kinds.isEmpty()) {
         if (m_contentMode)
-            request.contentTypes = typed->extensions;
+            request.contentTypes = kinds;
         else
-            request.extensions = typed->extensions;
+            request.extensions = kinds;
     }
     if (words.isEmpty()) {
         request.startList = StartList::Modified; // with nothing typed: what was written last
@@ -439,6 +479,8 @@ void LiteApp::doSubmitSearch(const QString& text)
         request.maxContentResults = 300;
     }
     m_requestId = m_engine->submit(std::move(request));
+    m_leftOutFolders = 0; // the previous search's count is not this one's
+    m_leftOutFiles = 0;
     m_contentBatches = false;
     if (m_contentMode)
         m_window->clearResults();
@@ -460,8 +502,30 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
     if (id != m_requestId || m_contentMode)
         return;
     m_window->setNameResults(results);
-    m_window->setStatus(QStringLiteral("%1 个结果 · %2 ms")
-        .arg(results.size()).arg(elapsedUs / 1000));
+    m_statusCount = results.size();
+    m_statusElapsedUs = elapsedUs;
+    refreshNameStatus();
+}
+
+// "9 个排除目录没搜": the index held those entries back (hidden folders and
+// the user's exclude rules), so a search that came up empty is not proof the
+// file is gone. Said in the status strip, next to the count it qualifies.
+void LiteApp::refreshNameStatus()
+{
+    QString status = QStringLiteral("%1 个结果 · %2 ms")
+        .arg(m_statusCount).arg(m_statusElapsedUs / 1000);
+    if (m_leftOutFolders > 0)
+        status += QStringLiteral(" · %1 个排除目录没搜").arg(m_leftOutFolders);
+    m_window->setStatus(status);
+}
+
+void LiteApp::onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut)
+{
+    if (id != m_requestId)
+        return;
+    m_leftOutFolders = leftOut.hiddenFolders;
+    m_leftOutFiles = leftOut.excludedFiles;
+    refreshNameStatus();
 }
 
 void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
@@ -917,7 +981,9 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     req.ctx = ctx;
     req.text = obj.value(QStringLiteral("text")).toString();
     req.content = obj.value(QStringLiteral("content")).toBool();
+    req.regex = obj.value(QStringLiteral("regex")).toBool();
     req.limit = std::clamp(obj.value(QStringLiteral("limit")).toInt(100), 1, 1000);
+    req.chip = obj.value(QStringLiteral("chip")).toInt(-1);
     if (m_cliQueue.size() >= 8) {
         {
             std::lock_guard lock(ctx->mutex);
@@ -944,22 +1010,26 @@ void LiteApp::pumpCliRequests()
         return;
     }
     // The same request the box builds, minus its window state; the type word
-    // ("报告 docx") works here too.
+    // ("报告 docx") and the type strip's chip work here too.
     const std::optional<TypeSuffix> typed = splitTypeWords(req.text);
     SearchEngine::Request request;
     request.text = typed ? typed->text : req.text;
-    request.scope = req.content ? Scope::Content : Scope::Files;
+    request.scope = req.content ? Scope::Content
+        : (req.chip == kFoldersChip ? Scope::Folders : Scope::Files);
     request.limit = req.content ? std::min(req.limit * 4, 1000) : req.limit;
+    request.regex = req.regex;
     const SortMode& sort = kSortModes[m_sortMode];
     request.order = sort.order;
     request.rankBy = sort.rankBy;
     request.fuzzyMode = fuzzyModeFromName(m_settings.fuzzyMode());
     request.preferredTypes = kPreferredTypes;
-    if (typed) {
+    const QStringList kinds = typed ? typed->extensions
+        : (req.chip >= 0 ? fileTypeExtensions(req.chip) : QStringList());
+    if (!kinds.isEmpty()) {
         if (req.content)
-            request.contentTypes = typed->extensions;
+            request.contentTypes = kinds;
         else
-            request.extensions = typed->extensions;
+            request.extensions = kinds;
     }
     if (request.text.isEmpty() && !req.content) {
         request.startList = StartList::Modified;

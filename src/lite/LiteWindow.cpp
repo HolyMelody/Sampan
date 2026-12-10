@@ -1,6 +1,7 @@
 #include "LiteWindow.h"
 
 #include "LiteProbe.h"
+#include "LiteQuery.h"
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -52,7 +53,7 @@ constexpr int kForegroundRetries = 8;
 // The card carries the placeholder, so the list only teaches the keys that are
 // not discoverable from the field.
 constexpr wchar_t kHintText[] =
-    L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索";
+    L"Enter 打开 · Ctrl+Enter 文件位置 · Tab 换范围 · Ctrl+Tab 换排序 · Ctrl+1…9 换类型 · F2 内容搜索";
 // Text and shapes cannot express "leave this pixel alone" in GDI, so the cached
 // help page is drawn on this colour and blitted with TransparentBlt.
 constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
@@ -161,6 +162,20 @@ struct HelpSection {
 const std::vector<HelpSection>& helpSections()
 {
     static const std::vector<HelpSection> sections = {
+        {L"移动", {
+            {L"↑ ↓", L"逐行移动选择"},
+            {L"PgUp / PgDn", L"整页翻动"},
+            {L"Home / End", L"跳到首行 / 末行"},
+            {L"滚轮", L"滚动结果列表"},
+            {L"单击", L"选中这一行"},
+        }},
+        {L"范围与筛选", {
+            {L"Tab", L"切换范围：名称 → 内容（同 F2）"},
+            {L"Ctrl+Tab", L"换个排序方式"},
+            {L"Ctrl+1 … 9", L"类型条：文件夹、文档、图片…逐格选"},
+            {L"Ctrl+0", L"类型条回到「不限」"},
+            {L"Ctrl+R", L"正则模式：整个查询按正则解释"},
+        }},
         {L"打开与操作", {
             {L"Enter", L"打开文件 · 运行程序"},
             {L"双击", L"打开这一行，同 Enter"},
@@ -169,30 +184,30 @@ const std::vector<HelpSection>& helpSections()
             {L"Ctrl+T", L"在所在文件夹打开终端"},
             {L"Ctrl+D", L"移入回收站（需确认）"},
         }},
-        {L"浏览与选择", {
-            {L"↑ ↓", L"逐行移动选择"},
-            {L"PgUp / PgDn", L"整页翻动"},
-            {L"Home / End", L"跳到首行 / 末行"},
-            {L"滚轮", L"滚动结果列表"},
-            {L"单击", L"选中这一行"},
-            {L"Esc", L"关闭窗口"},
-        }},
         {L"输入框", {
             {L"Ctrl+A", L"全选"},
             {L"Ctrl+Z", L"撤销上一次改动"},
             {L"Ctrl+X / V", L"剪切 · 粘贴"},
             {L"Ctrl+← →", L"按词移动光标"},
-            {L"Tab", L"切换内容搜索（同 F2、Ctrl+E）"},
-            {L"Ctrl+Tab", L"切换排序方式"},
+            {L"?", L"本帮助页 · 继续输入即返回搜索"},
+        }},
+        {L"窗口", {
+            {L"Esc", L"关闭窗口"},
+            {L"Ctrl+F9", L"从任何地方呼出"},
+            {L"点窗外", L"收起窗口"},
+            {L"托盘图标", L"单击呼出 · 右键菜单"},
         }},
         {L"搜索", {
             {L"直接输入", L"按名称匹配，支持拼音与简拼"},
+            {L"类型条", L"点顶上一排格子，只留这一类；再点「不限」放开"},
             {L"空格+类型", L"报告 docx · 报告 文档 · 报告 pdf,docx"},
             {L"文件夹/", L"只在这里面找：book/ · 工作/abc/"},
             {L"内容模式", L"F2 后按文件内容搜索，可再限定类型"},
-            {L"?", L"本帮助页 · 继续输入即返回搜索"},
         }},
         {L"搜索语法", {
+            {L"documents:", L"类型在任意位置：documents: 报告 · 报告 :documents"},
+            {L"文档:", L"用中文名也行：文档: 报告 · 图片,视频: 头像"},
+            {L"类型+空格", L"打完类型按空格自动补冒号：documents␣→ documents:␣"},
             {L"ext:", L"扩展名：ext:pdf,docx"},
             {L"!词", L"排除：!draft · !node_modules\\"},
             {L"\"…\"", L"整句一个词，空格也算：\"annual report\""},
@@ -841,9 +856,14 @@ void LiteWindow::layout()
     const int padx = px(ltheme::kWindowPadX, m_dpi);
     const int pady = px(ltheme::kWindowPadY, m_dpi);
     const int gap = px(ltheme::kGap, m_dpi);
+    (void)gap;
     m_inputRect = {padx, pady, w - padx, pady + inputH};
-    // Results fill the space between the query card and the status strip.
-    m_resultsRect = {padx, pady + inputH + gap, w - padx, h - pady - statusH};
+    // The type strip sits under the card, one line of chips; the results take
+    // what is left down to the status strip.
+    const int stripH = px(ltheme::kTypeStripHeight, m_dpi);
+    m_typeStripRect = {padx, pady + inputH + px(4, m_dpi), w - padx,
+        pady + inputH + px(4, m_dpi) + stripH};
+    m_resultsRect = {padx, m_typeStripRect.bottom + px(2, m_dpi), w - padx, h - pady - statusH};
     // Editing the line and getting results both resize the box, and this used
     // to rebuild all four fonts on every one of those resizes: four
     // DeleteObject/CreateFontW round trips inside the UI thread, ~10 ms before
@@ -852,6 +872,7 @@ void LiteWindow::layout()
     m_input.setDpi(m_dpi);
     m_input.setFont(m_fontTitle);
     m_input.setCard(m_inputRect);
+    layoutTypeChips();
     applyRoundRegion();
     updateShadow();
 }
@@ -902,7 +923,7 @@ void LiteWindow::fitWindowHeight()
     if (!m_frame)
         return;
     const int chrome = px(ltheme::kWindowPadY * 2 + ltheme::kInputHeight
-        + ltheme::kStatusHeight + ltheme::kGap, m_dpi);
+        + ltheme::kTypeStripHeight + ltheme::kStatusHeight + ltheme::kGap + 6, m_dpi);
     const int maxResults = std::max(1, px(ltheme::kWindowMaxHeight, m_dpi) - chrome);
     const int minResults = px(140, m_dpi); // enough room for the empty-state hint
     int content = 0;
@@ -1406,6 +1427,14 @@ void LiteWindow::toggleMode()
         onToggleContent();
 }
 
+void LiteWindow::setRegexMode(bool on)
+{
+    if (m_regexMode == on)
+        return;
+    m_regexMode = on;
+    invalidateStatusStrip(); // the badge says "正则" while it is on
+}
+
 void LiteWindow::copySelectedPath()
 {
     if (m_selected < 0 || m_selected >= m_rows.size())
@@ -1562,6 +1591,88 @@ void LiteWindow::invalidateResultsRegion()
     if (!m_frame || m_resultsRect.right <= m_resultsRect.left)
         return;
     ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
+}
+
+void LiteWindow::invalidateTypeStrip()
+{
+    if (!m_frame || m_typeStripRect.right <= m_typeStripRect.left)
+        return;
+    ::InvalidateRect(m_frame, &m_typeStripRect, FALSE);
+}
+
+// The chips, left to right: 不限, 文件夹, then the kinds. Measured once per
+// layout (not per frame): a chip is one short string, and a click tests the
+// same rects the paint drew.
+void LiteWindow::layoutTypeChips()
+{
+    m_chips.clear();
+    if (!m_frame || !m_fontStatus || m_typeStripRect.right <= m_typeStripRect.left)
+        return;
+    HDC dc = ::GetDC(m_frame);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    const int gapX = px(4, m_dpi);
+    const int padX = px(18, m_dpi);
+    int x = m_typeStripRect.left + px(2, m_dpi);
+    const auto add = [&](const QString& text, int id) {
+        SIZE sz {};
+        ::GetTextExtentPoint32W(dc, u16(text), static_cast<int>(text.size()), &sz);
+        const int w = sz.cx + padX;
+        m_chips.push_back({id, {x, m_typeStripRect.top, x + w, m_typeStripRect.bottom}, text});
+        x += w + gapX;
+    };
+    add(QStringLiteral("不限"), -1);
+    add(QStringLiteral("文件夹"), -2);
+    for (int i = 0; i < fileTypeCount(); ++i)
+        add(QString::fromWCharArray(fileTypeAt(i)->name), i);
+    ::SelectObject(dc, oldFont);
+    ::ReleaseDC(m_frame, dc);
+}
+
+int LiteWindow::typeChipAt(int x, int y) const
+{
+    POINT pt {x, y};
+    for (const Chip& chip : m_chips)
+        if (::PtInRect(&chip.rc, pt))
+            return chip.id;
+    return -3; // no chip there
+}
+
+void LiteWindow::setTypeChip(int chip)
+{
+    if (m_typeChip == chip)
+        return;
+    m_typeChip = chip;
+    invalidateTypeStrip();
+}
+
+void LiteWindow::paintTypeStrip(HDC dc)
+{
+    if (m_typeStripRect.right <= m_typeStripRect.left)
+        return;
+    // The strip is part of the material: nothing to fill, only the chips.
+    ::SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HBRUSH pill = ::CreateSolidBrush(ltheme::kEditBg);
+    for (const Chip& chip : m_chips) {
+        const bool active = chip.id == m_typeChip;
+        RECT rc = chip.rc;
+        if (active) {
+            HGDIOBJ oldBrush = ::SelectObject(dc, pill);
+            ::RoundRect(dc, rc.left, rc.top + px(3, m_dpi), rc.right, rc.bottom - px(3, m_dpi),
+                px(9, m_dpi), px(9, m_dpi));
+            ::SelectObject(dc, oldBrush);
+        }
+        ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
+        RECT tr = rc;
+        ::DrawTextW(dc, u16(chip.text), -1, &tr,
+            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(pen);
+    ::DeleteObject(pill);
+    ::SelectObject(dc, oldFont);
 }
 
 void LiteWindow::invalidateRowRange(int first, int last)
@@ -2282,6 +2393,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 self->m_input.paint(dc);
             }
             {
+                lprobe::Scope stage("paint.type");
+                self->paintTypeStrip(dc);
+            }
+            {
                 lprobe::Scope stage("paint.results");
                 self->paintResults(dc, rc, dirty);
             }
@@ -2399,6 +2514,24 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 return 0;
             }
             break;
+        case 'R':
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->onToggleRegex)
+                    self->onToggleRegex();
+                return 0;
+            }
+            break;
+        // Ctrl+0 clears the strip, Ctrl+1 is 文件夹, Ctrl+2..9 the kinds in
+        // strip order — the same order the chips are drawn in.
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            if ((::GetKeyState(VK_CONTROL) & 0x8000) && self->onTypeChip) {
+                const int chip = wp == '0' ? -1 : (wp == '1' ? -2 : static_cast<int>(wp - '2'));
+                if (wp == '0' || wp == '1' || wp - '2' < fileTypeCount())
+                    self->onTypeChip(chip);
+                return 0;
+            }
+            break;
         }
         break;
     }
@@ -2466,6 +2599,12 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // The card takes its own clicks: caret placement and drag selection.
         if (self->m_input.onMouseDown(x, y)) {
             ::SetCapture(hwnd);
+            return 0;
+        }
+        // A chip of the type strip: choosing a kind, or 不限 to drop it.
+        if (self->typeChipAt(x, y) != -3) {
+            if (self->onTypeChip)
+                self->onTypeChip(self->typeChipAt(x, y));
             return 0;
         }
         const int row = self->rowAt(y - self->m_resultsRect.top);

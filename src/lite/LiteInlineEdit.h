@@ -62,6 +62,7 @@ public:
 
 private:
     int textLen() const { return static_cast<int>(m_text.size()); }
+    bool completesWordBeforeCaret() const;
     void relayout();
     void measure();
     void scrollToCaret();

@@ -1,5 +1,6 @@
 #include "LiteInlineEdit.h"
 
+#include "LiteQuery.h"
 #include "LiteTheme.h"
 
 #include <imm.h>
@@ -450,8 +451,27 @@ bool LiteInlineEdit::onChar(wchar_t ch)
 {
     if (ch < 0x20 || ch == 0x7F)
         return true; // control characters are handled as keys, never as text
+    // A kind of file's keyword, then a space: "documents: ", so naming a kind
+    // never needs a colon typed by hand (WinShun's TypeKeywordSpace). Only a
+    // whole word that is exactly a keyword completes; anything else is a space.
+    if ((ch == L' ' || ch == 0x3000) && !hasSelection() && completesWordBeforeCaret()) {
+        replaceSelection(QStringLiteral(": "));
+        return true;
+    }
     replaceSelection(QString(ch));
     return true;
+}
+
+// Whether the word ending at the caret is a kind's keyword (or a comma list
+// of them), which a space completes to "keyword: ".
+bool LiteInlineEdit::completesWordBeforeCaret() const
+{
+    int start = m_caret;
+    while (start > 0 && !m_text[start - 1].isSpace())
+        --start;
+    if (start == m_caret)
+        return false;
+    return completesTypeKeyword(QStringView(m_text).mid(start, m_caret - start));
 }
 
 bool LiteInlineEdit::onKeyDown(WPARAM vk)
