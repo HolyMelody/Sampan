@@ -476,3 +476,22 @@ Windows 按 96 DPI 程序对待它：窗口按 720×600 逻辑像素绘制，再
 - 窗口：`create()` 里 `WM_SETICON` 大/小两个（`LoadImageW(…, 101, …)`）。
   注意不能写在 `WM_CREATE`——那时 `GWLP_USERDATA` 还没指到自己，`self` 是空。
 - 托盘：`appIcon(true)` 取同一枚 16 px，`LoadIconW` 的内存图标不用释放。
+
+**Explorer 重启、以及托盘里那堆死图标**。用户看到的"冒出好多图标"不是代码重复
+`NIM_ADD`：枚举托盘（`Shell_TrayWnd`/`NotifyIconOverflowWindow` → `SysPager` →
+`ToolbarWindow32` 的 `TB_GETBUTTONTEXTW` 文本）数到 9–13 个同一句 tooltip，全是被
+强杀的进程留下的死格子，而且不会自己衰减。按 `NIF_GUID` 派生固定 GUID 让新进程
+去删旧格子在 Win10 19045 上不成立（见 `PITFALLS.md`），所以能做的是三件：
+
+- 正常退出必 `NIM_DELETE`；同一格 `NIM_ADD` 前先 `NIM_DELETE`，重复 `create()`
+  只替换不叠加；
+- `NIM_SETVERSION` 到 4，回调认 `NIN_SELECT`/`NIN_KEYSELECT`/`WM_LBUTTONUP`/
+  `WM_CONTEXTMENU`，菜单关掉后补一个 `PostMessageW(WM_NULL)`（不补下一次点托盘
+  没反应）；
+- 响应 `RegisterWindowMessageW(L"TaskbarCreated")`：Explorer 重启会清空所有
+  `NOTIFYICON` 注册，不响应就"图标消失到下次启动"。收到后清空 `m_tray` 再
+  `createTrayIcon()` 一次。这条也是清死图标的安全前提——只有能自愈，才敢重启
+  Explorer。
+
+已有死图标由 shell 清：鼠标划过托盘一次，或重启 Explorer。
+

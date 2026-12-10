@@ -340,3 +340,8 @@ DWM 在远控/虚拟机里会把亚克力渲染成近实心，用户看到的就
 - **量托盘图标用工具栏枚举**（`Shell_TrayWnd`/`NotifyIconOverflowWindow` →
   `SysPager` → `ToolbarWindow32` → `TB_GETBUTTONTEXTW`）。它只能数"名字对得上
   的几个"，explorer 刷新的时序会让数在 ±1 之间飘，别拿单次读数当结论。
+
+8. **Explorer 重启会清空全部 `NOTIFYICON` 注册。** 不响应 `TaskbarCreated`
+   广播，托盘图标就消失到下次启动；而"重启 Explorer 清死图标"又正需要这一条，
+   所以先补自愈再清残留。判断依据：重启后 `tray-list.ps1` 数不到本程序的
+   tooltip。

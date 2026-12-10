@@ -3518,6 +3518,17 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     // answer for 400 ms" into a message number.
     lprobe::Scope probe("msg", static_cast<int>(msg), 20000, true);
     LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    // The shell broadcasts this after an Explorer restart: every NOTIFYICON
+    // registration is gone at that point, so the box has to put its own back
+    // or the tray icon is lost until the next launch.
+    static const UINT kTaskbarCreated = ::RegisterWindowMessageW(L"TaskbarCreated");
+    if (kTaskbarCreated && msg == kTaskbarCreated) {
+        if (self) {
+            self->m_tray = NOTIFYICONDATAW {};
+            self->createTrayIcon();
+        }
+        return 0;
+    }
     switch (msg) {
     case WM_CREATE:
         return 0;
