@@ -29,10 +29,14 @@ constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
 constexpr UINT_PTR kCaretTimer = 4;
+constexpr UINT_PTR kOutsideTimer = 5; // click-away watchdog; see WM_TIMER
+constexpr UINT_PTR kScrollTimer = 6;  // help-page scroll animation, ~60 fps
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
+constexpr UINT kOutsidePollMs = 120;
+constexpr UINT kScrollFrameMs = 16;
 
 // Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
 // light palette, 12px window corners, generous padding. All sizes are 96-DPI
@@ -875,6 +879,12 @@ void LiteWindow::show(const QString& query)
     // a few rounds; an unactivated box is visible but untypable.
     if (::GetForegroundWindow() != m_frame)
         ::SetTimer(m_frame, kForegroundTimer, 80, nullptr);
+    // Click-away watchdog. WM_ACTIVATE/WA_INACTIVE is not enough on its own:
+    // clicking the desktop, the taskbar, or a window that refuses activation
+    // leaves us active-but-unnotified, and the box just sits there covering the
+    // screen. Poll the foreground instead — 120 ms is invisible to the user and
+    // costs one API call.
+    ::SetTimer(m_frame, kOutsideTimer, kOutsidePollMs, nullptr);
 }
 
 void LiteWindow::hide() noexcept
@@ -886,6 +896,9 @@ void LiteWindow::hide() noexcept
             ::ShowWindow(m_shadow, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
         ::KillTimer(m_frame, kCaretTimer);
+        ::KillTimer(m_frame, kOutsideTimer);
+        ::KillTimer(m_frame, kScrollTimer);
+        m_helpTarget = m_helpScroll;
         m_input.setFocused(false);
         // Hand the trimmed working set back: a burst of searching inflates
         // RSS and Windows only reclaims it lazily, so the idle footprint
@@ -1047,6 +1060,8 @@ void LiteWindow::submitQuery()
             m_selected = -1;
             m_scroll = 0;
             m_helpScroll = 0;
+            m_helpTarget = 0;
+            m_wheelRest = 0;
             m_status = QStringLiteral("帮助 · 滚轮或 ↑↓ 翻看 · 继续输入返回搜索 · Esc 关闭");
             invalidateStatusStrip();
             fitWindowHeight();
@@ -1057,6 +1072,7 @@ void LiteWindow::submitQuery()
     if (m_helpMode) {
         m_helpMode = false;
         m_helpScroll = 0;
+        m_helpTarget = 0;
         m_status.clear();
         invalidateStatusStrip();
         invalidateResultsRegion(); // drop the help page now;
@@ -1583,6 +1599,7 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
         m_helpScroll = maxScroll;
     if (m_helpScroll < 0)
         m_helpScroll = 0;
+    m_helpTarget = std::clamp(m_helpTarget, 0, maxScroll);
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
     ::SetBkMode(dc, TRANSPARENT);
@@ -1657,11 +1674,12 @@ int LiteWindow::helpMaxScroll() const
 void LiteWindow::scrollHelp(int dy)
 {
     const int maxScroll = helpMaxScroll();
-    const int next = std::clamp(m_helpScroll + dy, 0, maxScroll);
-    if (next == m_helpScroll)
-        return;
-    m_helpScroll = next;
-    invalidateResultsRegion();
+    const int target = std::clamp(m_helpTarget + dy, 0, maxScroll);
+    m_helpTarget = target;
+    if (m_frame && target != m_helpScroll)
+        ::SetTimer(m_frame, kScrollTimer, kScrollFrameMs, nullptr);
+    else if (m_frame && target == m_helpScroll)
+        ::KillTimer(m_frame, kScrollTimer);
 }
 
 // ---- window procedures -----------------------------------------------------
@@ -1879,8 +1897,16 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (!self)
             break;
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        // Precision touchpads report fractions of a notch. Integer-dividing the
+        // raw delta would drop them (|delta| < 120 always yields 0), which reads
+        // as "the wheel does not work"; carry the remainder instead.
+        self->m_wheelRest += delta;
+        const int notches = self->m_wheelRest / WHEEL_DELTA;
+        if (notches == 0)
+            return 0;
+        self->m_wheelRest -= notches * WHEEL_DELTA;
         if (self->m_helpMode) {
-            self->scrollHelp(-delta / WHEEL_DELTA * px(72, self->m_dpi));
+            self->scrollHelp(-notches * px(72, self->m_dpi));
             return 0;
         }
         const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
@@ -1983,6 +2009,35 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     self->hide();
                 }
             }
+        } else if (wp == kOutsideTimer && self) {
+            // Anything other than ourselves holding the foreground means the
+            // user moved on — hide, whatever the activation messages said.
+            // The first ~2 s belong to the foreground-grab retry loop above:
+            // until then an inactive window may still be an in-flight summon.
+            if (!self->isVisible()) {
+                ::KillTimer(hwnd, kOutsideTimer);
+                return 0;
+            }
+            const HWND fg = ::GetForegroundWindow();
+            if (fg == hwnd || (self->m_shadow && fg == self->m_shadow)) {
+                self->m_everActive = true; // we do own the foreground
+            } else if (self->m_everActive || self->m_fgRetries >= 25
+                || ::GetTickCount() - self->m_shownTick > 2000) {
+                self->hide();
+            }
+        } else if (wp == kScrollTimer && self) {
+            // Ease-out scroll: a quarter of the remaining distance per frame,
+            // at least one pixel, so a wheel notch glides instead of jumping.
+            const int diff = self->m_helpTarget - self->m_helpScroll;
+            if (diff == 0) {
+                ::KillTimer(hwnd, kScrollTimer);
+                return 0;
+            }
+            int step = std::abs(diff) < 8 ? diff : diff / 3;
+            if (step == 0)
+                step = diff > 0 ? 1 : -1;
+            self->m_helpScroll += step;
+            self->invalidateResultsRegion();
         }
         return 0;
     case kTrayMessage:

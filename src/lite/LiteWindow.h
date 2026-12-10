@@ -114,6 +114,8 @@ private:
     QString m_sortLabel;
     bool m_helpMode = false; // query starts with '?' — results area shows help
     int m_helpScroll = 0;    // the help page is taller than the list: scroll offset
+    int m_helpTarget = 0;    // where the smooth scroll is heading
+    int m_wheelRest = 0;     // sub-notch wheel delta carried to the next event
     int m_hotkeyId = 0;
     UINT m_hotkeyMods = 0;
     UINT m_hotkeyVk = 0;
