@@ -122,19 +122,34 @@ struct HelpSection {
 const std::vector<HelpSection>& helpSections()
 {
     static const std::vector<HelpSection> sections = {
-        {L"快捷键", {
-            {L"Enter", L"打开文件 / 运行程序"},
+        {L"打开与操作", {
+            {L"Enter", L"打开文件 · 运行程序"},
+            {L"双击", L"打开这一行，同 Enter"},
             {L"Ctrl+Enter", L"在文件夹中显示"},
-            {L"Ctrl+T", L"所在文件夹打开终端"},
+            {L"Ctrl+C", L"复制选中项的完整路径"},
+            {L"Ctrl+T", L"在所在文件夹打开终端"},
             {L"Ctrl+D", L"移入回收站（需确认）"},
-            {L"Ctrl+C", L"复制路径"},
-            {L"F2 / Ctrl+E", L"内容搜索开关"},
-            {L"Ctrl+Tab", L"切换排序方式"},
+        }},
+        {L"浏览与选择", {
+            {L"↑ ↓", L"逐行移动选择"},
+            {L"PgUp / PgDn", L"整页翻动"},
+            {L"Home / End", L"跳到首行 / 末行"},
+            {L"滚轮", L"滚动结果列表"},
+            {L"单击", L"选中这一行"},
             {L"Esc", L"关闭窗口"},
         }},
-        {L"搜索技巧", {
-            {L"直接输入", L"按名称搜索，支持拼音与简拼"},
-            {L"关键字/类型", L"如 report/pdf 只找 PDF"},
+        {L"输入框", {
+            {L"Ctrl+A", L"全选"},
+            {L"Ctrl+Z", L"撤销上一次改动"},
+            {L"Ctrl+X / V", L"剪切 · 粘贴"},
+            {L"Ctrl+← →", L"按词移动光标"},
+            {L"Tab", L"切换内容搜索（同 F2、Ctrl+E）"},
+            {L"Ctrl+Tab", L"切换排序方式"},
+        }},
+        {L"搜索", {
+            {L"直接输入", L"按名称匹配，支持拼音与简拼"},
+            {L"名称/类型", L"斜杠后写类型，如 report/pdf"},
+            {L"八组类型", L"文档 图片 视频 音频 压缩包 程序 电子书 代码"},
             {L"内容模式", L"F2 后按文件内容搜索"},
             {L"?", L"本帮助页 · 继续输入即返回搜索"},
         }},
@@ -939,6 +954,8 @@ void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
 
 void LiteWindow::setStatus(const QString& text)
 {
+    if (m_helpMode)
+        return; // the help page owns the strip; a late search reply must not steal it
     m_status = text;
     invalidateStatusStrip();
 }
@@ -1029,7 +1046,8 @@ void LiteWindow::submitQuery()
             m_rows.clear();
             m_selected = -1;
             m_scroll = 0;
-            m_status = QStringLiteral("帮助 · 继续输入返回搜索 · Esc 关闭");
+            m_helpScroll = 0;
+            m_status = QStringLiteral("帮助 · 滚轮或 ↑↓ 翻看 · 继续输入返回搜索 · Esc 关闭");
             invalidateStatusStrip();
             fitWindowHeight();
             invalidateResultsRegion();
@@ -1038,6 +1056,7 @@ void LiteWindow::submitQuery()
     }
     if (m_helpMode) {
         m_helpMode = false;
+        m_helpScroll = 0;
         m_status.clear();
         invalidateStatusStrip();
         invalidateResultsRegion(); // drop the help page now;
@@ -1557,7 +1576,13 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
     Q_UNUSED(rc);
     // The help page replaces the result list, so it lives in the list's rect:
     // the query card above and the status strip below stay where they are.
+    // It is taller than that rect, so it scrolls — see m_helpScroll.
     const RECT area = m_resultsRect;
+    const int maxScroll = helpMaxScroll();
+    if (m_helpScroll > maxScroll)
+        m_helpScroll = maxScroll;
+    if (m_helpScroll < 0)
+        m_helpScroll = 0;
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
     ::SetBkMode(dc, TRANSPARENT);
@@ -1567,40 +1592,76 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
     HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
     HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
     HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
-    int y = area.top + px(4, m_dpi);
+    int y = area.top + px(4, m_dpi) - m_helpScroll;
     for (const HelpSection& sec : helpSections()) {
         const int cardH = px(helpCardHeight(sec), m_dpi);
         RECT card {area.left, y, area.right, y + cardH};
-        HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
-        ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
-            radius, radius); // white card + hairline border on the gray bg
-        ::SelectObject(dc, oldBrush);
-        int cy = card.top + px(12, m_dpi);
-        HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
-        ::SetTextColor(dc, ltheme::kTitle);
-        RECT tr {card.left + padX, cy, card.right - padX, cy + px(26, m_dpi)};
-        ::DrawTextW(dc, sec.title, -1, &tr,
-            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
-        cy += px(26, m_dpi);
-        ::SelectObject(dc, m_fontSub);
-        for (const HelpItem& item : sec.items) {
-            RECT kr {card.left + padX, cy, card.left + padX + keyW, cy + px(24, m_dpi)};
+        if (y < area.bottom && y + cardH > area.top) { // skip cards fully scrolled out
+            HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
+            ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
+                radius, radius); // white card + hairline border on the gray bg
+            ::SelectObject(dc, oldBrush);
+            int cy = card.top + px(12, m_dpi);
+            HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
             ::SetTextColor(dc, ltheme::kTitle);
-            ::DrawTextW(dc, item.key, -1, &kr,
-                DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
-            RECT dr {kr.right + px(10, m_dpi), cy, card.right - padX, cy + px(24, m_dpi)};
-            ::SetTextColor(dc, ltheme::kSub);
-            ::DrawTextW(dc, item.text, -1, &dr,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
-            cy += px(24, m_dpi);
+            RECT tr {card.left + padX, cy, card.right - padX, cy + px(26, m_dpi)};
+            ::DrawTextW(dc, sec.title, -1, &tr,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+            cy += px(26, m_dpi);
+            ::SelectObject(dc, m_fontSub);
+            for (const HelpItem& item : sec.items) {
+                RECT kr {card.left + padX, cy, card.left + padX + keyW, cy + px(24, m_dpi)};
+                ::SetTextColor(dc, ltheme::kTitle);
+                ::DrawTextW(dc, item.key, -1, &kr,
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+                RECT dr {kr.right + px(10, m_dpi), cy, card.right - padX, cy + px(24, m_dpi)};
+                ::SetTextColor(dc, ltheme::kSub);
+                ::DrawTextW(dc, item.text, -1, &dr,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                cy += px(24, m_dpi);
+            }
+            ::SelectObject(dc, oldFont);
         }
-        ::SelectObject(dc, oldFont);
         y += cardH + px(10, m_dpi);
+    }
+    // Scroll indicator: a 3px rail flush with the right edge, shown only when the
+    // page actually overflows, so the page does not claim to scroll when it fits.
+    if (maxScroll > 0) {
+        const int viewH = area.bottom - area.top;
+        const int total = viewH + maxScroll;
+        const int thumbH = std::max(px(28, m_dpi), viewH * viewH / total);
+        const int thumbY = area.top + (viewH - thumbH) * m_helpScroll / maxScroll;
+        HBRUSH railBrush = ::CreateSolidBrush(RGB(0xD9, 0xD4, 0xD4));
+        HGDIOBJ oldBrush = ::SelectObject(dc, railBrush);
+        HGDIOBJ oldPen2 = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        const int r = px(3, m_dpi) * 2;
+        ::RoundRect(dc, area.right - px(5, m_dpi), thumbY, area.right - px(2, m_dpi),
+            thumbY + thumbH, r, r);
+        ::SelectObject(dc, oldPen2);
+        ::SelectObject(dc, oldBrush);
+        ::DeleteObject(railBrush);
     }
     ::SelectObject(dc, oldPen);
     ::DeleteObject(borderPen);
     ::DeleteObject(cardBrush);
     ::RestoreDC(dc, save);
+}
+
+// Logical px the help page extends past the list viewport (0 when it fits).
+int LiteWindow::helpMaxScroll() const
+{
+    const int viewH = m_resultsRect.bottom - m_resultsRect.top;
+    return std::max(0, helpContentHeight(m_dpi) - viewH);
+}
+
+void LiteWindow::scrollHelp(int dy)
+{
+    const int maxScroll = helpMaxScroll();
+    const int next = std::clamp(m_helpScroll + dy, 0, maxScroll);
+    if (next == m_helpScroll)
+        return;
+    m_helpScroll = next;
+    invalidateResultsRegion();
 }
 
 // ---- window procedures -----------------------------------------------------
@@ -1732,6 +1793,20 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             self->disarmDelete(); // any other key cancels, then behaves normally
         }
+        // Help is a scrolled page, not a list: navigation keys page it instead of
+        // moving a (nonexistent) selection. Typing still falls through and edits
+        // the query, which is how '?' is dismissed.
+        if (self->m_helpMode) {
+            const int line = px(24, self->m_dpi) * 2;
+            switch (wp) {
+            case VK_UP: self->scrollHelp(-line); return 0;
+            case VK_DOWN: self->scrollHelp(line); return 0;
+            case VK_PRIOR: self->scrollHelp(-px(320, self->m_dpi)); return 0;
+            case VK_NEXT: self->scrollHelp(px(320, self->m_dpi)); return 0;
+            case VK_HOME: self->scrollHelp(-1 << 20); return 0;
+            case VK_END: self->scrollHelp(1 << 20); return 0;
+            }
+        }
         // Editing keys first; everything else is the box's own behaviour.
         if (self->m_input.onKeyDown(wp))
             return 0;
@@ -1804,6 +1879,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (!self)
             break;
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (self->m_helpMode) {
+            self->scrollHelp(-delta / WHEEL_DELTA * px(72, self->m_dpi));
+            return 0;
+        }
         const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
         self->m_scroll = std::max(0, self->m_scroll - delta / WHEEL_DELTA * step * 3);
         self->invalidateResultsRegion();

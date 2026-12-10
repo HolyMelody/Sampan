@@ -74,6 +74,8 @@ private:
     void paintStatus(HDC dc, const RECT& rc);
     void paintResults(HDC dc, const RECT& rc);
     void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
+    int helpMaxScroll() const; // logical px the help page overflows by
+    void scrollHelp(int dy);
     void armQueryDebounce();
     void invalidateInputRegion(); // the query card: focus ring, caret, text
     void imeMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result);
@@ -111,6 +113,7 @@ private:
     QString m_badge;
     QString m_sortLabel;
     bool m_helpMode = false; // query starts with '?' — results area shows help
+    int m_helpScroll = 0;    // the help page is taller than the list: scroll offset
     int m_hotkeyId = 0;
     UINT m_hotkeyMods = 0;
     UINT m_hotkeyVk = 0;
