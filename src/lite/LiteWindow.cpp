@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include <QStringList>
 
@@ -35,6 +36,52 @@ constexpr UINT kDebounceMs = 80;
 // logical pixels scaled through px().
 
 int px(int v, UINT dpi) { return static_cast<int>((static_cast<long long>(v) * dpi + 48) / 96); }
+
+// The "?"-prefixed help page: two cards drawn in the results area. Content is
+// static — it is rendered only while the query starts with '?' or '？'.
+struct HelpItem {
+    const wchar_t* key;
+    const wchar_t* text;
+};
+struct HelpSection {
+    const wchar_t* title;
+    std::vector<HelpItem> items;
+};
+const std::vector<HelpSection>& helpSections()
+{
+    static const std::vector<HelpSection> sections = {
+        {L"快捷键", {
+            {L"Enter", L"打开文件 / 运行程序"},
+            {L"Ctrl+Enter", L"在文件夹中显示"},
+            {L"Ctrl+T", L"所在文件夹打开终端"},
+            {L"Ctrl+D", L"移入回收站（需确认）"},
+            {L"Ctrl+C", L"复制路径"},
+            {L"F2 / Ctrl+E", L"内容搜索开关"},
+            {L"Ctrl+Tab", L"切换排序方式"},
+            {L"Esc", L"关闭窗口"},
+        }},
+        {L"搜索技巧", {
+            {L"直接输入", L"按名称搜索，支持拼音与简拼"},
+            {L"关键字/类型", L"如 report/pdf 只找 PDF"},
+            {L"内容模式", L"F2 后按文件内容搜索"},
+            {L"?", L"本帮助页 · 继续输入即返回搜索"},
+        }},
+    };
+    return sections;
+}
+// Logical-px card body: 12 pad + 26 title + n*24 rows + 12 pad.
+int helpCardHeight(const HelpSection& s) { return 50 + 24 * static_cast<int>(s.items.size()); }
+int helpContentHeight(UINT dpi)
+{
+    const auto& secs = helpSections();
+    int h = px(4, dpi);
+    for (size_t i = 0; i < secs.size(); ++i) {
+        h += px(helpCardHeight(secs[i]), dpi);
+        if (i + 1 < secs.size())
+            h += px(10, dpi);
+    }
+    return h;
+}
 
 // QString::utf16() is const ushort*; the W APIs want wchar_t* (same 16 bits).
 LPCWSTR u16(const QString& s) { return reinterpret_cast<LPCWSTR>(s.utf16()); }
@@ -458,11 +505,15 @@ void LiteWindow::fitWindowHeight()
     const int maxResults = std::max(1, px(ltheme::kWindowMaxHeight, m_dpi) - chrome);
     const int minResults = px(140, m_dpi); // enough room for the empty-state hint
     int content = 0;
-    for (const Row& r : m_rows) {
-        content += rowHeight(r);
-        if (content >= maxResults) {
-            content = maxResults;
-            break;
+    if (m_helpMode) {
+        content = helpContentHeight(m_dpi);
+    } else {
+        for (const Row& r : m_rows) {
+            content += rowHeight(r);
+            if (content >= maxResults) {
+                content = maxResults;
+                break;
+            }
         }
     }
     const int h = chrome + std::max(minResults, std::min(content, maxResults));
@@ -661,6 +712,8 @@ QString LiteWindow::query() const
 
 void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
 {
+    if (m_helpMode)
+        return; // a late reply to the pre-'?' query must not cover the help page
     m_rows.clear();
     m_rows.reserve(results.size());
     for (const ws::SearchResult& r : results)
@@ -684,6 +737,8 @@ void LiteWindow::clearResults()
 
 void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
 {
+    if (m_helpMode)
+        return;
     const int firstNew = static_cast<int>(m_rows.size());
     for (const ws::SearchResult& r : results)
         m_rows.append({r, true});
@@ -773,8 +828,35 @@ bool LiteWindow::setHotkey(const QString& spec)
 
 void LiteWindow::submitQuery()
 {
+    const QString q = query();
+    // '?' (or full-width '？') can never appear in a file name, so a query
+    // starting with it unambiguously means "show the help page" — no search
+    // is submitted and the engine is never touched.
+    const QChar first = q.isEmpty() ? QChar() : q.front();
+    const bool help = first == QLatin1Char('?') || first == QChar(0xFF1F);
+    if (help) {
+        if (!m_helpMode) {
+            m_helpMode = true;
+            disarmDelete();
+            m_rows.clear();
+            m_selected = -1;
+            m_scroll = 0;
+            m_status = QStringLiteral("帮助 · 继续输入返回搜索 · Esc 关闭");
+            invalidateStatusStrip();
+            fitWindowHeight();
+            ::InvalidateRect(m_results, nullptr, FALSE);
+        }
+        return; // already showing help: the page is static, nothing to redo
+    }
+    if (m_helpMode) {
+        m_helpMode = false;
+        m_status.clear();
+        invalidateStatusStrip();
+        ::InvalidateRect(m_results, nullptr, FALSE); // drop the help page now;
+        // setNameResults repaints and re-fits the height when rows arrive.
+    }
     if (onQuery)
-        onQuery(query());
+        onQuery(q);
 }
 
 void LiteWindow::activateSelected()
@@ -1046,6 +1128,10 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
 
 void LiteWindow::paintResults(HDC dc, const RECT& rc)
 {
+    if (m_helpMode) {
+        paintHelp(dc, rc);
+        return;
+    }
     const int w = rc.right - rc.left;
     const int h = rc.bottom - rc.top;
     int top = -m_scroll;
@@ -1118,6 +1204,48 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             -1, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
         ::SelectObject(dc, oldFont);
     }
+}
+
+void LiteWindow::paintHelp(HDC dc, const RECT& rc)
+{
+    ::SetBkMode(dc, TRANSPARENT);
+    const int keyW = px(104, m_dpi);
+    const int padX = px(14, m_dpi);
+    const int radius = px(10, m_dpi) * 2;
+    HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
+    int y = px(4, m_dpi);
+    for (const HelpSection& sec : helpSections()) {
+        const int cardH = px(helpCardHeight(sec), m_dpi);
+        RECT card {rc.left, y, rc.right, y + cardH};
+        HGDIOBJ oldBrush = ::SelectObject(dc, m_brushEdit);
+        ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
+            radius, radius); // white card + hairline border on the gray bg
+        ::SelectObject(dc, oldBrush);
+        int cy = card.top + px(12, m_dpi);
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
+        ::SetTextColor(dc, ltheme::kTitle);
+        RECT tr {card.left + padX, cy, card.right - padX, cy + px(26, m_dpi)};
+        ::DrawTextW(dc, sec.title, -1, &tr,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        cy += px(26, m_dpi);
+        ::SelectObject(dc, m_fontSub);
+        for (const HelpItem& item : sec.items) {
+            RECT kr {card.left + padX, cy, card.left + padX + keyW, cy + px(24, m_dpi)};
+            ::SetTextColor(dc, ltheme::kTitle);
+            ::DrawTextW(dc, item.key, -1, &kr,
+                DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+            RECT dr {kr.right + px(10, m_dpi), cy, card.right - padX, cy + px(24, m_dpi)};
+            ::SetTextColor(dc, ltheme::kSub);
+            ::DrawTextW(dc, item.text, -1, &dr,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+            cy += px(24, m_dpi);
+        }
+        ::SelectObject(dc, oldFont);
+        y += cardH + px(10, m_dpi);
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(borderPen);
 }
 
 // ---- window procedures -----------------------------------------------------

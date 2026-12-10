@@ -67,6 +67,7 @@ private:
     void layout();
     void paintStatus(HDC dc, const RECT& rc);
     void paintResults(HDC dc, const RECT& rc);
+    void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
     void submitQuery();
     void activateSelected();
     void toggleMode();
@@ -99,6 +100,7 @@ private:
     QString m_deleteName;
     QString m_badge;
     QString m_sortLabel;
+    bool m_helpMode = false; // query starts with '?' — results area shows help
     int m_hotkeyId = 0;
     UINT m_hotkeyMods = 0;
     UINT m_hotkeyVk = 0;
