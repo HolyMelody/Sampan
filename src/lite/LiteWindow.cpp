@@ -326,28 +326,16 @@ bool LiteWindow::create()
         return false;
 
     m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
-        WS_POPUP | WS_CLIPCHILDREN, 0, 0, 720, 460,
+        WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 720, 460,
         nullptr, nullptr, frame.hInstance, nullptr);
     if (!m_frame)
         return false;
     ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-    // Chrome, best available per OS:
-    //  - extend the frame into the client area: DWM draws a real drop shadow
-    //    on every Windows since 7;
-    //  - DWMWA_WINDOW_CORNER_PREFERENCE (build >= 22000) asks for smooth
-    //    round corners; on Windows 10 it fails and we fall back to a
-    //    window region, which gives the same silhouette with slightly
-    //    aliased edges — kCornerRadius stays small so it is barely visible.
-    MARGINS margins {-1, -1, -1, -1};
-    ::DwmExtendFrameIntoClientArea(m_frame, &margins);
-    DWORD corner = 2; // DWMWCP_ROUND
-    ::DwmSetWindowAttribute(m_frame, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/,
-        &corner, sizeof corner);
-    if (!isWin11OrGreater()) {
-        m_regionChrome = true;
-        applyRoundRegion();
-    }
+    // NOTE: chrome experiments live in applyRoundRegion()/DWM attrs below;
+    // DwmExtendFrameIntoClientArea(-1) made the whole window glass on Win10
+    // and broke input — do not re-add without the ULW repaint path.
+    m_dpi = ::GetDpiForWindow(m_frame);
 
     m_edit = ::CreateWindowExW(0, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
@@ -357,7 +345,6 @@ bool LiteWindow::create()
         return false;
     ::SetWindowLongPtrW(m_edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     ::SetWindowSubclass(m_edit, &LiteWindow::editProc, kEditSubclassId, 0);
-    m_dpi = ::GetDpiForWindow(m_frame);
 
     m_results = ::CreateWindowExW(0, kResultsClass, L"",
         WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 10, 10, m_frame,
