@@ -6,6 +6,7 @@
 #include "Win32Util.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
 
@@ -107,6 +108,35 @@ QString parentPathOf(const QString& path)
     return cut > 0 ? path.left(cut) : QString();
 }
 
+// Temporary diagnostics; remove before release.
+void logLine(const QString& text)
+{
+    wchar_t path[MAX_PATH] {};
+    ::GetTempPathW(MAX_PATH, path);
+    ::lstrcatW(path, L"winshunlite_app.log");
+    const std::wstring w = text.toStdWString();
+    HANDLE f = ::CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+        OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    DWORD written = 0;
+    ::WriteFile(f, w.c_str(), static_cast<DWORD>(w.size() * sizeof(wchar_t)), &written, nullptr);
+    ::WriteFile(f, L"\r\n", 4, &written, nullptr);
+    ::CloseHandle(f);
+}
+
+void debugLog(const QString& text)
+{
+    logLine(text);
+}
+
+void installLogHandler()
+{
+    qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString& msg) {
+        logLine(QStringLiteral("qt[%1] %2").arg(int(type)).arg(msg));
+    });
+}
+
 const QStringList kContentExtensions {
     QStringLiteral("txt"), QStringLiteral("md"), QStringLiteral("log"), QStringLiteral("csv"),
     QStringLiteral("tsv"), QStringLiteral("ini"), QStringLiteral("cfg"), QStringLiteral("conf"),
@@ -175,6 +205,7 @@ bool LiteApp::start()
 
     // First run: borrow WinShun's snapshot so the box is searchable at once;
     // the startup pass brings it up to date either way.
+    installLogHandler();
     const QString indexDir = m_settings.indexDir();
     QDir().mkpath(indexDir);
     if (!indexfolder::hasIndex(indexDir)) {
@@ -189,9 +220,13 @@ bool LiteApp::start()
     options.rescanOnStartup = true;
     options.indexPrivateBudget = m_settings.indexPrivateBudget();
     options.volumeAccess = pickVolumeAccess();
-    // No background content index: a 内容 search reads the files themselves,
-    // which is all the feature needs at this size.
-    options.content.enabled = false;
+    // The content index reads the listed types once, in the background, and
+    // keeps its segments on disk: a 内容 search then asks it first instead of
+    // opening every candidate file each time (which takes minutes).
+    options.content.enabled = true;
+    options.content.extensions = kContentExtensions;
+    options.content.documents = true;
+    options.content.local = true;
 
     m_index = std::make_unique<IndexService>(indexDir, std::move(options));
     // Apps and Windows settings pages join the name search; both catalogs
@@ -207,6 +242,10 @@ bool LiteApp::start()
     connect(m_engine.get(), &SearchEngine::contentResults, this, &LiteApp::onContentResults);
     connect(m_engine.get(), &SearchEngine::contentProgress, this, &LiteApp::onContentProgress);
     connect(m_index.get(), &IndexService::stateChanged, this, &LiteApp::onIndexStateChanged);
+    m_contentDebounce.setSingleShot(true);
+    m_contentDebounce.setInterval(400);
+    connect(&m_contentDebounce, &QTimer::timeout, this,
+        [this] { doSubmitSearch(m_window ? m_window->query() : QString()); });
 
     m_window->onQuery = [this](const QString& text) { submitSearch(text); };
     m_window->onActivate = [this](const ws::SearchResult& r) { activateResult(r); };
@@ -215,7 +254,8 @@ bool LiteApp::start()
     m_window->onReveal = [this] { revealSelected(); };
     m_window->onTerminal = [this] { openTerminal(); };
     m_window->onDelete = [this] { deleteSelected(); };
-    m_window->onHidden = [this] { m_engine->cancel(); };
+    // No cancel on hide: a content scan takes minutes, and hiding the box must
+    // not kill it — the rows are there when the box comes back.
     m_window->setHotkey(m_settings.hotkey());
     m_window->setModeBadge({});
     applySort();
@@ -263,6 +303,17 @@ void LiteApp::submitSearch(const QString& text)
 {
     if (!m_engine || !m_window)
         return;
+    if (m_contentMode) {
+        // A content scan reads hundreds of thousands of files: restarting it
+        // per keystroke means it never finishes. Wait for a pause in typing.
+        m_contentDebounce.start();
+        return;
+    }
+    doSubmitSearch(text);
+}
+
+void LiteApp::doSubmitSearch(const QString& text)
+{
     SearchEngine::Request request;
     request.text = text;
     request.scope = m_contentMode ? Scope::Content : Scope::Files;
@@ -283,6 +334,7 @@ void LiteApp::submitSearch(const QString& text)
         request.maxContentResults = 300;
     }
     m_requestId = m_engine->submit(std::move(request));
+    debugLog(QStringLiteral("submit id=%1 text='%2' content=%3").arg(m_requestId).arg(text).arg(m_contentMode));
     m_contentBatches = false;
     if (m_contentMode)
         m_window->clearResults();
@@ -294,6 +346,7 @@ void LiteApp::submitSearch(const QString& text)
 void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs)
 {
     Q_UNUSED(total);
+    debugLog(QStringLiteral("resultsReady id=%1 n=%2 contentMode=%3").arg(id).arg(results.size()).arg(m_contentMode));
     if (id != m_requestId || m_contentMode)
         return;
     m_window->setNameResults(results);
@@ -303,6 +356,7 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
 
 void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 {
+    debugLog(QStringLiteral("contentResults id=%1 n=%2").arg(id).arg(results.size()));
     if (id != m_requestId || !m_contentMode)
         return;
     if (!m_contentBatches) {
@@ -314,6 +368,7 @@ void LiteApp::onContentResults(quint64 id, const ws::SearchResults& results)
 
 void LiteApp::onContentProgress(quint64 id, int scanned, int total, bool finished)
 {
+    debugLog(QStringLiteral("contentProgress id=%1 %2/%3 fin=%4").arg(id).arg(scanned).arg(total).arg(finished));
     if (id != m_requestId || !m_contentMode)
         return;
     m_window->setStatus(finished ? QStringLiteral("内容搜索完成 · 已检查 %1 个文件").arg(scanned)

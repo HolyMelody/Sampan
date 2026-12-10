@@ -2892,6 +2892,7 @@ void SearchEngine::runContentSearch(const Job& job)
     // and no words: what kind of file held it up, and for how long.
     const char* phase = "looking for the folders named";
     const auto enter = [&](const char* next) {
+        qWarning("WinShun: content job %llu phase -> %s", static_cast<unsigned long long>(job.id), next);
         if (!isStale(job.id))
             phase = next; // else the one it was stopped in stays
     };
@@ -3236,6 +3237,8 @@ void SearchEngine::runContentSearch(const Job& job)
         }
     }
     enter("putting the files in order");
+    qWarning("WinShun: content job %llu candidates=%zu ruledOut=%d set=%d", static_cast<unsigned long long>(job.id),
+        candidates.size(), ruledOut, int(set));
     if (byTime) {
         const bool newest = request.rankBy == RankBy::Newest;
         std::stable_sort(candidates.begin(), candidates.end(), [newest](const Candidate& a, const Candidate& b) {

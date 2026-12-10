@@ -9,6 +9,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 #include <memory>
 
@@ -27,6 +28,7 @@ public:
 
 private:
     void submitSearch(const QString& text);
+    void doSubmitSearch(const QString& text); // the request itself; content mode debounces into it
     void resubmit(); // same text, other mode or sort
     void setContentMode(bool on);
     void cycleSort();
@@ -54,4 +56,5 @@ private:
     int m_sortMode = 0;
     quint64 m_requestId = 0;
     bool m_contentBatches = false; // content rows of the current request arrived
+    QTimer m_contentDebounce; // a content scan costs minutes: one per pause in typing, not per key
 };

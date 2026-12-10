@@ -10,3 +10,10 @@ qt_add_executable(WinShunLite WIN32
 target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32)
 target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON)
+
+# liteprobe: console harness that runs one content search against an index
+# folder with LiteApp's options, to isolate engine vs UI problems.
+add_executable(liteprobe probe.cpp)
+target_link_libraries(liteprobe PRIVATE wscore Qt6::Core)
+target_include_directories(liteprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(liteprobe PROPERTIES AUTOMOC OFF)
