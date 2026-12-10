@@ -78,6 +78,7 @@ private:
     void startCliServer();
     void startHangWatchdog();
     void writeHangDump();
+    void restartSelf(); // relaunch via a detached helper, then ExitProcess
     void cliAcceptLoop();
     void cliClient(void* pipe);
     void onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString& line);

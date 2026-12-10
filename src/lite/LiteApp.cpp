@@ -352,6 +352,8 @@ void LiteApp::startHangWatchdog()
         return;
     m_watchdog = std::thread([this, hwnd, shadow] {
         bool dumped = false;
+        bool restarted = false;
+        DWORD hungSince = 0;
         while (m_cliAlive.load()) {
             ::Sleep(2000);
             if (!m_cliAlive.load())
@@ -360,9 +362,13 @@ void LiteApp::startHangWatchdog()
             const BOOL answered = ::SendMessageTimeoutW(
                 hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 1500, &result);
             if (answered) {
-                dumped = false; // recovered: arm the dump again for the next hang
+                dumped = false;   // recovered: arm the dump again for the next hang
+                restarted = false;
+                hungSince = 0;
                 continue;
             }
+            if (!hungSince)
+                hungSince = ::GetTickCount();
             // The UI thread is dead but the window may still be on top,
             // covering every app. ShowWindow is one of the few calls that is
             // safe cross-thread: yank it off screen first, then dump.
@@ -371,10 +377,17 @@ void LiteApp::startHangWatchdog()
                 if (shadow && ::IsWindowVisible(shadow))
                     ::ShowWindow(shadow, SW_HIDE);
             }
-            if (dumped)
-                continue;
-            dumped = true;
-            writeHangDump();
+            if (!dumped) {
+                dumped = true;
+                writeHangDump();
+            }
+            // Dead for a full minute: the process is a zombie — hotkey, tray
+            // and pipe all ride the dead UI thread. Reborn is better than
+            // waiting for the user to notice and kill it by hand.
+            if (!restarted && ::GetTickCount() - hungSince > 60000) {
+                restarted = true;
+                restartSelf();
+            }
         }
     });
 }
@@ -393,6 +406,29 @@ void LiteApp::writeHangDump()
             | MiniDumpWithUnloadedModules),
         nullptr, nullptr, nullptr);
     ::CloseHandle(file);
+}
+
+void LiteApp::restartSelf()
+{
+    wchar_t exe[MAX_PATH] {};
+    if (!::GetModuleFileNameW(nullptr, exe, MAX_PATH))
+        return;
+    // A new instance cannot start while our mutex is held, so the relaunch
+    // must happen after we die: a detached cmd waits ~2 s, then starts us
+    // again hidden. ExitProcess skips ~LiteApp — acceptable: the UI thread
+    // is already dead, and the index keeps its state on disk.
+    const std::wstring cmd =
+        std::wstring(L"cmd.exe /c ping 127.0.0.1 -n 3 >nul & start \"\" \"") + exe + L"\"";
+    STARTUPINFOW si {};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi {};
+    if (::CreateProcessW(nullptr, const_cast<LPWSTR>(cmd.c_str()), nullptr, nullptr,
+            FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            nullptr, nullptr, &si, &pi)) {
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+    }
+    ::ExitProcess(0);
 }
 
 void LiteApp::openQuery(const QString& text)
