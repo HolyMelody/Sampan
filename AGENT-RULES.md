@@ -17,10 +17,17 @@
 
 ## 3. 仓库与推送
 
-- 本仓库：`https://github.com/HolyMelody/WinShun`（私有），远端名 `mine`，走 SSH
+- 本仓库：`https://github.com/HolyMelody/WinShun`，远端名 `mine`
 - `origin` 指向上游，只用于读，**永远不要往 origin 推**
 - 默认分支 `main`，功能开发在 `feat/*` 分支
 - 推送前先跑 `git ls-remote --heads mine` 确认目标仓库是 `HolyMelody` 名下那个
+- 可见性：2026-12-10 实测仍是 **private**——匿名 `ls-remote` 要凭据、网页匿名访问
+  404（同时间上游 `LingCore/WinShun` 返回 200，说明不是网络问题），个人主页的公开
+  仓库列表里也没有它。用户认为它是公开的，两者不一致时以实测为准，并告诉他改法：
+  GitHub → 仓库 Settings → Danger Zone → Change visibility。
+- 推不上去先分辨是哪一层：SSH 22 端口在本机会被掐（`kex_exchange_identification:
+  Connection closed`），走 `https://github.com/...` 且凭据管理器里有令牌时能推；
+  `ssh.github.com:443` 能连但公钥被拒。别在端口上反复试。
 
 ## 4. 构建与部署
 
@@ -33,6 +40,10 @@ cmake --build build\lite --target WinShunLite --config Release
 否则拿到缺 `Qt6Cored.dll` 的 Debug 版。`build/` 里的第三方依赖约 138 MB，别删。
 
 部署：`schtasks /end /tn WinShunLite` → 覆盖 `D:\Wu\WinShunLite\WinShunLite.exe` → `/run`。
+`/end` 之后进程不一定马上死，exe 仍被占用时 `Copy-Item` 会报 "being used by another
+process"：按 PID 结束再覆盖，别反复重试同一个写入。部署目录只留**最新一个**
+`WinShunLite.exe.bak-<日期>`，旧的删掉（曾经堆了四个、十几 MB）。
+覆盖后核对哈希与构建产物一致，再报"已部署"。
 
 ## 5. 不要在用户屏幕上做实验
 
