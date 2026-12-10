@@ -1493,7 +1493,6 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
     const RECT area = m_resultsRect;
     const int save = ::SaveDC(dc);
     ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
-    const int h = area.bottom - area.top;
     int top = area.top - m_scroll;
     int rowIndex = 0;
     for (int i = 0; i < m_rows.size(); ++i) {
