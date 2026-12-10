@@ -631,30 +631,32 @@ void LiteWindow::updateShadow()
     // The window rect inside the canvas: the canvas is shifted down by
     // `offset`, so the object sits `offset` px above center — the shadow
     // visually hangs below the window like a real drop shadow.
-    const double cx = margin + w / 2.0;
-    const double cy = margin - offset + h / 2.0;
-    const double hw = w / 2.0;
-    const double hh = h / 2.0;
-    const double radius = std::min<double>(px(ltheme::kCornerRadius, m_dpi), std::min(hw, hh));
-    const double peak = static_cast<double>((ltheme::kShadowColor >> 24) & 0xFF) / 255.0;
-    const double fade = static_cast<double>(margin);
+    // float, not double: this loop runs ~500k times per resize and double
+    // precision buys nothing a shadow alpha channel can show.
+    const float cx = margin + w / 2.0f;
+    const float cy = margin - offset + h / 2.0f;
+    const float hw = w / 2.0f;
+    const float hh = h / 2.0f;
+    const float radius = std::min<float>(px(ltheme::kCornerRadius, m_dpi), std::min(hw, hh));
+    const float peak = static_cast<float>((ltheme::kShadowColor >> 24) & 0xFF) / 255.0f;
+    const float fade = static_cast<float>(margin);
 
     for (int y = 0; y < sh; ++y) {
         BYTE* row = pxls + static_cast<size_t>(y) * sw * 4;
-        const double py = std::abs(y + 0.5 - cy) - (hh - radius);
+        const float py = std::fabs(y + 0.5f - cy) - (hh - radius);
         for (int x = 0; x < sw; ++x) {
-            const double qx = std::abs(x + 0.5 - cx) - (hw - radius);
-            const double ox = std::max(qx, 0.0);
-            const double oy = std::max(py, 0.0);
-            const double d = std::sqrt(ox * ox + oy * oy)
-                + std::min(std::max(qx, py), 0.0) - radius;
-            double t = 1.0 - d / fade;
-            t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
-            const double a = peak * t * t * (3.0 - 2.0 * t); // smoothstep falloff
+            const float qx = std::fabs(x + 0.5f - cx) - (hw - radius);
+            const float ox = std::max(qx, 0.0f);
+            const float oy = std::max(py, 0.0f);
+            const float d = std::sqrt(ox * ox + oy * oy)
+                + std::min(std::max(qx, py), 0.0f) - radius;
+            float t = 1.0f - d / fade;
+            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            const float a = peak * t * t * (3.0f - 2.0f * t); // smoothstep falloff
             row[x * 4 + 0] = 0;
             row[x * 4 + 1] = 0;
             row[x * 4 + 2] = 0;
-            row[x * 4 + 3] = static_cast<BYTE>(a * 255.0 + 0.5);
+            row[x * 4 + 3] = static_cast<BYTE>(a * 255.0f + 0.5f);
         }
     }
 

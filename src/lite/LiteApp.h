@@ -15,6 +15,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -54,6 +55,11 @@ private:
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
     void actionFailed(const QString& what, INT_PTR err); // status-bar reason, window stays
+    // File operations (launch/reveal/terminal/delete) run on a worker thread:
+    // SHFileOperation on a folder or a slow ShellExecute can block for seconds,
+    // and a blocked UI thread is the "not responding" freeze users hit. The
+    // completion is marshalled back here on the GUI thread.
+    void runFileOp(std::function<INT_PTR()>&& work, std::function<void(INT_PTR)>&& done);
 
     // CLI queries (WinShunLite --cli): a named pipe serves them through the
     // same engine, so an AI caller pays no second index. One request at a

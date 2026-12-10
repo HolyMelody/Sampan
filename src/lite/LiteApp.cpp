@@ -710,95 +710,127 @@ void LiteApp::actionFailed(const QString& what, INT_PTR err)
     m_window->setStatus(QStringLiteral("%1失败：%2").arg(what).arg(shellErrorText(err)));
 }
 
+void LiteApp::runFileOp(std::function<INT_PTR()>&& work, std::function<void(INT_PTR)>&& done)
+{
+    std::thread([this, work = std::move(work), done = std::move(done)]() mutable {
+        const INT_PTR rc = work();
+        if (!m_cliAlive.load())
+            return;
+        QMetaObject::invokeMethod(this,
+            [done = std::move(done), rc]() mutable { done(rc); },
+            Qt::QueuedConnection);
+    }).detach();
+}
+
 void LiteApp::activateResult(const ws::SearchResult& result)
 {
-    if (result.path.isEmpty())
+    const QString path = result.path;
+    if (path.isEmpty())
         return;
-    INT_PTR err = 0;
-    const QString aumid = packagedAppUserModelId(result.path);
-    if (!aumid.isEmpty()) {
-        const std::wstring params =
-            (QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
-        err = shellLaunch(L"explorer.exe", params.c_str());
-    } else {
+    runFileOp([path]() -> INT_PTR {
+        const QString aumid = packagedAppUserModelId(path);
+        if (!aumid.isEmpty()) {
+            const std::wstring params =
+                (QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
+            return shellLaunch(L"explorer.exe", params.c_str());
+        }
         // "open" on a folder opens Explorer; on a file its default program.
-        err = shellLaunch(result.path.toStdWString().c_str());
-    }
-    if (err == 0) {
-        m_window->hide();
-        return;
-    }
-    actionFailed(QStringLiteral("打开"), err);
+        return shellLaunch(path.toStdWString().c_str());
+    }, [this](INT_PTR err) {
+        if (err == 0)
+            m_window->hide();
+        else
+            actionFailed(QStringLiteral("打开"), err);
+    });
 }
 
 void LiteApp::revealSelected()
 {
     const ws::SearchResult r = m_window ? m_window->selectedResult() : ws::SearchResult {};
-    if (r.path.isEmpty())
+    const QString path = r.path;
+    if (path.isEmpty())
         return;
-    // Packaged apps have no folder to reveal; the apps list is the closest.
-    if (!packagedAppUserModelId(r.path).isEmpty()) {
-        const INT_PTR err = shellLaunch(L"explorer.exe", L"shell:AppsFolder");
-        if (err == 0)
+    runFileOp([path]() -> INT_PTR {
+        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        INT_PTR rc = 1; // 1 = cannot locate, anything >32 = shell error
+        if (!packagedAppUserModelId(path).isEmpty()) {
+            // Packaged apps have no folder to reveal; the apps list is closest.
+            rc = shellLaunch(L"explorer.exe", L"shell:AppsFolder");
+        } else {
+            // Select the item inside its parent folder (files and folders).
+            LPITEMIDLIST pidl = nullptr;
+            if (SUCCEEDED(::SHParseDisplayName(path.toStdWString().c_str(), nullptr,
+                    &pidl, 0, nullptr))
+                && SUCCEEDED(::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0)))
+                rc = 0;
+            if (pidl)
+                ::CoTaskMemFree(pidl);
+        }
+        ::CoUninitialize();
+        return rc;
+    }, [this](INT_PTR rc) {
+        if (rc == 0) {
             m_window->hide();
-        else
-            actionFailed(QStringLiteral("打开应用列表"), err);
-        return;
-    }
-    // Select the item inside its parent folder (works for files and folders).
-    LPITEMIDLIST pidl = nullptr;
-    if (SUCCEEDED(::SHParseDisplayName(r.path.toStdWString().c_str(), nullptr, &pidl, 0, nullptr))
-        && SUCCEEDED(::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0))) {
-        ::CoTaskMemFree(pidl);
-        m_window->hide();
-        return;
-    }
-    if (pidl)
-        ::CoTaskMemFree(pidl);
-    m_window->setStatus(QStringLiteral("无法定位：路径无效或没有访问权限"));
+        } else if (rc == 1) {
+            m_window->setStatus(QStringLiteral("无法定位：路径无效或没有访问权限"));
+        } else {
+            actionFailed(QStringLiteral("打开应用列表"), rc);
+        }
+    });
 }
 
 void LiteApp::openTerminal()
 {
     const ws::SearchResult r = m_window ? m_window->selectedResult() : ws::SearchResult {};
-    if (r.path.isEmpty())
+    const QString path = r.path;
+    if (path.isEmpty())
         return;
-    QString dir = r.isDir ? r.path : parentPathOf(r.path);
+    const QString dir = r.isDir ? path : parentPathOf(path);
     if (dir.isEmpty())
         return;
-    // cmd /k leaves a usable prompt in the folder; works with or without
-    // Windows Terminal installed.
-    const std::wstring cmd = (QStringLiteral("/k cd /d \"") + dir + QStringLiteral("\"")).toStdWString();
-    const INT_PTR err = shellLaunch(L"cmd.exe", cmd.c_str());
-    if (err == 0)
-        m_window->hide();
-    else
-        actionFailed(QStringLiteral("打开终端"), err);
+    runFileOp([dir]() -> INT_PTR {
+        // cmd /k leaves a usable prompt in the folder; works with or without
+        // Windows Terminal installed.
+        const std::wstring cmd =
+            (QStringLiteral("/k cd /d \"") + dir + QStringLiteral("\"")).toStdWString();
+        return shellLaunch(L"cmd.exe", cmd.c_str());
+    }, [this](INT_PTR err) {
+        if (err == 0)
+            m_window->hide();
+        else
+            actionFailed(QStringLiteral("打开终端"), err);
+    });
 }
 
 void LiteApp::deleteSelected()
 {
     const ws::SearchResult r = m_window ? m_window->selectedResult() : ws::SearchResult {};
-    if (r.path.isEmpty())
+    const QString path = r.path;
+    if (path.isEmpty())
         return;
-    // Recycle Bin, not a hard delete: FOF_ALLOWUNDO keeps it recoverable and
-    // FOF_NOCONFIRMATION|FOF_SILENT skip the dialogs (the bin is the safety).
-    // SHFileOperation wants directories with a trailing backslash.
-    std::wstring from = r.path.toStdWString();
-    if (r.isDir)
-        from.push_back(L'\\');
-    from.push_back(L'\0');
-    SHFILEOPSTRUCTW op {};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    const int rc = ::SHFileOperationW(&op);
-    if (rc != 0) {
-        m_window->setStatus(QStringLiteral("删除失败：系统错误 %1").arg(rc));
-        return;
-    }
-    // The index watcher will drop the row; re-running the query refreshes now.
-    resubmit();
+    runFileOp([path, isDir = r.isDir]() -> INT_PTR {
+        // Recycle Bin, not a hard delete: FOF_ALLOWUNDO keeps it recoverable
+        // and FOF_NOCONFIRMATION|FOF_SILENT skip the dialogs (the bin is the
+        // safety). SHFileOperation wants directories with a trailing
+        // backslash — and it blocks for seconds on big folders, which is why
+        // it must not run on the UI thread.
+        std::wstring from = path.toStdWString();
+        if (isDir)
+            from.push_back(L'\\');
+        from.push_back(L'\0');
+        SHFILEOPSTRUCTW op {};
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.c_str();
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        return static_cast<INT_PTR>(::SHFileOperationW(&op));
+    }, [this](INT_PTR rc) {
+        if (rc != 0) {
+            m_window->setStatus(QStringLiteral("删除失败：系统错误 %1").arg(rc));
+            return;
+        }
+        // The index watcher will drop the row; re-running the query refreshes now.
+        resubmit();
+    });
 }
 
 
