@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -543,10 +544,78 @@ void LiteApp::updateStatus()
     m_window->setStatus(text);
 }
 
+// Packaged (MSIX) apps live under WindowsApps, which is ACL-locked: the exe
+// inside cannot be launched directly — ShellExecute fails, Windows dings,
+// and nothing opens (this is what "fluent/exe" hit). The supported route is
+// the app's user model id "<PackageFamilyName>!<ApplicationId>", launched
+// through the AppsFolder shell namespace. The AppId comes from the package's
+// AppxManifest.xml, matching the <Application> whose Executable is our file.
+QString packagedAppUserModelId(const QString& path)
+{
+    static const QRegularExpression pkgRe(
+        QStringLiteral(R"rx((?:^|\\)WindowsApps\\([^\\]+)\\)rx"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = pkgRe.match(path);
+    if (!m.hasMatch())
+        return {};
+    const QString pkgName = m.captured(1);
+    const QString pkgDir = path.left(m.capturedEnd(1));
+    const QStringList parts = pkgName.split(u'_');
+    if (parts.size() < 5)
+        return {};
+    // Name_Version_Arch_ResourceId_PublisherHash -> Name_PublisherHash
+    const QString pfn = parts.first() + u'_' + parts.last();
+
+    QFile manifest(pkgDir + QStringLiteral("/AppxManifest.xml"));
+    if (!manifest.open(QIODevice::ReadOnly))
+        return {};
+    const QString xml = QString::fromUtf8(manifest.readAll());
+    // Relative path of our exe inside the package, e.g. "app\Fluent Reader.exe".
+    QString rel = path.mid(m.capturedEnd(1) + 1);
+    rel.replace(u'/', u'\\');
+
+    static const QRegularExpression appRe(QStringLiteral(R"(<Application\b[^>]*>)"));
+    QString firstId;
+    auto it = appRe.globalMatch(xml);
+    while (it.hasNext()) {
+        const QString tag = it.next().captured(0);
+        static const QRegularExpression idRe(QStringLiteral(R"rx(Id="([^"]+)")rx"));
+        static const QRegularExpression exeRe(QStringLiteral(R"rx(Executable="([^"]+)")rx"));
+        const auto idm = idRe.match(tag);
+        if (!idm.hasMatch())
+            continue;
+        if (firstId.isEmpty())
+            firstId = idm.captured(1);
+        const auto exem = exeRe.match(tag);
+        if (exem.hasMatch()) {
+            QString exe = exem.captured(1);
+            exe.replace(u'/', u'\\');
+            if (exe.compare(rel, Qt::CaseInsensitive) == 0)
+                return pfn + u'!' + idm.captured(1);
+        }
+    }
+    return firstId.isEmpty() ? QString() : pfn + u'!' + firstId;
+}
+
 void LiteApp::activateResult(const ws::SearchResult& result)
 {
     if (result.path.isEmpty())
         return;
+    const QString aumid = packagedAppUserModelId(result.path);
+    if (!aumid.isEmpty()) {
+        const std::wstring params =
+            (QStringLiteral("shell:AppsFolder\\") + aumid).toStdWString();
+        SHELLEXECUTEINFOW info {};
+        info.cbSize = sizeof info;
+        info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = L"open";
+        info.lpFile = L"explorer.exe";
+        info.lpParameters = params.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        ::ShellExecuteExW(&info);
+        m_window->hide();
+        return;
+    }
     // "open" on a folder opens Explorer; on a file its default program.
     const std::wstring path = result.path.toStdWString();
     SHELLEXECUTEINFOW info {};
