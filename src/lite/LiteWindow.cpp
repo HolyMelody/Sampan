@@ -2,6 +2,8 @@
 
 #include <windowsx.h>
 #include <commctrl.h>
+#include <imm.h>
+#include <objbase.h>
 
 #include <shellapi.h>
 
@@ -23,14 +25,14 @@
 namespace {
 
 constexpr wchar_t kFrameClass[] = L"WinShunLiteFrame";
-constexpr wchar_t kResultsClass[] = L"WinShunLiteResults";
 constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
-constexpr UINT_PTR kEditSubclassId = 1;
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
+constexpr UINT_PTR kCaretTimer = 4;
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kDebounceMs = 80;
+constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 
 // Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
 // light palette, 12px window corners, generous padding. All sizes are 96-DPI
@@ -184,11 +186,67 @@ void paintBuffered(HWND hwnd, Draw&& draw)
     HBITMAP bmp = ::CreateCompatibleBitmap(dc, rc.right, rc.bottom);
     HGDIOBJ old = ::SelectObject(mem, bmp);
     draw(mem, rc);
-    ::BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+    // Present only what Windows asked for. A hover move dirties two rows; the
+    // old code blitted the whole surface for that.
+    RECT dirty = ps.rcPaint;
+    if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
+        dirty = rc;
+    ::BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
+        mem, dirty.left, dirty.top, SRCCOPY);
     ::SelectObject(mem, old);
     ::DeleteObject(bmp);
     ::DeleteDC(mem);
     ::EndPaint(hwnd, &ps);
+}
+
+// The shell's icon services (SHGetFileInfo, SHGetStockIconInfo) need a COM
+// apartment on the calling thread. Without one they do not fail loudly — they
+// return no icon at all, which is why every row used to have an empty slot
+// where the icon should be. Initialised once, on first use, and never released
+// (the cache lives as long as the process).
+void shellIconsReady()
+{
+    static const bool once = [] {
+        const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        (void)hr; // RPC_E_CHANGED_MODE: someone else already chose the mode
+        return true;
+    }();
+    (void)once;
+}
+
+// When the shell hands back no icon at all, the row still gets a mark: a flat
+// line glyph at the same weight as the magnifier in the query card. A real
+// icon set would shout over the file names 300 rows deep; one hairline does not.
+void drawRowGlyph(HDC dc, int x, int y, int size, bool isDir, COLORREF color)
+{
+    const int penW = std::max(1, size / 12);
+    HPEN pen = ::CreatePen(PS_SOLID, penW, color);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH));
+    if (isDir) {
+        const int body = std::max(2, size * 22 / 100);
+        const int tab = size * 42 / 100;
+        ::RoundRect(dc, x, y + body, x + size - 1, y + size - 1, size / 4, size / 4);
+        ::MoveToEx(dc, x + 1, y + body, nullptr);
+        ::LineTo(dc, x + 1, y + body - body);
+        ::LineTo(dc, x + tab, y + body - body);
+        ::LineTo(dc, x + tab + size * 14 / 100, y + body);
+        ::LineTo(dc, x + size - 2, y + body);
+    } else {
+        const int fold = size * 36 / 100;
+        ::MoveToEx(dc, x + 2, y + 1, nullptr);
+        ::LineTo(dc, x + size - fold, y + 1);
+        ::LineTo(dc, x + size - 2, y + fold);
+        ::LineTo(dc, x + size - 2, y + size - 2);
+        ::LineTo(dc, x + 2, y + size - 2);
+        ::LineTo(dc, x + 2, y + 1);
+        ::MoveToEx(dc, x + size - fold, y + 1, nullptr);
+        ::LineTo(dc, x + size - fold, y + fold);
+        ::LineTo(dc, x + size - 2, y + fold);
+    }
+    ::SelectObject(dc, oldPen);
+    ::SelectObject(dc, oldBrush);
+    ::DeleteObject(pen);
 }
 
 class IconCache {
@@ -225,9 +283,27 @@ public:
         const QString probe = isDir ? QStringLiteral("folder")
             : (ext.isEmpty() ? QStringLiteral("noext") : QStringLiteral("x.") + ext);
         const DWORD attr = isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        shellIconsReady();
         SHFILEINFOW sfi {};
-        const HICON icon = reinterpret_cast<HICON>(::SHGetFileInfoW(u16(probe), attr, &sfi,
-            sizeof sfi, SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES));
+        ::SHGetFileInfoW(u16(probe), attr, &sfi, sizeof sfi,
+            SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+        // SHGetFileInfo returns "non-zero on success", NOT the icon: reading the
+        // return value as an HICON gave every row a bogus handle, DrawIconEx
+        // failed on it and the icon column stayed empty on every row, always.
+        HICON icon = sfi.hIcon;
+        if (!icon) {
+            // USEFILEATTRIBUTES resolves through the shell's extension map and
+            // comes back empty on machines where that map is not populated —
+            // which is why the list had an empty icon slot on every row. The
+            // stock icon set is in-memory, needs no disk and no shell session.
+            const SHSTOCKICONID id = isDir ? SIID_FOLDER
+                : (ext == u"exe" || ext == u"msi" || ext == u"bat" || ext == u"cmd"
+                          ? SIID_APPLICATION
+                          : (ext == u"lnk" || ext == u"url" ? SIID_LINK : SIID_DOCASSOC));
+            SHSTOCKICONINFO sii {sizeof sii};
+            if (SUCCEEDED(::SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &sii)))
+                icon = sii.hIcon;
+        }
         std::lock_guard lock(m_mutex);
         // Another thread may have filled the same key while we looked it up.
         auto [it, inserted] = m_icons.try_emplace(key.toStdWString());
@@ -285,7 +361,6 @@ IconCache& iconCache()
     static IconCache cache;
     return cache;
 }
-
 // "Double<X>": two quick taps of a key summon the box, the WPS/文心 trick.
 // RegisterHotKey cannot express it, so a low-level keyboard hook watches
 // press/release pairs instead. X is a key name ("DoubleF9", "DoubleScrollLock")
@@ -356,8 +431,6 @@ LiteWindow::~LiteWindow()
         ::DeleteObject(m_fontStatus);
     if (m_brushBg)
         ::DeleteObject(m_brushBg);
-    if (m_brushEdit)
-        ::DeleteObject(m_brushEdit);
     if (m_brushSel)
         ::DeleteObject(m_brushSel);
     if (m_brushHover)
@@ -375,19 +448,9 @@ bool LiteWindow::create()
     frame.lpfnWndProc = &LiteWindow::frameProc;
     frame.hInstance = GetModuleHandleW(nullptr);
     frame.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    frame.hbrBackground = CreateSolidBrush(ltheme::kBg);
+    frame.hbrBackground = nullptr; // the frame paints every pixel it owns
     frame.lpszClassName = kFrameClass;
     if (!RegisterClassExW(&frame) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
-        return false;
-
-    WNDCLASSEXW results {};
-    results.cbSize = sizeof results;
-    results.style = CS_HREDRAW | CS_VREDRAW;
-    results.lpfnWndProc = &LiteWindow::resultsProc;
-    results.hInstance = frame.hInstance;
-    results.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    results.lpszClassName = kResultsClass;
-    if (!RegisterClassExW(&results) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
     // The drop shadow is a separate layered window: WS_EX_TRANSPARENT makes it
@@ -403,8 +466,7 @@ bool LiteWindow::create()
 
     m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
         WS_POPUP | WS_CLIPCHILDREN, 0, 0, ltheme::kWindowWidth, 460,
-        nullptr, nullptr, frame.hInstance, nullptr);
-    if (!m_frame)
+        nullptr, nullptr, frame.hInstance, nullptr);    if (!m_frame)
         return false;
     ::SetWindowLongPtrW(m_frame, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
@@ -412,21 +474,12 @@ bool LiteWindow::create()
     // and broke input — do not re-add without the ULW repaint path.
     m_dpi = ::GetDpiForWindow(m_frame);
 
-    m_edit = ::CreateWindowExW(0, L"EDIT", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
-        0, 0, 10, 10, m_frame, reinterpret_cast<HMENU>(static_cast<INT_PTR>(1001)),
-        frame.hInstance, nullptr);
-    if (!m_edit)
-        return false;
-    ::SetWindowLongPtrW(m_edit, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-    ::SetWindowSubclass(m_edit, &LiteWindow::editProc, kEditSubclassId, 0);
-
-    m_results = ::CreateWindowExW(0, kResultsClass, L"",
-        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 10, 10, m_frame,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(1002)), frame.hInstance, nullptr);
-    if (!m_results)
-        return false;
-    ::SetWindowLongPtrW(m_results, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    // The query line is drawn by us into the frame's back buffer: no child
+    // window, so the card, the magnifier and the caret are one surface.
+    m_input.attach(m_frame);
+    m_input.setDpi(m_dpi);
+    m_input.onTextChanged = [this] { armQueryDebounce(); };
+    m_input.onRepaint = [this] { invalidateInputRegion(); };
 
     m_shadow = ::CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -434,7 +487,6 @@ bool LiteWindow::create()
         nullptr, nullptr, frame.hInstance, nullptr);
 
     m_brushBg = ::CreateSolidBrush(ltheme::kBg);
-    m_brushEdit = ::CreateSolidBrush(ltheme::kEditBg);
     m_brushSel = ::CreateSolidBrush(ltheme::kRowSelected);
     m_brushHover = ::CreateSolidBrush(ltheme::kRowHover);
     layout();
@@ -504,9 +556,9 @@ void LiteWindow::layout()
     const int padx = px(ltheme::kWindowPadX, m_dpi);
     const int pady = px(ltheme::kWindowPadY, m_dpi);
     const int gap = px(ltheme::kGap, m_dpi);
-    ::MoveWindow(m_edit, padx, pady, w - padx * 2, inputH, TRUE);
-    ::MoveWindow(m_results, padx, pady + inputH + gap, w - padx * 2,
-        h - pady * 2 - inputH - statusH - gap, TRUE);
+    m_inputRect = {padx, pady, w - padx, pady + inputH};
+    // Results fill the space between the query card and the status strip.
+    m_resultsRect = {padx, pady + inputH + gap, w - padx, h - pady - statusH};
     // Fonts follow the dpi: input/title, result names, sub-lines, status strip.
     if (m_fontTitle)
         ::DeleteObject(m_fontTitle);
@@ -529,7 +581,10 @@ void LiteWindow::layout()
     m_fontStatus = ::CreateFontW(-px(ltheme::kStatusSize, m_dpi), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, face);
-    ::SendMessageW(m_edit, WM_SETFONT, reinterpret_cast<WPARAM>(m_fontTitle), TRUE);
+    // The query field follows the same dpi: hand it the new font and card.
+    m_input.setDpi(m_dpi);
+    m_input.setFont(m_fontTitle);
+    m_input.setCard(m_inputRect);
     applyRoundRegion();
     updateShadow();
 }
@@ -725,8 +780,10 @@ void LiteWindow::show(const QString& query)
     ::SetActiveWindow(m_frame);
     if (attached)
         ::AttachThreadInput(myThread, fgThread, FALSE);
-    ::SetFocus(m_edit);
-    ::SendMessageW(m_edit, EM_SETSEL, 0, -1);
+    ::SetFocus(m_frame);
+    m_input.setFocused(true);
+    m_input.selectAll();
+    m_input.positionIme();
     // Windows may still refuse the foreground grab (it only allows it for the
     // process that owns the foreground or received the last input). Retry for
     // a few rounds; an unactivated box is visible but untypable.
@@ -742,6 +799,8 @@ void LiteWindow::hide() noexcept
         if (m_shadow)
             ::ShowWindow(m_shadow, SW_HIDE);
         ::KillTimer(m_frame, kDebounceTimer);
+        ::KillTimer(m_frame, kCaretTimer);
+        m_input.setFocused(false);
         // Hand the trimmed working set back: a burst of searching inflates
         // RSS and Windows only reclaims it lazily, so the idle footprint
         // otherwise sits at whatever peak the last session reached.
@@ -759,19 +818,13 @@ bool LiteWindow::isVisible() const noexcept
 
 void LiteWindow::setQuery(const QString& text)
 {
-    ::SetWindowTextW(m_edit, reinterpret_cast<LPCWSTR>(text.utf16()));
-    ::SendMessageW(m_edit, EM_SETSEL, static_cast<WPARAM>(-1), static_cast<LPARAM>(-1));
+    m_input.setText(text, true);
     submitQuery();
 }
 
 QString LiteWindow::query() const
 {
-    const int len = ::GetWindowTextLengthW(m_edit);
-    QString text;
-    text.resize(len);
-    if (len > 0)
-        ::GetWindowTextW(m_edit, reinterpret_cast<LPWSTR>(text.data()), len + 1);
-    return text;
+    return m_input.text();
 }
 
 void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
@@ -785,7 +838,7 @@ void LiteWindow::setNameResults(const QList<ws::SearchResult>& results)
     m_selected = m_rows.isEmpty() ? -1 : 0;
     m_scroll = 0;
     fitWindowHeight();
-    ::InvalidateRect(m_results, nullptr, FALSE);
+    invalidateResultsRegion();
     selectionChanged();
 }
 
@@ -796,7 +849,7 @@ void LiteWindow::clearResults()
     m_selected = -1;
     m_scroll = 0;
     fitWindowHeight();
-    ::InvalidateRect(m_results, nullptr, FALSE);
+    invalidateResultsRegion();
 }
 
 void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
@@ -908,7 +961,7 @@ void LiteWindow::submitQuery()
             m_status = QStringLiteral("帮助 · 继续输入返回搜索 · Esc 关闭");
             invalidateStatusStrip();
             fitWindowHeight();
-            ::InvalidateRect(m_results, nullptr, FALSE);
+            invalidateResultsRegion();
         }
         return; // already showing help: the page is static, nothing to redo
     }
@@ -916,7 +969,7 @@ void LiteWindow::submitQuery()
         m_helpMode = false;
         m_status.clear();
         invalidateStatusStrip();
-        ::InvalidateRect(m_results, nullptr, FALSE); // drop the help page now;
+        invalidateResultsRegion(); // drop the help page now;
         // setNameResults repaints and re-fits the height when rows arrive.
     }
     if (onQuery)
@@ -968,7 +1021,7 @@ void LiteWindow::moveSelection(int delta)
     m_scrollChanged = false;
     ensureVisible(m_selected);
     if (m_scrollChanged)
-        ::InvalidateRect(m_results, nullptr, FALSE);
+        invalidateResultsRegion();
     else
         invalidateRowRange(std::min(oldSel, m_selected), std::max(oldSel, m_selected));
     selectionChanged();
@@ -983,7 +1036,7 @@ void LiteWindow::selectEdge(bool last)
     m_scrollChanged = false;
     ensureVisible(m_selected);
     if (m_scrollChanged)
-        ::InvalidateRect(m_results, nullptr, FALSE);
+        invalidateResultsRegion();
     else
         invalidateRowRange(std::min(oldSel, m_selected), std::max(oldSel, m_selected));
     selectionChanged();
@@ -991,11 +1044,10 @@ void LiteWindow::selectEdge(bool last)
 
 void LiteWindow::pageSelection(int direction)
 {
-    RECT rc {};
-    ::GetClientRect(m_results, &rc);
+    const int viewH = m_resultsRect.bottom - m_resultsRect.top;
     int rows = 0;
     int y = m_scroll;
-    const int bottom = m_scroll + (rc.bottom - rc.top);
+    const int bottom = m_scroll + viewH;
     while (y < bottom && rows < static_cast<int>(m_rows.size())) {
         y += rowHeight(m_rows[rows]);
         ++rows;
@@ -1005,9 +1057,7 @@ void LiteWindow::pageSelection(int direction)
 
 void LiteWindow::ensureVisible(int index)
 {
-    RECT rc {};
-    ::GetClientRect(m_results, &rc);
-    const int viewH = rc.bottom - rc.top;
+    const int viewH = m_resultsRect.bottom - m_resultsRect.top;
     int top = 0;
     for (int i = 0; i < index && i < m_rows.size(); ++i)
         top += rowHeight(m_rows[i]);
@@ -1036,8 +1086,25 @@ int LiteWindow::rowAt(int y) const
     return -1;
 }
 
-void LiteWindow::invalidateStatusStrip()
+void LiteWindow::armQueryDebounce()
 {
+    if (!m_frame)
+        return;
+    ::KillTimer(m_frame, kDebounceTimer);
+    ::SetTimer(m_frame, kDebounceTimer, kDebounceMs, nullptr);
+}
+
+void LiteWindow::invalidateInputRegion()
+{
+    if (!m_frame || m_inputRect.right <= m_inputRect.left)
+        return;
+    // Two pixels of slack for the focus ring drawn outside the card.
+    RECT rc = m_inputRect;
+    ::InflateRect(&rc, px(3, m_dpi), px(3, m_dpi));
+    ::InvalidateRect(m_frame, &rc, FALSE);
+}
+
+void LiteWindow::invalidateStatusStrip(){
     if (!m_frame)
         return;
     RECT rc {};
@@ -1072,16 +1139,23 @@ void LiteWindow::disarmDelete()
     invalidateStatusStrip();
 }
 
+void LiteWindow::invalidateResultsRegion()
+{
+    if (!m_frame || m_resultsRect.right <= m_resultsRect.left)
+        return;
+    ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
+}
+
 void LiteWindow::invalidateRowRange(int first, int last)
 {
-    if (!m_results || first > last || first >= m_rows.size())
+    if (!m_frame || first > last || first >= m_rows.size())
         return;
     last = std::min(last, static_cast<int>(m_rows.size()) - 1);
-    RECT rc {};
-    ::GetClientRect(m_results, &rc);
-    // Rows stack from -m_scroll downward; find the pixel span of [first,last].
-    int y = -m_scroll;
-    LONG top = rc.bottom, bottom = rc.top;
+    RECT rc = m_resultsRect;
+    // Rows stack from -m_scroll downward; find the pixel span of [first,last]
+    // inside the list area, then map it to client coords for the frame.
+    int y = m_resultsRect.top - m_scroll;
+    LONG top = m_resultsRect.bottom, bottom = m_resultsRect.top;
     for (int i = 0; i <= last; ++i) {
         const int h = rowHeight(m_rows[i]);
         if (i >= first) {
@@ -1094,7 +1168,7 @@ void LiteWindow::invalidateRowRange(int first, int last)
     rc.top = std::max<LONG>(rc.top, top);
     rc.bottom = std::min<LONG>(rc.bottom, bottom);
     if (rc.bottom > rc.top)
-        ::InvalidateRect(m_results, &rc, FALSE);
+        ::InvalidateRect(m_frame, &rc, FALSE);
 }
 
 ws::SearchResult LiteWindow::selectedResult() const
@@ -1109,6 +1183,12 @@ int LiteWindow::rowHeight(const Row& row) const
     // Name + path, and for a content hit an extra snippet line.
     return row.content ? px(ltheme::kRowHeightTall, m_dpi)
                        : px(ltheme::kRowHeight, m_dpi);
+}
+
+void LiteWindow::paintBackground(HDC dc, const RECT& rc)
+{
+    // Solid fallback for now: P4.2 swaps in the sampled backdrop under it.
+    ::FillRect(dc, &rc, m_brushBg);
 }
 
 void LiteWindow::paintStatus(HDC dc, const RECT& rc)
@@ -1196,16 +1276,21 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
         paintHelp(dc, rc);
         return;
     }
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
-    int top = -m_scroll;
+    // rc is the frame's client rect; the list lives in m_resultsRect. Rows are
+    // clipped to it, so a half-scrolled row never bleeds into the query card
+    // above or the status strip below.
+    const RECT area = m_resultsRect;
+    const int save = ::SaveDC(dc);
+    ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+    const int h = area.bottom - area.top;
+    int top = area.top - m_scroll;
     int rowIndex = 0;
     for (int i = 0; i < m_rows.size(); ++i) {
         const Row& row = m_rows[i];
         const int rh = rowHeight(row);
-        const bool visible = top + rh > 0 && top < h;
+        const bool visible = top + rh > area.top && top < area.bottom;
         if (visible) {
-            const RECT rowRc {rc.left, top, rc.left + w, top + rh};
+            const RECT rowRc {area.left, top, area.right, top + rh};
             if (i == m_selected)
                 ::FillRect(dc, &rowRc, m_brushSel);
             else if (i == m_hover)
@@ -1213,15 +1298,19 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             const int padX = px(ltheme::kPadX, m_dpi);
             const int iconSize = px(ltheme::kIconSize, m_dpi);
             const int iconY = top + (rh - iconSize) / 2;
-            const int textX = rc.left + padX + iconSize + px(8, m_dpi);
+            const int textX = area.left + padX + iconSize + px(8, m_dpi);
             const QString name = row.result.name.isEmpty() ? row.result.path : row.result.name;
             const HICON icon = iconCache().get(row.result, row.content);
-            if (icon)
-                ::DrawIconEx(dc, rc.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+            if (icon) {
+                ::DrawIconEx(dc, area.left + padX, iconY, icon, iconSize, iconSize, 0, nullptr, DI_NORMAL);
+            } else {
+                drawRowGlyph(dc, area.left + padX, iconY, iconSize, row.result.isDir,
+                    i == m_selected ? ltheme::kSub : ltheme::kHintText);
+            }
             // Text bands (px, relative to row top): name 4-23 (19px for the
             // 14px font), then 12px lines of 16px each. Two-line rows are
             // kRowHeight=48, three-line content rows kRowHeightTall=60.
-            RECT titleRc {textX, top + px(4, m_dpi), rc.right - padX, top + px(23, m_dpi)};
+            RECT titleRc {textX, top + px(4, m_dpi), area.right - padX, top + px(23, m_dpi)};
             HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
             ::SetTextColor(dc, ltheme::kTitle);
             ::DrawTextW(dc, u16(name), -1, &titleRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1230,7 +1319,7 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
             if (row.content) {
                 const int line = row.result.line;
                 const QString where = line > 0 ? QStringLiteral("行 %1").arg(line) : QString();
-                RECT sub1 {textX, top + px(24, m_dpi), rc.right - padX, top + px(40, m_dpi)};
+                RECT sub1 {textX, top + px(24, m_dpi), area.right - padX, top + px(40, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
                 ::SetTextColor(dc, ltheme::kSub);
                 QString sub = dir;
@@ -1238,14 +1327,14 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
                     sub += QStringLiteral("  ·  ") + where;
                 ::DrawTextW(dc, u16(sub), -1, &sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 if (!row.result.snippet.isEmpty()) {
-                    RECT sub2 {textX, top + px(41, m_dpi), rc.right - padX, top + rh - px(3, m_dpi)};
+                    RECT sub2 {textX, top + px(41, m_dpi), area.right - padX, top + rh - px(3, m_dpi)};
                     ::SetTextColor(dc, ltheme::kSnippet);
                     ::DrawTextW(dc, u16(row.result.snippet), -1, &sub2,
                         DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 }
                 ::SelectObject(dc, oldFont);
             } else {
-                RECT sub {textX, top + px(24, m_dpi), rc.right - padX, top + rh - px(4, m_dpi)};
+                RECT sub {textX, top + px(24, m_dpi), area.right - padX, top + rh - px(4, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
                 ::SetTextColor(dc, ltheme::kSub);
                 ::DrawTextW(dc, u16(dir), -1, &sub, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1254,35 +1343,44 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc)
         }
         top += rh;
         ++rowIndex;
-        if (top > h + rh)
+        if (top > area.bottom + rh)
             break;
     }
     if (m_rows.isEmpty()) {
         HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
         ::SetTextColor(dc, ltheme::kSub);
-        RECT hint {rc.left + px(ltheme::kPadX, m_dpi), rc.top + px(10, m_dpi),
-            rc.right - px(ltheme::kPadX, m_dpi), rc.bottom};
+        RECT hint {area.left + px(ltheme::kPadX, m_dpi), area.top + px(10, m_dpi),
+            area.right - px(ltheme::kPadX, m_dpi), area.bottom};
+        // The card itself carries the placeholder, so the list only teaches the
+        // keys that are not discoverable from the field.
         ::DrawTextW(dc,
-            L"输入以搜索文件、文件夹和应用\r\n"
             L"Enter 打开 · Ctrl+Enter 文件位置 · Ctrl+T 终端 · Ctrl+D 删除 · Ctrl+C 路径 · F2 内容搜索",
             -1, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
         ::SelectObject(dc, oldFont);
     }
+    ::RestoreDC(dc, save);
 }
 
 void LiteWindow::paintHelp(HDC dc, const RECT& rc)
 {
+    Q_UNUSED(rc);
+    // The help page replaces the result list, so it lives in the list's rect:
+    // the query card above and the status strip below stay where they are.
+    const RECT area = m_resultsRect;
+    const int save = ::SaveDC(dc);
+    ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
     ::SetBkMode(dc, TRANSPARENT);
     const int keyW = px(104, m_dpi);
     const int padX = px(14, m_dpi);
     const int radius = px(10, m_dpi) * 2;
     HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
     HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
-    int y = px(4, m_dpi);
+    HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
+    int y = area.top + px(4, m_dpi);
     for (const HelpSection& sec : helpSections()) {
         const int cardH = px(helpCardHeight(sec), m_dpi);
-        RECT card {rc.left, y, rc.right, y + cardH};
-        HGDIOBJ oldBrush = ::SelectObject(dc, m_brushEdit);
+        RECT card {area.left, y, area.right, y + cardH};
+        HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
         ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1,
             radius, radius); // white card + hairline border on the gray bg
         ::SelectObject(dc, oldBrush);
@@ -1310,102 +1408,125 @@ void LiteWindow::paintHelp(HDC dc, const RECT& rc)
     }
     ::SelectObject(dc, oldPen);
     ::DeleteObject(borderPen);
+    ::DeleteObject(cardBrush);
+    ::RestoreDC(dc, save);
 }
 
 // ---- window procedures -----------------------------------------------------
 
-LRESULT CALLBACK LiteWindow::resultsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+// IME goes to the focused frame, and the composition string is drawn by us
+// (see LiteInlineEdit::paint): the system composition window would otherwise
+// paint a second copy of the same characters at the same spot.
+void LiteWindow::imeMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result)
+{
+    switch (msg) {
+    case WM_IME_SETCONTEXT:
+        result = ::DefWindowProcW(m_frame, msg, wp, lp & ~ISC_SHOWUICOMPOSITIONWINDOW);
+        return;
+    case WM_IME_STARTCOMPOSITION:
+        m_input.positionIme();
+        result = 0;
+        return;
+    case WM_IME_COMPOSITION: {
+        HIMC imc = ::ImmGetContext(m_frame);
+        if (imc) {
+            wchar_t buf[512] {};
+            if (lp & GCS_RESULTSTR) {
+                const LONG n = ::ImmGetCompositionStringW(imc, GCS_RESULTSTR, buf,
+                    sizeof buf - sizeof(wchar_t));
+                m_input.commitComposition(
+                    n > 0 ? QString::fromWCharArray(buf, n / 2) : QString());
+            }
+            if (lp & GCS_COMPSTR) {
+                const LONG n = ::ImmGetCompositionStringW(imc, GCS_COMPSTR, buf,
+                    sizeof buf - sizeof(wchar_t));
+                m_input.setComposition(
+                    n > 0 ? QString::fromWCharArray(buf, n / 2) : QString());
+            }
+            ::ImmReleaseContext(m_frame, imc);
+        }
+        m_input.positionIme();
+        invalidateInputRegion();
+        result = 0;
+        return;
+    }
+    case WM_IME_ENDCOMPOSITION:
+        m_input.endComposition();
+        invalidateInputRegion();
+        result = 0;
+        return;
+    default:
+        break;
+    }
+    result = ::DefWindowProcW(m_frame, msg, wp, lp);
+}
+
+LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
-    case WM_ERASEBKGND:
+    case WM_CREATE:
+        return 0;
+    case WM_SIZE:
+        if (self)
+            self->layout();
+        return 0;
+    case WM_DPICHANGED: {
+        if (self) {
+            self->m_dpi = HIWORD(wp);
+            self->layout();
+            RECT* suggested = reinterpret_cast<RECT*>(lp);
+            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                suggested->right - suggested->left, suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
+    }
+    case WM_ERASEBKGND: {
+        // Only reachable before the first WM_PAINT or when Windows resends an
+        // erase after a resize; the frame owns every pixel either way.
+        HDC dc = reinterpret_cast<HDC>(wp);
+        RECT rc {};
+        ::GetClientRect(hwnd, &rc);
+        if (self)
+            self->paintBackground(dc, rc);
+        else
+            ::FillRect(dc, &rc, reinterpret_cast<HBRUSH>(::GetStockObject(WHITE_BRUSH)));
         return 1;
+    }
     case WM_PAINT:
+        // One surface: background (the material), the query card, the list,
+        // then the strip.
         paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
-            HBRUSH bg = ::CreateSolidBrush(ltheme::kBg);
-            ::FillRect(dc, &rc, bg);
-            ::DeleteObject(bg);
-            if (self)
-                self->paintResults(dc, rc);
+            if (!self)
+                return;
+            self->paintBackground(dc, rc);
+            self->m_input.paint(dc);
+            self->paintResults(dc, rc);
+            self->paintStatus(dc, rc);
         });
         return 0;
-    case WM_MOUSEWHEEL: {
-        if (!self)
-            break;
-        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
-        const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
-        self->m_scroll = std::max(0, self->m_scroll - delta / WHEEL_DELTA * step * 3);
-        ::InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-    }
-    case WM_MOUSEMOVE: {
-        if (!self)
-            break;
-        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        const int row = self->rowAt(pt.y);
-        if (row != self->m_hover) {
-            const int old = self->m_hover;
-            self->m_hover = row;
-            TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
-            ::TrackMouseEvent(&tme);
-            if (old >= 0 || row >= 0)
-                ::InvalidateRect(hwnd, nullptr, FALSE);
+    case WM_SETFOCUS:
+        if (self) {
+            self->m_input.setFocused(true);
+            ::SetTimer(hwnd, kCaretTimer, kCaretBlinkMs, nullptr);
+            self->m_input.positionIme();
         }
         return 0;
-    }
-    case WM_MOUSELEAVE:
-        if (self && self->m_hover >= 0) {
-            self->m_hover = -1;
-            ::InvalidateRect(hwnd, nullptr, FALSE);
+    case WM_KILLFOCUS:
+        if (self) {
+            self->m_input.setFocused(false);
+            ::KillTimer(hwnd, kCaretTimer);
         }
         return 0;
-    case WM_LBUTTONDOWN: {
+    case WM_CHAR:
+        // Typed text goes straight into our own field.
+        if (self && self->m_input.onChar(static_cast<wchar_t>(wp)))
+            return 0;
+        break;
+    case WM_KEYDOWN: {
         if (!self)
             break;
-        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        const int row = self->rowAt(pt.y);
-        if (row >= 0 && row != self->m_selected) {
-            const int oldSel = self->m_selected;
-            self->m_selected = row;
-            self->m_scrollChanged = false;
-            self->ensureVisible(row);
-            if (self->m_scrollChanged)
-                ::InvalidateRect(hwnd, nullptr, FALSE);
-            else
-                self->invalidateRowRange(std::min(oldSel, row), std::max(oldSel, row));
-            self->selectionChanged();
-        } else {
-            ::InvalidateRect(hwnd, nullptr, FALSE);
-        }
-        ::SetCapture(hwnd);
-        TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
-        ::TrackMouseEvent(&tme);
-        return 0;
-    }
-    case WM_LBUTTONUP:
-        if (::GetCapture() == hwnd)
-            ::ReleaseCapture();
-        return 0;
-    case WM_LBUTTONDBLCLK: {
-        if (!self)
-            break;
-        const POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        const int row = self->rowAt(pt.y);
-        if (row >= 0) {
-            self->m_selected = row;
-            self->activateSelected();
-        }
-        return 0;
-    }
-    }
-    return ::DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
-    UINT_PTR, DWORD_PTR)
-{
-    LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (msg == WM_KEYDOWN && self) {
         if (self->m_deleteArmed) {
             if (wp == VK_RETURN) {
                 self->disarmDelete();
@@ -1419,6 +1540,9 @@ LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             }
             self->disarmDelete(); // any other key cancels, then behaves normally
         }
+        // Editing keys first; everything else is the box's own behaviour.
+        if (self->m_input.onKeyDown(wp))
+            return 0;
         switch (wp) {
         case VK_UP: self->moveSelection(-1); return 0;
         case VK_DOWN: self->moveSelection(1); return 0;
@@ -1463,68 +1587,107 @@ LRESULT CALLBACK LiteWindow::editProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                 return 0;
             }
             break;
-        case 'C': {
-            if (::GetKeyState(VK_CONTROL) & 0x8000) { // with a selection: copy the text as usual
-                const DWORD sel = static_cast<DWORD>(::SendMessageW(hwnd, EM_GETSEL, 0, 0));
-                if (LOWORD(sel) == HIWORD(sel)) { // caret only: the path instead
-                    self->copySelectedPath();
-                    return 0;
-                }
+        case 'C':
+            // With a selection the field already copied the text; reaching here
+            // means "caret only", which copies the highlighted path instead.
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                self->copySelectedPath();
+                return 0;
             }
             break;
         }
-        }
+        break;
     }
-    return ::DefSubclassProc(hwnd, msg, wp, lp);
-}
-
-LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
-{
-    LiteWindow* self = reinterpret_cast<LiteWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    switch (msg) {
-    case WM_CREATE:
+    case WM_IME_SETCONTEXT:
+    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_COMPOSITION:
+    case WM_IME_ENDCOMPOSITION: {
+        if (!self)
+            break;
+        LRESULT handled = 0;
+        self->imeMessage(msg, wp, lp, handled);
+        return handled;
+    }
+    case WM_MOUSEWHEEL: {
+        if (!self)
+            break;
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
+        self->m_scroll = std::max(0, self->m_scroll - delta / WHEEL_DELTA * step * 3);
+        self->invalidateResultsRegion();
         return 0;
-    case WM_SIZE:
+    }
+    case WM_MOUSEMOVE: {
+        if (!self)
+            break;
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (::GetCapture() == hwnd)
+            self->m_input.onMouseMove(x); // drag-select inside the card
+        const int row = self->rowAt(y - self->m_resultsRect.top);
+        if (row != self->m_hover) {
+            const int old = self->m_hover;
+            self->m_hover = row;
+            TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
+            ::TrackMouseEvent(&tme);
+            if (old >= 0 || row >= 0)
+                self->invalidateResultsRegion();
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (self && self->m_hover >= 0) {
+            self->m_hover = -1;
+            self->invalidateResultsRegion();
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        if (!self)
+            break;
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        ::SetFocus(hwnd);
+        // The card takes its own clicks: caret placement and drag selection.
+        if (self->m_input.onMouseDown(x, y)) {
+            ::SetCapture(hwnd);
+            return 0;
+        }
+        const int row = self->rowAt(y - self->m_resultsRect.top);
+        if (row >= 0 && row != self->m_selected) {
+            const int oldSel = self->m_selected;
+            self->m_selected = row;
+            self->m_scrollChanged = false;
+            self->ensureVisible(row);
+            if (self->m_scrollChanged)
+                self->invalidateResultsRegion();
+            else
+                self->invalidateRowRange(std::min(oldSel, row), std::max(oldSel, row));
+            self->selectionChanged();
+        } else if (row < 0) {
+            self->invalidateResultsRegion();
+        }
+        ::SetCapture(hwnd);
+        TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
+        ::TrackMouseEvent(&tme);
+        return 0;
+    }
+    case WM_LBUTTONUP:
         if (self)
-            self->layout();
+            self->m_input.onMouseUp();
+        if (::GetCapture() == hwnd)
+            ::ReleaseCapture();
         return 0;
-    case WM_DPICHANGED: {
-        if (self) {
-            self->m_dpi = HIWORD(wp);
-            self->layout();
-            RECT* suggested = reinterpret_cast<RECT*>(lp);
-            ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
-                suggested->right - suggested->left, suggested->bottom - suggested->top,
-                SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        return 0;
-    }
-    case WM_ERASEBKGND: {
-        HDC dc = reinterpret_cast<HDC>(wp);
-        RECT rc {};
-        ::GetClientRect(hwnd, &rc);
-        HBRUSH bg = ::CreateSolidBrush(ltheme::kBg);
-        ::FillRect(dc, &rc, bg);
-        ::DeleteObject(bg);
-        return 1;
-    }
-    case WM_PAINT:
-        paintBuffered(hwnd, [self](HDC dc, const RECT& rc) {
-            if (self)
-                self->paintStatus(dc, rc);
-        });
-        return 0;
-    case WM_CTLCOLOREDIT:
-    case WM_CTLCOLORSTATIC: {
-        HDC dc = reinterpret_cast<HDC>(wp);
-        ::SetTextColor(dc, ltheme::kTitle);
-        ::SetBkColor(dc, ltheme::kEditBg);
-        return reinterpret_cast<LRESULT>(self && self->m_brushEdit ? self->m_brushEdit : ::GetStockObject(BLACK_BRUSH));
-    }
-    case WM_COMMAND: {
-        if (HIWORD(wp) == EN_CHANGE && self) {
-            ::KillTimer(hwnd, kDebounceTimer);
-            ::SetTimer(hwnd, kDebounceTimer, kDebounceMs, nullptr);
+    case WM_LBUTTONDBLCLK: {
+        if (!self)
+            break;
+        const int x = GET_X_LPARAM(lp);
+        const int y = GET_Y_LPARAM(lp);
+        if (self->m_input.onMouseDown(x, y))
+            return 0;
+        const int row = self->rowAt(y - self->m_resultsRect.top);
+        if (row >= 0) {
+            self->m_selected = row;
+            self->activateSelected();
         }
         return 0;
     }
@@ -1532,13 +1695,16 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (wp == kDebounceTimer && self) {
             ::KillTimer(hwnd, kDebounceTimer);
             self->submitQuery();
+        } else if (wp == kCaretTimer && self) {
+            self->m_input.tickBlink();
+            self->invalidateInputRegion();
         } else if (wp == kForegroundTimer && self) {
             ::KillTimer(hwnd, kForegroundTimer);
             if (self->isVisible() && ::GetForegroundWindow() != hwnd) {
                 if (self->m_fgRetries < 25) {
                     ++self->m_fgRetries;
                     ::SetForegroundWindow(hwnd);
-                    ::SetFocus(self->m_edit);
+                    ::SetFocus(hwnd);
                     ::SetTimer(hwnd, kForegroundTimer, 80, nullptr);
                 } else {
                     // Gave up grabbing the foreground: a visible box that can

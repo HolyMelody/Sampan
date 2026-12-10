@@ -1,4 +1,6 @@
 #include "LiteApp.h"
+#include "LiteInstance.h"
+
 
 #include "Ntfs.h"
 #include "Win32Util.h"
@@ -842,7 +844,7 @@ void LiteApp::deleteSelected()
 // GUI thread like the box's own queries.
 
 namespace {
-constexpr wchar_t kCliPipeName[] = L"\\\\.\\pipe\\WinShunLite";
+const std::wstring kCliPipeName = lite_instance::pipeName();
 
 // Owner-only pipe: any local process could otherwise enumerate filenames
 // through --cli. Same user (elevated or not) keeps working; other users and
@@ -930,12 +932,12 @@ void LiteApp::startCliServer()
 void LiteApp::cliAcceptLoop()
 {
     for (;;) {
-        HANDLE pipe = ::CreateNamedPipeW(kCliPipeName,
+        HANDLE pipe = ::CreateNamedPipeW(kCliPipeName.c_str(),
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, cliPipeSecurity());
         if (pipe == INVALID_HANDLE_VALUE) // SACL rights missing: default descriptor
-            pipe = ::CreateNamedPipeW(kCliPipeName,
+            pipe = ::CreateNamedPipeW(kCliPipeName.c_str(),
                 PIPE_ACCESS_DUPLEX,
                 PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                 PIPE_UNLIMITED_INSTANCES, 256 * 1024, 256 * 1024, 0, nullptr);

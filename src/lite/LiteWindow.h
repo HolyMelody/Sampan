@@ -2,6 +2,7 @@
 
 #include "SearchTypes.h"
 #include "LiteTheme.h"
+#include "LiteInlineEdit.h"
 
 #include <QList>
 #include <QString>
@@ -64,13 +65,15 @@ private:
     };
 
     static LRESULT CALLBACK frameProc(HWND, UINT, WPARAM, LPARAM);
-    static LRESULT CALLBACK editProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
-    static LRESULT CALLBACK resultsProc(HWND, UINT, WPARAM, LPARAM);
 
     void layout();
+    void paintBackground(HDC dc, const RECT& rc); // the window material
     void paintStatus(HDC dc, const RECT& rc);
     void paintResults(HDC dc, const RECT& rc);
     void paintHelp(HDC dc, const RECT& rc); // the "?"-prefixed help page
+    void armQueryDebounce();
+    void invalidateInputRegion(); // the query card: focus ring, caret, text
+    void imeMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result);
     void submitQuery();
     void activateSelected();
     void toggleMode();
@@ -81,6 +84,7 @@ private:
     void ensureVisible(int index); // returns via m_scrollChanged
     bool m_scrollChanged = false;
     void invalidateRowRange(int first, int last); // dirty-rect: only these rows
+    void invalidateResultsRegion(); // whole list area, still not the whole window
     void invalidateStatusStrip(); // the bottom bar is the only thing that changed
     int rowAt(int y) const;
     void selectionChanged();
@@ -114,7 +118,6 @@ private:
     HFONT m_fontSub = nullptr;    // path/snippet/hint: kPathSize/kSnippetSize
     HFONT m_fontStatus = nullptr; // status strip + badge: kStatusSize
     HBRUSH m_brushBg = nullptr;
-    HBRUSH m_brushEdit = nullptr;
     HBRUSH m_brushSel = nullptr;
     HBRUSH m_brushHover = nullptr;
 
@@ -123,8 +126,12 @@ private:
     void showTrayMenu();
 
     HWND m_frame = nullptr;
-    HWND m_edit = nullptr;
-    HWND m_results = nullptr;
+    LiteInlineEdit m_input; // the query card, drawn by us (no child control)
+    // The results list and the status strip are painted by the frame: one
+    // window, one surface, so the whole box can carry a single material and
+    // the input card is not a child window floating on top of it.
+    RECT m_resultsRect {}; // client coords of the scrollable result area
+    RECT m_inputRect {};   // client coords of the query card
     HWND m_shadow = nullptr; // layered window that paints the soft drop shadow
     NOTIFYICONDATAW m_tray {}; // resident tray icon: alive indicator + quit path
     int m_shadowX = 0, m_shadowY = 0, m_shadowW = 0, m_shadowH = 0; // last ULW geometry

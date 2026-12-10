@@ -1,6 +1,7 @@
 // WinShunLite: file search only. wscore's engine (index, pinyin, filters,
 // content search) behind a small Win32 box. See docs or README.lite.md.
 #include "LiteApp.h"
+#include "LiteInstance.h"
 #include "LiteSettings.h"
 
 #include <QCoreApplication>
@@ -24,8 +25,11 @@
 
 namespace {
 
-const wchar_t kSingleInstance[] = L"WinShunLite.SingleInstance.v1";
-const wchar_t kCliPipe[] = L"\\\\.\\pipe\\WinShunLite";
+// Both names come from LiteInstance.h: unchanged unless WINSHUNLITE_INSTANCE
+// is set, which scopes them so a development build can run beside the
+// installed copy.
+const std::wstring kSingleInstance = lite_instance::mutexName();
+const std::wstring kCliPipe = lite_instance::pipeName();
 
 // Owner-only DACL plus a LOW mandatory-integrity label: without the label,
 // a medium-integrity copy cannot open the mutex an elevated copy created
@@ -100,9 +104,9 @@ SECURITY_ATTRIBUTES* singleInstanceSecurity()
 HANDLE singleInstance()
 {
     enableSecurityPrivilege();
-    HANDLE mutex = ::CreateMutexW(singleInstanceSecurity(), TRUE, kSingleInstance);
+    HANDLE mutex = ::CreateMutexW(singleInstanceSecurity(), TRUE, kSingleInstance.c_str());
     if (!mutex) // SACL rights missing: fall back to the default descriptor
-        mutex = ::CreateMutexW(nullptr, TRUE, kSingleInstance);
+        mutex = ::CreateMutexW(nullptr, TRUE, kSingleInstance.c_str());
     if (!mutex)
         return nullptr;
     if (::GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -142,9 +146,9 @@ void cliErr(const QString& text)
 // line back. WaitNamedPipe covers "server busy accepting" for a moment.
 bool cliExchange(const QByteArray& payload, QByteArray& response, int timeoutMs)
 {
-    if (!::WaitNamedPipeW(kCliPipe, 60000))
+    if (!::WaitNamedPipeW(kCliPipe.c_str(), 60000))
         return false;
-    HANDLE pipe = ::CreateFileW(kCliPipe, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+    HANDLE pipe = ::CreateFileW(kCliPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
         OPEN_EXISTING, 0, nullptr);
     if (pipe == INVALID_HANDLE_VALUE)
         return false;
