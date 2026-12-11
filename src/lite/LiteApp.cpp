@@ -877,6 +877,18 @@ void LiteApp::updateStatus()
         else
             text += QStringLiteral(" · 正在读取 %1").arg(QString::fromStdWString(r.root));
     }
+    // Before the snapshot is read nothing has been looked at, so the list's
+    // "没有找到 “x”" would be a plain lie — and the one thing a person does with
+    // a lie like that is type again. The list itself says what is going on, and
+    // the same question is asked again the moment the index is ready (see
+    // onIndexStateChanged). Cleared only if we were the ones who set it.
+    if (m_index->state() != IndexService::State::Ready) {
+        m_loadingHint = true;
+        m_window->setHintOverride(text);
+    } else if (m_loadingHint) {
+        m_loadingHint = false;
+        m_window->setHintOverride({});
+    }
     m_window->setStatus(text);
 }
 

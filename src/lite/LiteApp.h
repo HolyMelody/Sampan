@@ -137,6 +137,7 @@ private:
     quint64 m_requestId = 0;
     bool m_contentBatches = false; // content rows of the current request arrived
     bool m_indexWasReady = false; // the loading→ready edge was already answered
+    bool m_loadingHint = false; // the list is showing "正在读取索引…" because we set it
     QString m_typeLabel; // the "/type" suffix of the current query, for the badge
     // Opened paths with how often and how lately, kept in <data>/history.txt:
     // 最近打开 lists items(), 打开最多 ranks by counts(). Small by design (a

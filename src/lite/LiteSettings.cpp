@@ -46,9 +46,12 @@ void LiteSettings::setHotkey(const QString& value)
 
 std::size_t LiteSettings::indexPrivateBudget() const
 {
-    // 16 MiB: enough that small indexes stay private; past it the columns
-    // spill into mapped segment files and leave the process's private bytes.
-    const qint64 mb = m_settings.value(QStringLiteral("Index/PrivateBudgetMB"), 16).toLongLong();
+    // 64 MiB: a 2.2M-entry index is ~26 MB on disk and more than 16 MB once it
+    // is laid out in memory. At 16 MB the load spilled most of it into mapped
+    // segment files while starting — extra file mappings, extra copies, and a
+    // visible delay before the first search could be answered. The budget is a
+    // memory *ceiling*, not a reservation: small indexes still stay small.
+    const qint64 mb = m_settings.value(QStringLiteral("Index/PrivateBudgetMB"), 64).toLongLong();
     return static_cast<std::size_t>(std::clamp<qint64>(mb, 0, 4096)) << 20;
 }
 
