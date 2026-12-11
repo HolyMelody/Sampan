@@ -109,10 +109,13 @@ private:
         bool content = false;
         bool regex = false;
         int chip = -1; // the type strip's chip: -1 不限, -2 文件夹, 0.. kinds
+        bool tally = false; // count the type chips too (what typing asks for)
         int limit = 100;
         quint64 requestId = 0;
         QList<ws::SearchResult> rows;
         bool finished = false;
+        qint64 elapsedUs = 0; // the engine's own time, echoed as "ms" so a script
+                              // can time a query without the pipe and spawn noise
     };
     void startCliServer();
     void startHangWatchdog();

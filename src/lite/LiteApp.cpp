@@ -692,6 +692,7 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
     if (m_cliActive && id == m_cliActive->requestId && !m_cliActive->content) {
         m_cliActive->rows = results;
         m_cliActive->finished = true;
+        m_cliActive->elapsedUs = elapsedUs;
         finishCliRequest(true);
         return;
     }
@@ -1368,6 +1369,7 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     req.regex = obj.value(QStringLiteral("regex")).toBool();
     req.limit = std::clamp(obj.value(QStringLiteral("limit")).toInt(100), 1, 1000);
     req.chip = obj.value(QStringLiteral("chip")).toInt(-1);
+    req.tally = obj.value(QStringLiteral("tally")).toBool();
     if (m_cliQueue.size() >= 8) {
         {
             std::lock_guard lock(ctx->mutex);
@@ -1419,6 +1421,12 @@ void LiteApp::pumpCliRequests()
         request.startList = StartList::Modified;
         request.limit = std::min(req.limit, 200);
     }
+    // --tally: the same counting pass the box asks for while typing, so a script
+    // can time the real per-keystroke cost (it is not free: one tally per match).
+    if (req.tally && !req.content && !request.text.isEmpty()) {
+        for (int i = 0; i < fileTypeCount(); ++i)
+            request.countTypes.append({fileTypeExtensions(i), QStringList()});
+    }
     if (req.content) {
         request.contentExtensions = kContentExtensions;
         request.contentDocuments = true;
@@ -1464,6 +1472,8 @@ void LiteApp::finishCliRequest(bool completed)
         root.insert(QStringLiteral("ok"), true);
         root.insert(QStringLiteral("completed"), completed && req.finished);
         root.insert(QStringLiteral("total"), qint64(req.rows.size()));
+        if (req.elapsedUs > 0)
+            root.insert(QStringLiteral("ms"), double(req.elapsedUs) / 1000.0);
         root.insert(QStringLiteral("results"), results);
         out = QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
         {

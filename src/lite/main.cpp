@@ -211,12 +211,15 @@ int runCli(const QStringList& args)
     QString query;
     bool content = false;
     bool regex = false;
+    bool tally = false; // count the type chips too, as the box does while typing
     int chip = -1; // the type strip: -1 不限, -2 文件夹, 0.. kinds
     int limit = 100;
     for (int i = 0; i < args.size(); ++i) {
         const QString& a = args.at(i);
         if (a == QLatin1String("--content")) {
             content = true;
+        } else if (a == QLatin1String("--tally")) {
+            tally = true;
         } else if (a == QLatin1String("--regex")) {
             regex = true; // every word is a regular expression, as Ctrl+R
         } else if (a == QLatin1String("--chip") && i + 1 < args.size()) {
@@ -235,6 +238,7 @@ int runCli(const QStringList& args)
     request.insert(QStringLiteral("text"), query);
     request.insert(QStringLiteral("content"), content);
     request.insert(QStringLiteral("regex"), regex);
+    request.insert(QStringLiteral("tally"), tally);
     request.insert(QStringLiteral("chip"), chip);
     request.insert(QStringLiteral("limit"), limit);
     const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
@@ -338,3 +342,4 @@ int main(int argc, char** argv)
 
     return QCoreApplication::exec();
 }
+
