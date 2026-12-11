@@ -40,6 +40,8 @@ namespace {
 
 constexpr wchar_t kFrameClass[] = L"WinShunLiteFrame";
 constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
+constexpr wchar_t kMenuOwnerClass[] = L"WinShunLiteMenuOwner";
+
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
 constexpr UINT_PTR kCaretTimer = 4;
@@ -981,6 +983,16 @@ bool LiteWindow::create()
     if (!RegisterClassExW(&shadow) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
+    // The tray menu's owner: a 1x1 window parked off screen, so a popup menu
+    // has something on screen to be owned by (see menuOwner()).
+    WNDCLASSEXW owner {};
+    owner.cbSize = sizeof owner;
+    owner.lpfnWndProc = DefWindowProcW;
+    owner.hInstance = frame.hInstance;
+    owner.lpszClassName = kMenuOwnerClass;
+    if (!RegisterClassExW(&owner) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return false;
+
     m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
         WS_POPUP | WS_CLIPCHILDREN, 0, 0, ltheme::kWindowWidth, 460,
         nullptr, nullptr, frame.hInstance, nullptr);    if (!m_frame)
@@ -1033,6 +1045,8 @@ bool LiteWindow::create()
     return true;
 }
 
+static void trayNote(const char* what, long a, long b);
+
 void LiteWindow::createTrayIcon()
 {
     // The resident box is invisible 99% of the time; a tray icon is the only
@@ -1084,6 +1098,7 @@ void LiteWindow::createTrayIcon()
     } else {
         lprobe::line("tray.add.fail", 0, static_cast<int>(::GetLastError()), 0);
     }
+    trayNote("add", added ? 1 : 0, 0);
 }
 
 // The window and tray icon, from the .rc this target now compiles. Falls back
@@ -1092,8 +1107,29 @@ void LiteWindow::createTrayIcon()
 HICON LiteWindow::appIcon(bool compact) const
 {
     const int cx = compact ? ::GetSystemMetrics(SM_CXSMICON) : ::GetSystemMetrics(SM_CXICON);
-    HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
+    int res = 101;
+    if (compact) {
+        // The tray does not tint what we give it. A single flat glyph on a
+        // light taskbar and the same glyph on a dark one cannot both work, so
+        // there are two files and the taskbar colour decides. This is also why
+        // the icon carries no tile: a pale square disappears on a pale tray.
+        DWORD light = 0;
+        DWORD bytes = sizeof light;
+        HKEY key {};
+        if (::RegOpenKeyExW(HKEY_CURRENT_USER,
+                L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+            ::RegQueryValueExW(key, L"SystemUsesLightTheme", nullptr, nullptr,
+                reinterpret_cast<LPBYTE>(&light), &bytes);
+            ::RegCloseKey(key);
+        }
+        res = light ? 102 : 103; // 102 = dark glyph, 103 = pale glyph
+    }
+    HICON icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(res),
         IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR));
+    if (!icon && res != 101)
+        icon = static_cast<HICON>(::LoadImageW(::GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
+            IMAGE_ICON, cx, cx, LR_DEFAULTCOLOR));
     if (!icon)
         icon = ::LoadIconW(nullptr, IDI_APPLICATION);
     return icon;
@@ -1103,6 +1139,42 @@ void LiteWindow::destroyTrayIcon()
 {
     if (m_tray.hWnd)
         ::Shell_NotifyIconW(NIM_DELETE, &m_tray);
+}
+
+// A tray click that "does nothing" leaves no evidence anywhere: no window, no
+// error, nothing to look at afterwards. These notes go to a small file in TEMP
+// so the next report of "nothing happened" can be answered with what actually
+// arrived instead of a guess. Cheap enough to leave in.
+static void trayNote(const char* what, long a, long b)
+{
+    wchar_t path[MAX_PATH] {};    if (!::GetTempPathW(MAX_PATH, path))
+        return;
+    wcscat_s(path, L"winshunlite-tray.log");
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path, L"a") == 0 && f) {
+        SYSTEMTIME st {};
+        ::GetLocalTime(&st);
+        std::fprintf(f, "%02d:%02d:%02d %s a=%ld b=%ld\n", st.wHour, st.wMinute, st.wSecond, what, a, b);
+        std::fclose(f);
+    }
+}
+
+// A popup menu takes the foreground from its owner and gives it back when it
+// closes. If the owner is a hidden window, that handover cannot happen, the
+// menu loses the foreground again on the next message and Windows tears it
+// down before it is ever painted — which the user experiences as "right click
+// on the tray icon does nothing at all". The menu therefore hangs off a 1x1
+// window parked off screen that is *shown* (SW_SHOWNA) but has nothing to see.
+HWND LiteWindow::menuOwner()
+{
+    static HWND owner = nullptr;
+    if (!owner) {
+        owner = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuOwnerClass, L"",
+            WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+        if (owner)
+            ::ShowWindow(owner, SW_SHOWNA);
+    }
+    return owner;
 }
 
 void LiteWindow::showTrayMenu()
@@ -1130,13 +1202,28 @@ void LiteWindow::showTrayMenu()
     ::AppendMenuW(menu, MF_STRING, 2, L"退出 WinShunLite");
     POINT pt {};
     ::GetCursorPos(&pt);
-    ::SetForegroundWindow(m_frame); // TrackPopupMenu needs an active window
-    const int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, m_frame, nullptr);
-    ::DestroyMenu(menu);
+    const HWND owner = menuOwner();
+    HWND host = owner ? owner : m_frame;
+    ::SetForegroundWindow(host); // TrackPopupMenu needs an active window
+    const DWORD t0 = ::GetTickCount();
+    int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
+    DWORD spent = ::GetTickCount() - t0;
     // The documented tray-menu dance: the shell keeps the menu's message loop
     // until it sees a message after the menu closes, and without it the next
     // click on the tray icon does nothing.
-    ::PostMessageW(m_frame, WM_NULL, 0, 0);
+    ::PostMessageW(host, WM_NULL, 0, 0);
+    if (cmd == 0 && spent < 60) {
+        // No item was chosen and the menu lived less time than a person needs
+        // to look at it, so it never really appeared. Try once more with the
+        // frame itself in front rather than quietly doing nothing.
+        ::SetForegroundWindow(m_frame);
+        const DWORD t1 = ::GetTickCount();
+        cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_frame, nullptr);
+        spent = ::GetTickCount() - t1;
+        ::PostMessageW(m_frame, WM_NULL, 0, 0);
+    }
+    ::DestroyMenu(menu);
+    trayNote("menu", static_cast<long>(cmd), static_cast<long>(spent));
     if (cmd == 1) {
         show();
     } else if (cmd == 3) {
@@ -3233,6 +3320,10 @@ void LiteWindow::onEnvironmentChange()
             ::InvalidateRect(m_frame, nullptr, FALSE);
         }
     }
+    // The tray glyph is one flat colour, so a light/dark switch has to pick the
+    // other file; without this the icon goes invisible on the new taskbar.
+    if (m_tray.hWnd)
+        createTrayIcon();
 }
 
 void LiteWindow::paintBackground(HDC dc, const RECT& rc)
@@ -5561,6 +5652,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // Left means "give me the box", right means "show me the menu".
             // Both used to open the menu, which made the most common click on
             // a tray icon do the least expected thing.
+            trayNote("recv", static_cast<long>(lp), 0);
             if (lp == NIN_SELECT || lp == NIN_KEYSELECT || lp == WM_LBUTTONUP) {
                 self->show();
             } else if (lp == WM_CONTEXTMENU || lp == WM_RBUTTONUP) {

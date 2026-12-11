@@ -5,7 +5,13 @@
 // the lite box, not the full Win顺 it sits beside on the same machine. Before
 // this file existed the lite target compiled no resources at all, so
 // ExtractIconW found nothing and the shell fell back to the generic app icon.
-IDI_ICON1 ICON "app-lite.ico"
+101 ICON "app-lite.ico"
+// The tray gets a bare glyph, no tile: a pale square vanishes on a pale tray.
+// Two files, because the shell does not tint what we hand it — 102 is the dark
+// glyph for a light taskbar, 103 the pale one for a dark taskbar, and
+// appIcon(true) reads SystemUsesLightTheme to pick between them.
+102 ICON "tray-light.ico"
+103 ICON "tray-dark.ico"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION WINSHUN_VERSION_MAJOR,WINSHUN_VERSION_MINOR,WINSHUN_VERSION_PATCH,0

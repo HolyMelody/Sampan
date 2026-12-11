@@ -382,6 +382,7 @@ private:
     void destroyTrayIcon();
     HICON appIcon(bool compact) const; // compact: the 16 px tray/title size (rpcndr.h owns "small")
     void showTrayMenu();
+    HWND menuOwner();
 
     HWND m_frame = nullptr;
     // The material: an off-screen bitmap holding the veiled, blurred backdrop.
