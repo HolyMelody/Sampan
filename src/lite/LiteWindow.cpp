@@ -322,6 +322,22 @@ std::vector<HelpSection> helpSections()
         return sections;
     }();
     std::vector<HelpSection> out = base;
+    // The 关于 card is the one that cannot be a plain constant: the version comes
+    // from the build, and a help page claiming a version it is not is worse than
+    // no version at all. The card holds raw pointers, so the strings live in
+    // function statics that outlive every paint.
+    static const std::wstring versionLine =
+        QStringLiteral("飞舟 Sampan %1 · 上游 WinShun · MIT")
+            .arg(QStringLiteral(WINSHUN_VERSION)).toStdWString();
+    static const std::wstring originLine =
+        QStringLiteral("LingCore/WinShun 的私有衍生版 · HolyMelody/Sampan").toStdWString();
+    static const std::wstring creedLine =
+        QStringLiteral("我们就这样乘着飞舟遨游 —— 潇梦临《飞舟》").toStdWString();
+    out.push_back({L"关于与理念", {
+        {L"版本", versionLine.c_str()},
+        {L"来源", originLine.c_str()},
+        {L"理念", creedLine.c_str()},
+    }});
     if (const HelpSection* card = excludeCard())
         out.push_back(*card);
     return out;
@@ -5694,6 +5710,14 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (LOWORD(wp) == WA_ACTIVE) {
                 self->m_everActive = true;
             } else if (LOWORD(wp) == WA_INACTIVE && self->m_everActive) {
+                // A scripted instance (SAMPAN_INSTANCE set, used to drive the box
+                // from a console) stays put: the console that launched it owns
+                // the foreground and would otherwise hide every capture.
+                if (scriptedInstance()) {
+                    self->m_everActive = false;
+                    ::SetTimer(hwnd, kForegroundTimer, 50, nullptr);
+                    return 0;
+                }
                 // Right after a summon another app may hand the foreground
                 // straight back (it still owns foreground rights). That is a
                 // bounce, not the user clicking away — take it back instead.

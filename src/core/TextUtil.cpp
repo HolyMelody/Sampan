@@ -15,6 +15,14 @@ std::string foldAscii(std::string_view s)
     return out;
 }
 
+std::size_t foldAsciiInto(std::string_view s, char* out) noexcept
+{
+    const std::size_t length = s.size();
+    for (std::size_t i = 0; i < length; ++i)
+        out[i] = static_cast<char>(fold(s[i]));
+    return length;
+}
+
 bool equalsFolded(std::string_view s, std::string_view folded) noexcept
 {
     if (s.size() != folded.size())

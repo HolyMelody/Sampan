@@ -25,6 +25,10 @@ inline unsigned char fold(char c) noexcept
 
 std::string foldAscii(std::string_view s);
 
+// foldAscii() into `out`, which must have room for s.size() bytes; the length
+// is returned. For lookups on the hot path, where the allocation is the cost.
+std::size_t foldAsciiInto(std::string_view s, char* out) noexcept;
+
 // `folded` must already be folded with foldAscii().
 bool equalsFolded(std::string_view s, std::string_view folded) noexcept;
 bool equalsIgnoreAsciiCase(std::string_view a, std::string_view b) noexcept;

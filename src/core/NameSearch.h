@@ -133,6 +133,14 @@ struct NameSearchOutput {
     bool cancelled = false;
 };
 
+// Where the last name search spent its time: building the distinct-name
+// bitset (a classify per stored name), then the pass over the entries (a
+// match and a score per entry that passed the bit). Diagnostic only — the
+// launcher prints them beside the result count so a slow keystroke can be
+// attributed instead of guessed at.
+extern std::atomic<double> g_lastBuildMs;
+extern std::atomic<double> g_lastScanMs;
+
 // Scans the whole index in parallel and keeps the best matches.
 // Caller holds index.readLock().
 NameSearchOutput searchNames(const FileIndex& index, const NameMatcher& matcher, const NameSearchOptions& options,

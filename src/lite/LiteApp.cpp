@@ -5,6 +5,7 @@
 
 
 #include "Ntfs.h"
+#include "NameSearch.h"
 #include "Win32Util.h"
 
 #include <QCoreApplication>
@@ -1503,6 +1504,13 @@ void LiteApp::finishCliRequest(bool completed)
         root.insert(QStringLiteral("total"), qint64(req.rows.size()));
         if (req.elapsedUs > 0)
             root.insert(QStringLiteral("ms"), double(req.elapsedUs) / 1000.0);
+        // The engine's own split of that time (NameSearch): the distinct-name
+        // pass and the entry pass. Diagnostic — a slow keystroke is then a
+        // number to fix, not something to guess about.
+        root.insert(QStringLiteral("build_ms"),
+            ws::g_lastBuildMs.load(std::memory_order_relaxed));
+        root.insert(QStringLiteral("scan_ms"),
+            ws::g_lastScanMs.load(std::memory_order_relaxed));
         root.insert(QStringLiteral("results"), results);
         out = QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
         {

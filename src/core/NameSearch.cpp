@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <optional>
 #include <unordered_map>
 
 namespace ws {
+
+std::atomic<double> g_lastBuildMs {0};
+std::atomic<double> g_lastScanMs {0};
 
 namespace {
 
@@ -476,6 +480,7 @@ private:
 class TallyMap {
 public:
     explicit TallyMap(const TypeTally& tally)
+        : m_generation(s_nextGeneration.fetch_add(1, std::memory_order_relaxed) + 1)
     {
         for (std::size_t type = 0; type < tally.types.size(); ++type) {
             const auto kind = static_cast<std::uint16_t>(type);
@@ -492,18 +497,52 @@ public:
         }
     }
     // `extension` as the name has it; none for one no kind lists.
+    //
+    // Asked once for every match — 1.5 million times for "a" — so it must not
+    // allocate: the extension is folded into a buffer on the stack and looked
+    // up in a per-thread memo first (a handful of distinct extensions account
+    // for all of them). Only a miss, at most a few dozen per search, goes to
+    // the map.
     const std::vector<std::uint16_t>* kindsOf(std::string_view extension) const
     {
         if (extension.empty() || extension.size() > kLongest)
             return nullptr;
-        const auto found = m_kinds.find(text::foldAscii(extension));
-        return found == m_kinds.end() ? nullptr : &found->second;
+        char folded[kLongest];
+        const std::size_t length = text::foldAsciiInto(extension, folded);
+        const unsigned hash = hashOf(folded, length);
+        struct Memo {
+            unsigned generation = 0;
+            char key[kLongest] {};
+            std::size_t length = 0;
+            const std::vector<std::uint16_t>* kinds = nullptr;
+        };
+        thread_local std::array<Memo, kMemoSize> memo;
+        Memo& slot = memo[hash & (kMemoSize - 1)];
+        if (slot.generation == m_generation && slot.length == length
+            && std::memcmp(slot.key, folded, length) == 0)
+            return slot.kinds;
+        const auto found = m_kinds.find(std::string(folded, length));
+        slot.generation = m_generation;
+        slot.length = length;
+        std::memcpy(slot.key, folded, length);
+        slot.kinds = found == m_kinds.end() ? nullptr : &found->second;
+        return slot.kinds;
     }
     // The kinds every file is of, whatever its extension.
     const std::vector<std::uint16_t>& everyFile() const noexcept { return m_everyFile; }
 
 private:
     static constexpr std::size_t kLongest = 32;
+    static constexpr std::size_t kMemoSize = 1024;
+    static unsigned hashOf(const char* text, std::size_t length) noexcept
+    {
+        unsigned hash = 2166136261u;
+        for (std::size_t i = 0; i < length; ++i)
+            hash = (hash ^ static_cast<unsigned char>(text[i])) * 16777619u;
+        return hash;
+    }
+    const unsigned m_generation;
+    static inline std::atomic<unsigned> s_nextGeneration {0};
     std::unordered_map<std::string, std::vector<std::uint16_t>> m_kinds;
     std::vector<std::uint16_t> m_everyFile;
 };
@@ -569,6 +608,7 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
 
     NameBits* names = nullptr;
     const bool rankByMatch = options.order.key == SortKey::Rank && options.rankBy == RankBy::Match;
+    const auto started = std::chrono::steady_clock::now();
     if (matcher.filtersNames()) {
         names = &NameBits::forThisThread();
         const bool trackFuzzy = matcher.hasFuzzyTerms();
@@ -581,6 +621,9 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
             return output;
         }
     }
+    const auto built = std::chrono::steady_clock::now();
+    g_lastBuildMs.store(std::chrono::duration<double, std::milli>(built - started).count(),
+        std::memory_order_relaxed);
 
     pool.parallelFor(parts, [&](std::size_t part) {
         const auto order = makeOrder(index);
@@ -768,6 +811,8 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
             output.hits.end(), order);
     }
     output.totalMatches = total.load();
+    g_lastScanMs.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - built).count(),
+        std::memory_order_relaxed);
     if (tally) {
         output.typeCounts.all = output.totalMatches;
         output.typeCounts.folders = folderTotal.load();
