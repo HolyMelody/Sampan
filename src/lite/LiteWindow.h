@@ -4,6 +4,7 @@
 #include "LiteTheme.h"
 #include "LiteInlineEdit.h"
 #include "LiteBackdrop.h"
+#include "LitePreview.h"
 
 #include <QList>
 #include <QString>
@@ -201,6 +202,21 @@ private:
     void releaseHelpPage();
     int helpMaxScroll() const; // logical px the help page overflows by
     void scrollHelp(int dy);
+    // Alt+P: the preview card over the right of the list. It follows the
+    // selection, so the arrow keys walk files with the card open.
+    void togglePreview();
+    void closePreview();
+    void layoutPreview();     // its rect, from the list's
+    void requestPreview();    // the selected row, off-thread
+    void applyPreviewResult(int generation);
+    void paintPreview(HDC dc);
+    void invalidatePreview();
+    void scrollPreview(int dy);
+    void buildPreviewLines(int textW);
+    void releasePreviewBitmap();
+    // True while a card covers that point: the list under it must not take
+    // the click, the wheel goes to the preview.
+    bool previewHolds(int x, int y) const;
     void armQueryDebounce();
     void invalidateInputRegion(); // the query card: focus ring, caret, text
     void imeMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT& result);
@@ -289,6 +305,21 @@ private:
     // DT_WORDBREAK on this mixed CJK/Latin run costs ~13 ms per paint.
     std::vector<std::wstring> m_hintLines;
     int m_hintWrapW = 0;
+    // Preview card: one loader thread (newest wins), one decoded picture at a
+    // time, and the wrapped text lines of whatever is showing. All freed when
+    // the box hides, so the resident cost stays where it was.
+    bool m_previewOpen = false;
+    RECT m_previewRect {};
+    lpreview::Loader m_previewLoader;
+    lpreview::Content m_previewData;
+    int m_previewGen = 0;
+    int m_previewScroll = 0;
+    std::vector<std::wstring> m_previewLines;
+    int m_previewLinesW = 0;   // the width they were wrapped at
+    int m_previewLineH = 0;    // one line's advance, from the body font
+    std::wstring m_previewName;   // header, known before the content lands
+    std::wstring m_previewSub;    // "12.3 KB · 2026-12-10 14:22 · PDF 文档"
+    std::wstring m_previewNote;   // what the loader had to say ("只显示前 192 KB")
     // Click-away: the mouse button is sampled every frame, so a press that lands
     // outside the frame closes it at once — regardless of who owns the foreground.
     bool m_clickDown = false;
@@ -304,6 +335,7 @@ private:
     HBRUSH m_brushBg = nullptr;
     HBRUSH m_brushSel = nullptr;
     HBRUSH m_brushHover = nullptr;
+    HBRUSH m_brushCard = nullptr; // the preview card's fill: one white panel
 
     void createTrayIcon();
     void destroyTrayIcon();

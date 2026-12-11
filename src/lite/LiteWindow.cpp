@@ -52,6 +52,7 @@ constexpr UINT_PTR kListScrollTimer = 8; // result-list scroll animation (same e
 constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
+constexpr UINT kPreviewMessage = WM_APP + 4; // the preview loader has an answer
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 constexpr UINT kOutsidePollMs = 16;  // click-away: one tick per frame while shown
@@ -231,6 +232,14 @@ std::vector<HelpSection> helpSections()
             {L"Ctrl+1 … 9", L"类型条：文件夹、文档、图片…逐格选"},
             {L"Ctrl+0", L"类型条回到「不限」"},
             {L"Ctrl+R", L"正则模式：整个查询按正则解释"},
+        }});
+        sections.push_back({L"预览", {
+            {L"Alt+P", L"预览选中项，再按一次关闭"},
+            {L"Esc", L"先关预览，再按才关窗口"},
+            {L"↑ ↓", L"预览跟着选中的行走，不用关掉重开"},
+            {L"滚轮", L"指针在预览卡上时翻预览，不翻列表"},
+            {L"文字 · 图片", L"自己解，最多读 192 KB / 按面板尺寸解码"},
+            {L"Office · PDF · 视频", L"用这台机器装的预览组件取缩略图，没有就退信息卡"},
         }});
         sections.push_back({L"打开与操作", {
             {L"Enter", L"打开文件 · 运行程序"},
@@ -892,6 +901,10 @@ LiteWindow::LiteWindow() = default;
 
 LiteWindow::~LiteWindow()
 {
+    // Before the window goes: the loader posts to it from another thread.
+    m_previewLoader.stop();
+    releasePreviewBitmap();
+    m_previewLines.clear();
     releaseBackdrop();
     releaseVeilBrush();
     if (m_kbHook) {
@@ -915,6 +928,8 @@ LiteWindow::~LiteWindow()
         ::DeleteObject(m_brushSel);
     if (m_brushHover)
         ::DeleteObject(m_brushHover);
+    if (m_brushCard)
+        ::DeleteObject(m_brushCard);
     if (m_shadow)
         ::DestroyWindow(m_shadow);
     destroyTrayIcon();
@@ -981,10 +996,14 @@ bool LiteWindow::create()
         nullptr, nullptr, frame.hInstance, nullptr);
     // Icons resolve on a worker thread; it pings this window when one is ready.
     iconCache().setNotify(m_frame, kIconMessage);
+    // The preview card's loader works the same way: one line posted back, the
+    // panel repaints itself.
+    m_previewLoader.attach(m_frame, kPreviewMessage);
 
     m_brushBg = ::CreateSolidBrush(ltheme::kBg);
     m_brushSel = ::CreateSolidBrush(ltheme::kRowSelected);
     m_brushHover = ::CreateSolidBrush(ltheme::kRowHover);
+    m_brushCard = ::CreateSolidBrush(ltheme::kEditBg);
     rebuildFonts();
     layout();
     fitWindowHeight();
@@ -1122,6 +1141,7 @@ void LiteWindow::layout()
     layoutTypeChips();
     layoutFooterChips();
     layoutFooterIcons();
+    layoutPreview();
     applyRoundRegion();
     updateShadow();
 }
@@ -1479,6 +1499,8 @@ void LiteWindow::hide() noexcept
     // An open 更多 menu never outlives the box.
     m_menuOpen = false;
     m_menuHover = -1;
+    // Neither does the preview card, nor the picture it decoded.
+    closePreview();
     // The shadow goes first. It sits *under* the frame, so the frame keeps
     // covering that area until it goes; hiding the frame first left the bare
     // shadow composited on the desktop for as long as the frame's own hide
@@ -1572,6 +1594,8 @@ void LiteWindow::clearResults()
     m_scrollTarget = 0;
     fitWindowHeight();
     invalidateResultsRegion();
+    if (m_previewOpen)
+        closePreview(); // no row under the card any more
 }
 
 void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
@@ -1581,8 +1605,11 @@ void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
     const int firstNew = static_cast<int>(m_rows.size());
     for (const ws::SearchResult& r : results)
         m_rows.append({r, true});
-    if (m_selected < 0 && !m_rows.isEmpty())
+    if (m_selected < 0 && !m_rows.isEmpty()) {
         m_selected = 0;
+        if (m_previewOpen)
+            requestPreview(); // the card may have been closed for "no rows"
+    }
     fitWindowHeight();
     // Appends only dirty the tail: rows already on screen stay put.
     invalidateRowRange(firstNew, static_cast<int>(m_rows.size()) - 1);
@@ -2342,6 +2369,10 @@ void LiteWindow::selectionChanged()
 {
     disarmDelete(); // a new selection must never inherit an armed delete
     invalidateStatusStrip(); // only the bottom strip shows the selected path
+    // The card follows the selection: walking the list with the arrow keys
+    // re-previews, which is the point of having it open.
+    if (m_previewOpen)
+        requestPreview();
 }
 
 void LiteWindow::armDelete()
@@ -3724,6 +3755,373 @@ void LiteWindow::scrollHelp(int dy)
         ::KillTimer(m_frame, kScrollTimer);
 }
 
+// ---- preview card ---------------------------------------------------------
+
+namespace {
+
+QString sizeText(qint64 bytes)
+{
+    if (bytes < 0)
+        return {};
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    const double kb = static_cast<double>(bytes) / 1024.0;
+    if (kb < 1024.0)
+        return QStringLiteral("%1 KB").arg(kb, 0, 'f', kb < 10.0 ? 1 : 0);
+    const double mb = kb / 1024.0;
+    if (mb < 1024.0)
+        return QStringLiteral("%1 MB").arg(mb, 0, 'f', mb < 10.0 ? 1 : 0);
+    return QStringLiteral("%1 GB").arg(mb / 1024.0, 0, 'f', 2);
+}
+
+QString timeText(std::uint32_t epoch)
+{
+    if (!epoch)
+        return {};
+    return QDateTime::fromSecsSinceEpoch(static_cast<qint64>(epoch))
+        .toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+}
+
+} // namespace
+
+void LiteWindow::layoutPreview()
+{
+    m_previewRect = RECT {0, 0, 0, 0};
+    if (!m_previewOpen)
+        return;
+    const RECT area = m_resultsRect;
+    const int w = area.right - area.left;
+    const int h = area.bottom - area.top;
+    if (w <= 0 || h <= 0)
+        return;
+    // Wide enough to read a code line in, but never more than 60% of the list:
+    // the names are what the box is for, the card is a guest.
+    const int panelW = std::min(px(400, m_dpi), w * 6 / 10);
+    m_previewRect = RECT {area.right - panelW, area.top, area.right, area.bottom};
+}
+
+bool LiteWindow::previewHolds(int x, int y) const
+{
+    if (!m_previewOpen)
+        return false;
+    const POINT pt {x, y};
+    return ::PtInRect(&m_previewRect, pt) != 0;
+}
+
+void LiteWindow::releasePreviewBitmap()
+{
+    if (m_previewData.bitmap) {
+        ::DeleteObject(m_previewData.bitmap);
+        m_previewData.bitmap = nullptr;
+    }
+    m_previewData.imageW = m_previewData.imageH = 0;
+    m_previewData.alpha = false;
+}
+
+void LiteWindow::togglePreview()
+{
+    if (m_previewOpen) {
+        closePreview();
+        return;
+    }
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_rows.size()))
+        return; // nothing selected: the key does nothing rather than open an empty card
+    m_previewOpen = true;
+    layoutPreview();
+    requestPreview();
+    invalidatePreview();
+}
+
+void LiteWindow::closePreview()
+{
+    if (!m_previewOpen)
+        return;
+    m_previewOpen = false;
+    m_previewRect = RECT {0, 0, 0, 0};
+    // Any answer still in the loader belongs to a card that is gone.
+    m_previewGen = -1;
+    releasePreviewBitmap();
+    m_previewData = lpreview::Content {};
+    m_previewLines.clear();
+    m_previewLinesW = 0;
+    if (m_frame)
+        ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
+}
+
+void LiteWindow::invalidatePreview()
+{
+    if (!m_frame || !m_previewOpen)
+        return;
+    RECT rc = m_previewRect;
+    ::InvalidateRect(m_frame, &rc, FALSE);
+}
+
+void LiteWindow::scrollPreview(int dy)
+{
+    if (!m_previewOpen)
+        return;
+    const int viewH = m_previewRect.bottom - m_previewRect.top - px(110, m_dpi);
+    const int totalH = static_cast<int>(m_previewLines.size()) * m_previewLineH;
+    const int maxScroll = std::max(0, totalH - std::max(0, viewH));
+    const int next = std::clamp(m_previewScroll + dy, 0, maxScroll);
+    if (next == m_previewScroll)
+        return;
+    m_previewScroll = next;
+    invalidatePreview();
+}
+
+// The selected row's header lands at once (name, size, date, kind — all from
+// the row), the content follows from the loader. That split is what makes the
+// card feel instant even for a file that takes 200 ms to decode.
+void LiteWindow::requestPreview()
+{
+    if (!m_previewOpen)
+        return;
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_rows.size())) {
+        closePreview();
+        return;
+    }
+    const Row& row = m_rows.at(m_selected);
+    // Same file as the card already shows (a re-sort, a re-run of the query):
+    // re-decoding it would only cost a frame.
+    if (m_previewData.kind != lpreview::Kind::Loading && !row.result.path.isEmpty()
+        && m_previewData.path == row.result.path.toStdWString())
+        return;
+    releasePreviewBitmap();
+    m_previewData = lpreview::Content {};
+    m_previewData.kind = lpreview::Kind::Loading;
+    m_previewData.path = row.result.path.toStdWString();
+    m_previewLines.clear();
+    m_previewLinesW = 0;
+    m_previewScroll = 0;
+    m_previewNote.clear();
+
+    QString name = row.result.name;
+    if (name.isEmpty()) {
+        const int cut = row.result.path.lastIndexOf(u'\\');
+        name = cut >= 0 ? row.result.path.mid(cut + 1) : row.result.path;
+    }
+    m_previewName = name.toStdWString();
+    QStringList bits;
+    if (row.result.isDir)
+        bits << QStringLiteral("文件夹");
+    else if (row.result.size >= 0)
+        bits << sizeText(row.result.size);
+    const QString when = timeText(row.result.modified);
+    if (!when.isEmpty())
+        bits << when;
+    if (!row.result.isDir)
+        bits << QString::fromStdWString(lpreview::typeLabel(m_previewData.path));
+    m_previewSub = bits.join(QStringLiteral("  ·  ")).toStdWString();
+
+    if (row.result.isDir) {
+        m_previewData.kind = lpreview::Kind::Meta;
+        m_previewData.note = L"文件夹不在这里预览，Enter 打开它";
+        return;
+    }
+    const int innerW = std::max(px(80, m_dpi),
+        static_cast<int>(m_previewRect.right - m_previewRect.left) - px(32, m_dpi));
+    const int innerH = std::max(px(80, m_dpi),
+        static_cast<int>(m_previewRect.bottom - m_previewRect.top) - px(96, m_dpi));
+    const bool thumb = lpreview::wantsThumb(m_previewData.path);
+    // Twice the box: a 150% screen draws the decoded pixels 1:1 instead of
+    // stretching a soft edge; capped so a huge panel cannot ask for a huge DIB.
+    const int wantW = std::min(innerW * 2, px(1200, m_dpi));
+    const int wantH = std::min(innerH * 2, px(1200, m_dpi));
+    m_previewGen = m_previewLoader.request(m_previewData.path, wantW, wantH, thumb);
+}
+
+void LiteWindow::applyPreviewResult(int generation)
+{
+    lpreview::Content content;
+    if (!m_previewLoader.take(generation, content))
+        return;
+    if (!m_previewOpen || generation != m_previewGen) {
+        if (content.bitmap)
+            ::DeleteObject(content.bitmap); // a card that is no longer showing
+        return;
+    }
+    releasePreviewBitmap();
+    const std::wstring note = content.note;
+    m_previewData = std::move(content);
+    if (!note.empty())
+        m_previewNote = note;
+    if (m_previewData.kind == lpreview::Kind::Text)
+        m_previewLinesW = 0; // wrap on the next paint, for this width
+    invalidatePreview();
+}
+
+void LiteWindow::buildPreviewLines(int textW)
+{
+    m_previewLinesW = textW;
+    m_previewLines.clear();
+    m_previewLineH = 0;
+    if (m_previewData.kind != lpreview::Kind::Text || !m_frame || textW <= 0)
+        return;
+    HDC dc = ::GetDC(m_frame);
+    if (!dc)
+        return;
+    HGDIOBJ old = ::SelectObject(dc, m_fontSub);
+    TEXTMETRICW tm {};
+    ::GetTextMetricsW(dc, &tm);
+    m_previewLineH = tm.tmHeight + px(3, m_dpi);
+    const std::wstring& text = m_previewData.text;
+    std::size_t start = 0;
+    while (start <= text.size() && m_previewLines.size() < 4000) {
+        std::size_t end = text.find(L'\n', start);
+        const bool last = end == std::wstring::npos;
+        if (last)
+            end = text.size();
+        std::wstring rest = text.substr(start, end - start);
+        if (rest.empty())
+            m_previewLines.push_back(std::wstring());
+        while (!rest.empty()) {
+            int fit = 0;
+            SIZE sz {0, 0};
+            const int len = static_cast<int>(rest.size());
+            if (!::GetTextExtentExPointW(dc, rest.c_str(), len, textW, &fit, nullptr, &sz)
+                || fit <= 0)
+                fit = 1;
+            if (fit >= len) {
+                m_previewLines.push_back(rest);
+                break;
+            }
+            int cut = fit;
+            // Break at the last space of the last fourteen fit characters,
+            // so a word is not sliced in half when a space was in reach.
+            for (int k = fit; k > std::max(1, fit - 14); --k) {
+                if (rest[static_cast<std::size_t>(k)] == L' ') {
+                    cut = k + 1;
+                    break;
+                }
+            }
+            m_previewLines.push_back(rest.substr(0, static_cast<std::size_t>(cut)));
+            rest.erase(0, static_cast<std::size_t>(cut));
+            while (!rest.empty() && rest.front() == L' ')
+                rest.erase(rest.begin());
+        }
+        if (last)
+            break;
+        start = end + 1;
+    }
+    ::SelectObject(dc, old);
+    ::ReleaseDC(m_frame, dc);
+}
+
+void LiteWindow::paintPreview(HDC dc)
+{
+    if (!m_previewOpen)
+        return;
+    const RECT area = m_previewRect;
+    if (area.right <= area.left || area.bottom <= area.top)
+        return;
+    lprobe::Scope probe("paint.preview");
+    const int save = ::SaveDC(dc);
+    // The rows under the card are already drawn: erase with the same material
+    // the rest of the window has, so the gutter around the card is not text.
+    paintBackground(dc, area);
+    ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+
+    RECT card {area.left + px(2, m_dpi), area.top + px(2, m_dpi), area.right - px(2, m_dpi),
+        area.bottom - px(2, m_dpi)};
+    const int radius = px(10, m_dpi) * 2;
+    HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HGDIOBJ oldBrush = ::SelectObject(dc, m_brushCard);
+    ::RoundRect(dc, card.left, card.top, card.right, card.bottom, radius, radius);
+    ::SelectObject(dc, oldBrush);
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(pen);
+
+    const int textL = card.left + px(12, m_dpi);
+    const int textR = card.right - px(12, m_dpi);
+    HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
+    ::SetBkMode(dc, TRANSPARENT);
+    ::SetTextColor(dc, ltheme::kTitle);
+    RECT nameRc {textL, card.top + px(10, m_dpi), textR, card.top + px(31, m_dpi)};
+    drawFittedText(dc, QString::fromStdWString(m_previewName), nameRc,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    ::SelectObject(dc, m_fontSub);
+    ::SetTextColor(dc, ltheme::kSub);
+    RECT subRc {textL, card.top + px(30, m_dpi), textR, card.top + px(47, m_dpi)};
+    drawFittedText(dc, QString::fromStdWString(m_previewSub), subRc,
+        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    const int divY = card.top + px(50, m_dpi);
+    RECT div {card.left + px(1, m_dpi), divY, card.right - px(1, m_dpi), divY + 1};
+    HBRUSH divBrush = ::CreateSolidBrush(ltheme::kDivider);
+    ::FillRect(dc, &div, divBrush);
+    ::DeleteObject(divBrush);
+
+    RECT body {textL, divY + px(10, m_dpi), textR, card.bottom - px(28, m_dpi)};
+    const int bodyW = body.right - body.left;
+    const int bodyH = body.bottom - body.top;
+
+    if (m_previewData.kind == lpreview::Kind::Image && m_previewData.bitmap && bodyW > 0
+        && bodyH > 0) {
+        HDC mem = ::CreateCompatibleDC(dc);
+        HGDIOBJ oldBmp = ::SelectObject(mem, m_previewData.bitmap);
+        const int iw = std::min(m_previewData.imageW, bodyW);
+        const int ih = std::min(m_previewData.imageH, bodyH);
+        const int x = body.left + (bodyW - iw) / 2;
+        const int y = body.top + (bodyH - ih) / 2;
+        if (m_previewData.alpha) {
+            BLENDFUNCTION bf {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            ::AlphaBlend(dc, x, y, iw, ih, mem, 0, 0, iw, ih, bf);
+        } else {
+            ::BitBlt(dc, x, y, iw, ih, mem, 0, 0, SRCCOPY);
+        }
+        ::SelectObject(mem, oldBmp);
+        ::DeleteDC(mem);
+    } else if (m_previewData.kind == lpreview::Kind::Text) {
+        if (m_previewLinesW != bodyW)
+            buildPreviewLines(bodyW);
+        const int totalH = static_cast<int>(m_previewLines.size()) * m_previewLineH;
+        const int maxScroll = std::max(0, totalH - std::max(0, bodyH));
+        m_previewScroll = std::clamp(m_previewScroll, 0, maxScroll);
+        ::SetTextColor(dc, ltheme::kTitle);
+        // Clipped to the body: a half-scrolled line must be cut at the divider,
+        // not drawn over the file's name and size.
+        const int bodySave = ::SaveDC(dc);
+        ::IntersectClipRect(dc, body.left, body.top, body.right, body.bottom);
+        int y = body.top - m_previewScroll;
+        for (const std::wstring& line : m_previewLines) {
+            if (y > body.bottom)
+                break;
+            if (y + m_previewLineH >= body.top && !line.empty()) {
+                ::TextOutW(dc, body.left, y, line.c_str(), static_cast<int>(line.size()));
+            }
+            y += m_previewLineH;
+        }
+        ::RestoreDC(dc, bodySave);
+    } else {
+        // Loading, or a card that has nothing to draw: say so where the
+        // content would be, never leave the panel blank.
+        const wchar_t* text = m_previewData.kind == lpreview::Kind::Loading ? L"正在读取…"
+            : (m_previewData.kind == lpreview::Kind::Meta && !m_previewData.note.empty()
+                    ? m_previewData.note.c_str()
+                    : L"这类文件不在这里预览，Enter 打开");
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT note = body;
+        ::DrawTextW(dc, text, -1, &note,
+            DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_NOPREFIX);
+    }
+
+    if (!m_previewNote.empty() && m_previewData.kind != lpreview::Kind::Meta) {
+        ::SelectObject(dc, m_fontStatus);
+        ::SetTextColor(dc, ltheme::kHintText);
+        RECT footer {textL, card.bottom - px(24, m_dpi), textR, card.bottom - px(6, m_dpi)};
+        drawFittedText(dc, QString::fromStdWString(m_previewNote), footer,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+    ::SelectObject(dc, m_fontStatus);
+    ::SetTextColor(dc, ltheme::kHintText);
+    RECT hint {textL, card.bottom - px(24, m_dpi), textR, card.bottom - px(6, m_dpi)};
+    drawFittedText(dc, QStringLiteral("Alt+P 关闭 · 滚轮翻看"), hint,
+        DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    ::SelectObject(dc, oldFont);
+    ::RestoreDC(dc, save);
+}
+
 // ---- window procedures -----------------------------------------------------
 
 // IME goes to the focused frame, and the composition string is drawn by us
@@ -3873,6 +4271,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     lprobe::Scope stage("paint.results");
                     self->paintResults(dc, rc, dirty);
                 }
+                if (self->m_previewOpen) {
+                    lprobe::Scope stage("paint.preview");
+                    self->paintPreview(dc);
+                }
                 {
                     RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, self->m_dpi),
                         rc.right, rc.bottom};
@@ -3921,6 +4323,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     lprobe::Scope stage("paint.results");
                     self->paintResults(dc, rc, dirty);
                 }
+                if (self->m_previewOpen) {
+                    lprobe::Scope stage("paint.preview");
+                    self->paintPreview(dc);
+                }
                 {
                     RECT strip {rc.left, rc.bottom - px(ltheme::kStatusHeight, self->m_dpi),
                         rc.right, rc.bottom};
@@ -3941,6 +4347,12 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // so the list redraws once with the real icon instead of the glyph.
         if (self && ::IsWindowVisible(hwnd))
             self->invalidateResultsRegion();
+        return 0;
+    case kPreviewMessage:
+        // The card's content is back (or the loader gave up on it). Only the
+        // card is dirty: the list did not change.
+        if (self)
+            self->applyPreviewResult(static_cast<int>(wp));
         return 0;
     case WM_SETFOCUS:
         if (self) {
@@ -4033,7 +4445,16 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 self->activateSelected();
             }
             return 0;
-        case VK_ESCAPE: self->hide(); return 0;
+        case VK_ESCAPE:
+            // The card closes first; a second Esc closes the box. Closing the
+            // whole window on the first Esc is what makes a preview feel like
+            // it is in the way.
+            if (self->m_previewOpen) {
+                self->closePreview();
+                return 0;
+            }
+            self->hide();
+            return 0;
         case VK_F2: self->toggleMode(); return 0;
         case VK_TAB:
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
@@ -4125,6 +4546,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // menu) stays Windows' own. lParam bit 29 is the ALT context code, the
         // same thing WM_SYSKEYDOWN itself is defined by.
         const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0 || (lp & (1 << 29)) != 0;
+        if (alt && (wp == 'P' || wp == 'p')) {
+            self->togglePreview();
+            return 0;
+        }
         if (alt && wp >= '1' && wp <= '9') {
             const int index = static_cast<int>(wp - '1');
             if (index < self->m_rows.size()) {
@@ -4161,6 +4586,17 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self->m_helpMode) {
             self->scrollHelp(-notches * px(72, self->m_dpi));
             return 0;
+        }
+        // Over the card the wheel scrolls the preview, not the list under it.
+        if (self->m_previewOpen) {
+            POINT over {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ::ScreenToClient(self->m_frame, &over);
+            if (::PtInRect(&self->m_previewRect, over)) {
+                const int lineH = self->m_previewLineH > 0 ? self->m_previewLineH
+                                                           : px(18, self->m_dpi);
+                self->scrollPreview(-notches * lineH * 3);
+                return 0;
+            }
         }
         // A wheel over the type strip moves the strip, not the list: it is the
         // only way to reach the chips a narrow window leaves off the right.
@@ -4230,7 +4666,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 self->invalidateStatusStrip();
             }
         }
-        const int row = self->rowAt(y - self->m_resultsRect.top);
+        const int row = self->previewHolds(x, y) ? -1 : self->rowAt(y - self->m_resultsRect.top);
         if (row != self->m_hover) {
             const int old = self->m_hover;
             self->m_hover = row;
@@ -4253,6 +4689,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
         ::SetFocus(hwnd);
+        // The card is on top: a press on it belongs to the card (nothing there
+        // is clickable yet), not to whatever row it covers.
+        if (self->previewHolds(x, y))
+            return 0;
         // An open 更多 menu takes the click first: on a row it chooses, anywhere
         // else it just closes and the click does what it would have done.
         if (self->m_menuOpen) {
@@ -4345,6 +4785,9 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             break;
         const int y = GET_Y_LPARAM(lp);
         if (self->m_helpMode)
+            break;
+        // A right click on the card is not a right click on the row beneath it.
+        if (self->previewHolds(GET_X_LPARAM(lp), y))
             break;
         const int row = self->rowAt(y - self->m_resultsRect.top);
         if (row < 0)
