@@ -172,8 +172,24 @@ private:
         QString text;
         QString count; // "12": how many rows this kind has, empty when unknown
         int countW = 0;
+        // Its icon: a glyph of the icon face, or (不限) a solid block. The box
+        // is an even square the ink never fills, and the name is laid out after
+        // it — the same rule the upstream strip uses, so the names line up.
+        wchar_t glyph = 0;
+        bool square = false;
+        int iconX = 0;    // the icon's box, from rc.left
+        int iconSide = 0;
+        int nameX = 0; // from rc.left
+        int nameW = 0;
+        int pillX = 0; // the wash behind the count, from rc.left
+        int pillW = 0;
     };
     std::vector<Chip> m_chips;
+    // The strip scrolls sideways when the chips do not fit (a narrow window,
+    // a query whose numbers run to five digits): a wheel over it moves the
+    // row instead of the list, as the upstream strip does.
+    int m_stripShift = 0;
+    int m_stripContentW = 0;
     void paintResults(HDC dc, const RECT& rc, const RECT& dirty);
     // The empty-list hint: wrapped once per width, then drawn line by line.
     void paintHint(HDC dc);
@@ -317,6 +333,9 @@ private:
     RECT m_iconInfo {};
     RECT m_iconBroom {};
     HFONT m_fontGlyph = nullptr;
+    // The type strip's icons: the same face, two pixels smaller than the
+    // status strip's, so a 14 px box holds an even square of ink.
+    HFONT m_fontChipGlyph = nullptr;
     int m_iconHover = -1; // 0 ⓘ, 1 broom, -1 none
     // Empty page: the excluded-folders line and its two links.
     int m_leftOutFolders = 0;

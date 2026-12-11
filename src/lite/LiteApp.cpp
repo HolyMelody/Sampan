@@ -158,6 +158,9 @@ struct SortMode {
     const wchar_t* chipLabel; // the 更多 chip's short word while this one is on
     ws::SortOrder order;
     ws::RankBy rankBy;
+    // 打开最多: not a column of the index but a count kept beside it, so the
+    // rows are reordered here (reorderByOpenCount) after the engine answers.
+    bool byOpenCount = false;
 };
 const SortMode kSortModes[] = {
     {L"最匹配",     L"最匹配", {ws::SortKey::Rank,     false}, ws::RankBy::Match},
@@ -168,6 +171,7 @@ const SortMode kSortModes[] = {
     {L"类型",       L"类型",   {ws::SortKey::Type,     false}, ws::RankBy::Match},
     {L"大的在前",   L"大在前", {ws::SortKey::Size,     true},  ws::RankBy::Match},
     {L"小的在前",   L"小在前", {ws::SortKey::Size,     false}, ws::RankBy::Match},
+    {L"打开最多",   L"打开最多", {ws::SortKey::Rank,   false}, ws::RankBy::Match, true},
 };
 constexpr int kSortModeCount = sizeof(kSortModes) / sizeof(kSortModes[0]);
 constexpr int kSortChips = 3; // 最匹配 / 最新 / 最早; the fourth chip is 更多
@@ -272,8 +276,9 @@ bool LiteApp::start()
     };
     // The broom: forget the paths 最近打开 counted, and say so.
     m_window->onClearHistory = [this] {
-        m_history.clear();
-        m_settings.setHistory(m_history);
+        if (m_history)
+            m_history->clear();
+        m_settings.setHistory({});
         if (m_window) {
             if (m_window->query().trimmed().isEmpty())
                 resubmit(); // 最近打开 has nothing left: the list reloads
@@ -323,8 +328,17 @@ bool LiteApp::start()
     m_window->onBackdropMode = [this](int mode) { m_settings.setBackdropMode(mode); };
     m_window->setModeBadge({});
     // Saved scope, start list and the paths opened before: the tabs and the
-    // chips show them from the first summon.
-    m_history = m_settings.history();
+    // chips show them from the first summon. The counts (for 打开最多) live in
+    // their own file beside the settings; the settings' plain list is what
+    // earlier builds kept, imported once so nothing already opened is lost.
+    m_history = std::make_unique<ws::History>(m_settings.dataDir() + QStringLiteral("/history.txt"), 500);
+    m_history->load();
+    if (m_history->items().isEmpty()) {
+        const QStringList legacy = m_settings.history();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (qsizetype i = legacy.size() - 1; i >= 0; --i) // oldest first: the newest ends up on top
+            m_history->record(legacy.at(i), QString(), now - i);
+    }
     applySort();
     m_window->setScopeTab(m_scopeTab, false);
     refreshFooter();
@@ -622,9 +636,9 @@ void LiteApp::doSubmitSearch(const QString& text)
         // what was written last (最近修改). Opened needs the history we keep;
         // with none yet, the modified list is the honest answer.
         request.startList = m_startOpened ? StartList::Opened : StartList::Modified;
-        if (m_startOpened && m_history.isEmpty())
+        if (m_startOpened && historyPaths().isEmpty())
             request.startList = StartList::Modified;
-        request.history = m_history;
+        request.history = historyPaths();
         request.limit = 100;
     }
     if (m_contentMode) {
@@ -677,8 +691,11 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
     }
     if (id != m_requestId || m_contentMode)
         return;
-    m_window->setNameResults(results);
-    m_statusCount = results.size();
+    ws::SearchResults rows = results;
+    if (kSortModes[m_sortMode].byOpenCount)
+        reorderByOpenCount(rows);
+    m_window->setNameResults(rows);
+    m_statusCount = rows.size();
     m_statusElapsedUs = elapsedUs;
     refreshNameStatus();
 }
@@ -988,17 +1005,53 @@ void LiteApp::activateResult(const ws::SearchResult& result)
     });
 }
 
-// 最近打开 is only as good as what we remember being opened: keep a short
-// newest-first list of the paths this box launched (Window/History).
+// 最近打开 is only as good as what we remember being opened: keep the paths
+// this box launched, newest first, with how often and how lately — the last
+// two are what 打开最多 sorts by. The query that found it is kept too, so the
+// same search can put its own hits on top later.
 void LiteApp::noteOpened(const QString& path)
 {
-    if (path.isEmpty())
+    if (path.isEmpty() || !m_history)
         return;
-    m_history.removeAll(path);
-    m_history.prepend(path);
-    while (m_history.size() > 20)
-        m_history.removeLast();
-    m_settings.setHistory(m_history);
+    const QString typed = m_window ? m_window->query() : QString();
+    m_history->record(path, typed, QDateTime::currentMSecsSinceEpoch());
+    // The plain list in the settings is what earlier builds read; kept in step
+    // so a downgrade does not lose the history it knows how to show.
+    m_settings.setHistory(historyPaths());
+}
+
+QStringList LiteApp::historyPaths() const
+{
+    return m_history ? m_history->items() : QStringList();
+}
+
+// Stable: rows nothing was opened from keep the engine's order (it has already
+// decided what best matches), and only the ones with a count move up, each by
+// its own — the same rule the launcher uses for its 打开最多.
+void LiteApp::reorderByOpenCount(ws::SearchResults& rows) const
+{
+    if (!m_history || rows.size() < 2)
+        return;
+    const ws::History::Affinities counts = m_history->counts();
+    if (counts.isEmpty())
+        return;
+    // One lookup per row, not per comparison: the sort would otherwise hash the
+    // same path O(n log n) times while the UI thread waits. The count travels
+    // with its row because the sort moves rows and any pointer to them would
+    // stop pointing at the same one.
+    struct Ranked {
+        ws::SearchResult row;
+        int count = 0;
+    };
+    std::vector<Ranked> ranked;
+    ranked.reserve(static_cast<std::size_t>(rows.size()));
+    for (const ws::SearchResult& row : rows)
+        ranked.push_back({row, int(ws::History::affinity(counts, row.path).weight)});
+    std::stable_sort(ranked.begin(), ranked.end(),
+        [](const Ranked& a, const Ranked& b) { return a.count > b.count; });
+    rows.clear();
+    for (Ranked& r : ranked)
+        rows.append(std::move(r.row));
 }
 
 void LiteApp::revealSelected()

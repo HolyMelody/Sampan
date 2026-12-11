@@ -495,3 +495,35 @@ Windows 按 96 DPI 程序对待它：窗口按 720×600 逻辑像素绘制，再
 
 已有死图标由 shell 清：鼠标划过托盘一次，或重启 Explorer。
 
+
+## 二十一、「打开最多」、类型条图标与计数
+
+上游的「打开最多」不是引擎的排序维度：`SortKey` 里没有使用次数，`Launcher.cpp`
+把 `m_history->counts()` 塞进 `request.historyAffinity`，再在 `showRows` 里按各自
+的 count 重排。这里照同一条路走，索引与快照格式完全不动。
+
+- `LiteApp` 持有一份 `ws::History`（`dataDir()/history.txt`，容量 500），启动时
+  `load()`，并把旧 `settings.history()` 一次性迁进去（倒序 `record`，`last` 用
+  `now - index`）。`settings` 里的那份继续同步写，只为回退时还有得读。
+- `submitSearch` 把 `historyPaths()` 交给 `request.history`；结果回来后若当前排序
+  是「打开最多」，`reorderByOpenCount` 先给每行算一次 count 存成 vector，再
+  `stable_sort`——排序会移动元素，指向 `SearchResult` 的指针会失效。
+- 菜单末位加「打开最多」，`kSortModes` 从 8 项变 9 项，`kMoreSorts` 随之变 6。
+- 语义边界：只覆盖"从本程序打开过"的路径，不做全盘热度——全盘热度要进索引
+  （+10 MB 内存、+3–5 MB 文件、快照版本 +1 与迁移），不值。
+
+**类型条 chip**：结构照上游 `TypeStrip.qml`（图标 14 px + 名字 + 淡色计数药丸）。
+图标是 `Segoe MDL2 Assets` 的字形，按关键字映射（文件夹 E8B7、文档 E8A5、图片
+EB9F、视频 E714、音频 E8D6、压缩包 E7B8、程序 E756、电子书 E82D、代码 E943），
+「不限」用实心圆角方块。计数药丸用 `mixColor(底色, 字色, 6% / 12%)` 近似上游的
+alpha 0.06/0.12；数字为 0 时药丸更淡。
+
+窗口窄到放不下时不再丢计数（丢过一次，数字全没了），改成整条可以横向滚：内容宽
+记在 `m_stripContentW`，滚轮移 `m_stripShift` 并夹在 `0..内容宽-可视宽`，
+`paintTypeStrip` 先 `IntersectClipRect` 再左移绘制，`typeChipAt` 命中测试同步减去
+位移。滚轮在类型条上时只滚类型条，列表不动。
+
+**修正：菜单点开不出现。** `paintSortMenu()` 原先收在 `paintStatus()` 末尾。
+菜单盖在列表上，而打开菜单只失效菜单矩形，那段矩形不与状态条相交，`paintStatus()`
+不会被调用，于是点「更多」毫无反应。现在两个绘制分支都在最后单独画菜单：列表、
+类型条、状态条都画完之后，再叠菜单。同一处修正也顺带解决"菜单被行重绘擦掉"。

@@ -1118,6 +1118,8 @@ void LiteWindow::rebuildFonts()
         ::DeleteObject(m_fontStatus);
     if (m_fontGlyph)
         ::DeleteObject(m_fontGlyph);
+    if (m_fontChipGlyph)
+        ::DeleteObject(m_fontChipGlyph);
     const wchar_t* face = ltheme::kFontFamily;
     m_fontTitle = ::CreateFontW(-px(ltheme::kTitleSize, m_dpi), 0, 0, 0, ltheme::kTitleWeight,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -1136,6 +1138,11 @@ void LiteWindow::rebuildFonts()
     // The status strip's two icons: ⓘ and the broom, as glyphs of the icon
     // face Windows 10 ships (E946 Info, E894 Clear).
     m_fontGlyph = ::CreateFontW(-px(16, m_dpi), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe MDL2 Assets");
+    // The strip's own: a 14 px box, so the ink sits inside it rather than
+    // touching its edges (the upstream formula: an even square, 2 x 35%).
+    m_fontChipGlyph = ::CreateFontW(-px(13, m_dpi), 0, 0, 0, FW_NORMAL,
         FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe MDL2 Assets");
 }
@@ -2278,6 +2285,47 @@ void LiteWindow::invalidateTypeStrip()
 // The chips, left to right: 不限, 文件夹, then the kinds. Measured once per
 // layout (not per frame): a chip is one short string, and a click tests the
 // same rects the paint drew.
+namespace {
+
+// One kind's icon, from the face Windows 10 ships. The strip is laid out by
+// the box, not the ink, so the names line up whether a glyph is wider or
+// narrower than its cell (upstream's TypeStrip.qml does the same).
+wchar_t typeGlyph(const char* keyword)
+{
+    const QString id = QString::fromLatin1(keyword);
+    if (id == QLatin1String("documents"))
+        return 0xE8A5; // a page
+    if (id == QLatin1String("pictures"))
+        return 0xEB9F; // a photo
+    if (id == QLatin1String("videos"))
+        return 0xE714; // a camera
+    if (id == QLatin1String("audio"))
+        return 0xE8D6; // notes
+    if (id == QLatin1String("archives"))
+        return 0xE7B8; // a box
+    if (id == QLatin1String("programs"))
+        return 0xE756; // a window with a prompt
+    if (id == QLatin1String("ebooks"))
+        return 0xE82D; // a book
+    if (id == QLatin1String("code"))
+        return 0xE943; // braces
+    return 0;
+}
+
+// A colour laid over another at `percent` of the way (0..100): the count's wash
+// and the rest are drawn flat, so the mix is computed rather than alpha-blended
+// — one solid brush instead of a layer per chip.
+COLORREF mixColor(COLORREF base, COLORREF ink, int percent)
+{
+    const auto part = [percent](int b, int i) {
+        return (b * (100 - percent) + i * percent + 50) / 100;
+    };
+    return RGB(part(GetRValue(base), GetRValue(ink)), part(GetGValue(base), GetGValue(ink)),
+        part(GetBValue(base), GetBValue(ink)));
+}
+
+} // namespace
+
 void LiteWindow::layoutTypeChips()
 {
     m_chips.clear();
@@ -2285,38 +2333,75 @@ void LiteWindow::layoutTypeChips()
         return;
     HDC dc = ::GetDC(m_frame);
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
-    const int gapX = px(3, m_dpi);
-    const int padX = px(12, m_dpi);
-    int x = m_typeStripRect.left + px(2, m_dpi);
-    const auto add = [&](const QString& text, int id, qint64 count) {
-        Chip chip;
-        chip.id = id;
-        chip.text = text;
-        SIZE sz {};
-        ::GetTextExtentPoint32W(dc, u16(text), static_cast<int>(text.size()), &sz);
-        int w = sz.cx + padX;
-        // The count rides after the name, small and grey: a preview of what
-        // clicking the chip would leave, not part of the name. 0 is shown as
-        // 0: a chip that silently dropped its number would read as "still
-        // counting" and its width would jump when the numbers arrived.
-        if (count >= 0 && m_fontSub) {
-            chip.count = count >= 10000 ? QStringLiteral("9999+") : QString::number(count);
-            HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
-            SIZE cs {};
-            ::GetTextExtentPoint32W(dc, u16(chip.count), static_cast<int>(chip.count.size()), &cs);
-            ::SelectObject(dc, sub);
-            chip.countW = cs.cx;
-            w += px(4, m_dpi) + chip.countW;
+    const int lead = px(9, m_dpi);      // from the chip's left edge to its icon
+    const int iconBox = px(14, m_dpi);  // the even square the glyph sits in
+    const int iconGap = px(4, m_dpi);   // icon to name
+    const int tail = px(9, m_dpi);      // after the name (or the count)
+    const int pillGap = px(5, m_dpi);   // name to the count's wash
+    const int pillPad = px(4, m_dpi);   // wash beside its number
+    const int pillMin = px(16, m_dpi);  // a one-digit wash is still this wide
+    // The strip has no scroll of its own, so it has to fit: the roomiest
+    // arrangement that does wins. Numbers go before icons do (they are the
+    // extra), and the gaps tighten before either is dropped.
+    const auto build = [&](bool withCounts, int gapX, int chipLead, int chipTail) {
+        std::vector<Chip> chips;
+        int x = m_typeStripRect.left + px(1, m_dpi);
+        const auto add = [&](const QString& text, int id, qint64 count, wchar_t glyph, bool square) {
+            Chip chip;
+            chip.id = id;
+            chip.text = text;
+            chip.glyph = glyph;
+            chip.square = square;
+            chip.iconX = chipLead;
+            chip.iconSide = iconBox;
+            SIZE sz {};
+            ::GetTextExtentPoint32W(dc, u16(text), static_cast<int>(text.size()), &sz);
+            chip.nameW = sz.cx;
+            int w = chipLead;
+            if (glyph || square) {
+                chip.nameX = chipLead + iconBox + iconGap;
+                w = chip.nameX;
+            } else {
+                chip.nameX = chipLead;
+            }
+            w += sz.cx;
+            // The count rides after the name in its own wash: a preview of what
+            // clicking the chip would leave, not part of the name. 0 is shown as
+            // 0 — a chip that silently dropped its number would read as "still
+            // counting" and its width would jump when the numbers arrived.
+            if (withCounts && count >= 0 && m_fontSub) {
+                chip.count = count >= 10000 ? QStringLiteral("9999+") : QString::number(count);
+                HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
+                SIZE cs {};
+                ::GetTextExtentPoint32W(dc, u16(chip.count), static_cast<int>(chip.count.size()), &cs);
+                ::SelectObject(dc, sub);
+                chip.countW = cs.cx;
+                chip.pillX = w + pillGap;
+                chip.pillW = std::max(pillMin, static_cast<int>(cs.cx) + 2 * pillPad);
+                w = chip.pillX + chip.pillW;
+            }
+            w += chipTail;
+            chip.rc = RECT {x, m_typeStripRect.top, x + w, m_typeStripRect.bottom};
+            chips.push_back(std::move(chip));
+            x += w + gapX;
+        };
+        add(QStringLiteral("不限"), -1, m_countAll, 0, true);
+        add(QStringLiteral("文件夹"), -2, m_countFolders, 0xE8B7, false);
+        for (int i = 0; i < fileTypeCount(); ++i) {
+            const LiteFileType* type = fileTypeAt(i);
+            add(QString::fromWCharArray(type->name), i,
+                i < m_typeCounts.size() ? m_typeCounts[i] : -1, typeGlyph(type->keyword), false);
         }
-        chip.rc = RECT {x, m_typeStripRect.top, x + w, m_typeStripRect.bottom};
-        m_chips.push_back(std::move(chip));
-        x += w + gapX;
+        return chips;
     };
-    add(QStringLiteral("不限"), -1, m_countAll);
-    add(QStringLiteral("文件夹"), -2, m_countFolders);
-    for (int i = 0; i < fileTypeCount(); ++i)
-        add(QString::fromWCharArray(fileTypeAt(i)->name), i,
-            i < m_typeCounts.size() ? m_typeCounts[i] : -1);
+    // Always the roomiest arrangement: the strip scrolls instead of dropping
+    // its numbers, so what a chip would leave is never hidden just because the
+    // window is narrow.
+    m_chips = build(true, px(4, m_dpi), lead, tail);
+    m_stripContentW = m_chips.empty() ? 0 : static_cast<int>(m_chips.back().rc.right)
+            - m_typeStripRect.left;
+    const int room = static_cast<int>(m_typeStripRect.right - m_typeStripRect.left) - px(6, m_dpi);
+    m_stripShift = std::clamp(m_stripShift, 0, std::max(0, m_stripContentW - room));
     ::SelectObject(dc, oldFont);
     ::ReleaseDC(m_frame, dc);
 }
@@ -2344,9 +2429,13 @@ void LiteWindow::clearTypeCounts()
 int LiteWindow::typeChipAt(int x, int y) const
 {
     POINT pt {x, y};
-    for (const Chip& chip : m_chips)
-        if (::PtInRect(&chip.rc, pt))
+    for (const Chip& chip : m_chips) {
+        RECT rc = chip.rc;
+        rc.left -= m_stripShift;
+        rc.right -= m_stripShift;
+        if (::PtInRect(&rc, pt))
             return chip.id;
+    }
     return -3; // no chip there
 }
 
@@ -2364,45 +2453,87 @@ void LiteWindow::paintTypeStrip(HDC dc)
         return;
     // The strip is part of the material: nothing to fill, only the chips.
     ::SetBkMode(dc, TRANSPARENT);
+    // Clipped to its own band: a scrolled row must not paint over the query
+    // row above or the list below.
+    const int savedDc = ::SaveDC(dc);
+    ::IntersectClipRect(dc, m_typeStripRect.left, m_typeStripRect.top, m_typeStripRect.right,
+        m_typeStripRect.bottom);
     HGDIOBJ oldFont = ::SelectObject(dc, m_fontStatus);
     HPEN pen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
     HGDIOBJ oldPen = ::SelectObject(dc, pen);
     HBRUSH pill = ::CreateSolidBrush(ltheme::kEditBg);
+    const int blockSide = px(9, m_dpi);
+    const int pillRadius = px(8, m_dpi);
     for (const Chip& chip : m_chips) {
         const bool active = chip.id == m_typeChip;
         RECT rc = chip.rc;
+        rc.left -= m_stripShift;
+        rc.right -= m_stripShift;
+        if (rc.right < m_typeStripRect.left || rc.left > m_typeStripRect.right)
+            continue; // scrolled out of the band
         if (active) {
             HGDIOBJ oldBrush = ::SelectObject(dc, pill);
             ::RoundRect(dc, rc.left, rc.top + px(3, m_dpi), rc.right, rc.bottom - px(3, m_dpi),
                 px(9, m_dpi), px(9, m_dpi));
             ::SelectObject(dc, oldBrush);
         }
-        ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
+        const COLORREF ink = active ? ltheme::kTitle : ltheme::kSub;
+        // 不限 has no glyph: a solid block, the same ink as the name it stands
+        // for. Every other chip's icon is a glyph in the icon face, coloured
+        // one step quieter than its name until the chip is on.
+        if (chip.glyph) {
+            HGDIOBJ glyphFont = ::SelectObject(dc, m_fontChipGlyph);
+            ::SetTextColor(dc, ink);
+            RECT ib {rc.left + chip.iconX, rc.top, rc.left + chip.iconX + chip.iconSide, rc.bottom};
+            const wchar_t ch[2] {chip.glyph, 0};
+            ::DrawTextW(dc, ch, 1, &ib, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            ::SelectObject(dc, glyphFont);
+        } else if (chip.square) {
+            const int cx = rc.left + chip.iconX + chip.iconSide / 2;
+            const int cy = (rc.top + rc.bottom) / 2;
+            HBRUSH block = ::CreateSolidBrush(ink);
+            HGDIOBJ oldBrush = ::SelectObject(dc, block);
+            HGDIOBJ brushPen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+            ::RoundRect(dc, cx - blockSide / 2, cy - blockSide / 2, cx + blockSide / 2 + 1,
+                cy + blockSide / 2 + 1, px(3, m_dpi), px(3, m_dpi));
+            ::SelectObject(dc, brushPen);
+            ::SelectObject(dc, oldBrush);
+            ::DeleteObject(block);
+        }
+        ::SetTextColor(dc, ink);
         RECT tr = rc;
+        tr.left = rc.left + chip.nameX;
+        ::DrawTextW(dc, u16(chip.text), -1, &tr,
+            DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX);
         if (!chip.count.isEmpty()) {
-            // The name stays centred in what is left of the pill; the number
-            // sits at its right edge in the small font, a shade lighter.
-            tr.right -= px(6, m_dpi) + chip.countW;
-            ::DrawTextW(dc, u16(chip.text), -1, &tr,
-                DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            // The number sits in a faint wash of its own name's colour, a
+            // shade quieter while it is 0 — there, but not shouting.
+            const bool any = chip.count != QLatin1String("0");
+            HBRUSH wash = ::CreateSolidBrush(
+                mixColor(ltheme::kEditBg, ink, any ? 12 : 6));
+            HGDIOBJ oldBrush = ::SelectObject(dc, wash);
+            HGDIOBJ brushPen = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+            const int top = (rc.top + rc.bottom) / 2 - px(8, m_dpi);
+            ::RoundRect(dc, rc.left + chip.pillX, top, rc.left + chip.pillX + chip.pillW,
+                top + px(16, m_dpi), pillRadius, pillRadius);
+            ::SelectObject(dc, brushPen);
+            ::SelectObject(dc, oldBrush);
+            ::DeleteObject(wash);
             HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
             RECT cr = rc;
-            cr.left = tr.right;
-            cr.right -= px(4, m_dpi);
-            ::SetTextColor(dc, active ? ltheme::kBadgeBg : ltheme::kSub);
+            cr.left = rc.left + chip.pillX;
+            cr.right = cr.left + chip.pillW;
+            ::SetTextColor(dc, ink);
             ::DrawTextW(dc, u16(chip.count), -1, &cr,
-                DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_NOPREFIX);
-            ::SelectObject(dc, sub);
-            ::SetTextColor(dc, active ? ltheme::kTitle : ltheme::kSub);
-        } else {
-            ::DrawTextW(dc, u16(chip.text), -1, &tr,
                 DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+            ::SelectObject(dc, sub);
         }
     }
     ::SelectObject(dc, oldPen);
     ::DeleteObject(pen);
     ::DeleteObject(pill);
     ::SelectObject(dc, oldFont);
+    ::RestoreDC(dc, savedDc);
 }
 
 void LiteWindow::invalidateRowRange(int first, int last)
@@ -2970,8 +3101,6 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
         glyph(m_iconInfo, 0xE946, m_iconHover == 0);
         glyph(m_iconBroom, 0xEA99, m_iconHover == 1); // Broom, not Clear (0xE894)
     }
-    // Last, so it covers the list and the strip alike.
-    paintSortMenu(dc);
 }
 
 void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
@@ -3620,6 +3749,14 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         self->paintStatus(dc, rc);
                     }
                 }
+                // The 更多 menu sits over the list and the strip, so it goes
+                // after both: drawn from paintStatus it never appeared, because
+                // opening it only invalidates the menu rect and that path never
+                // reaches the strip.
+                if (self->m_menuOpen) {
+                    lprobe::Scope stage("paint.menu");
+                    self->paintSortMenu(dc);
+                }
             }, [self](BYTE* bits, int w, const RECT& dirty) {
                 self->fixAlphaForMaterial(bits, w, dirty);
             });
@@ -3659,6 +3796,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         lprobe::Scope stage("paint.status");
                         self->paintStatus(dc, rc);
                     }
+                }
+                if (self->m_menuOpen) {
+                    lprobe::Scope stage("paint.menu");
+                    self->paintSortMenu(dc);
                 }
             });
         }
@@ -3858,6 +3999,21 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         self->m_wheelRest -= notches * WHEEL_DELTA;
         if (self->m_helpMode) {
             self->scrollHelp(-notches * px(72, self->m_dpi));
+            return 0;
+        }
+        // A wheel over the type strip moves the strip, not the list: it is the
+        // only way to reach the chips a narrow window leaves off the right.
+        POINT pt {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ::ScreenToClient(self->m_frame, &pt);
+        if (::PtInRect(&self->m_typeStripRect, pt)
+            && self->m_stripContentW > static_cast<int>(self->m_typeStripRect.right
+                    - self->m_typeStripRect.left) - px(6, self->m_dpi)) {
+            const int room = static_cast<int>(self->m_typeStripRect.right - self->m_typeStripRect.left)
+                - px(6, self->m_dpi);
+            self->m_stripShift = std::clamp(
+                self->m_stripShift - notches * px(40, self->m_dpi), 0,
+                self->m_stripContentW - room);
+            self->invalidateTypeStrip();
             return 0;
         }
         const int step = std::max(1, self->rowHeight(self->m_rows.isEmpty() ? LiteWindow::Row {} : self->m_rows.first()) / 2);
@@ -4211,5 +4367,6 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     }
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
+
 
 

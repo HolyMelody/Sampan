@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AppCatalog.h"
+#include "History.h"
 #include "IndexService.h"
 #include "LiteSettings.h"
 #include "LiteWindow.h"
@@ -74,7 +75,12 @@ private:
     QStringList m_excludedDirs; // existing excluded folders, for the empty page's line
 
     void activateResult(const ws::SearchResult& result);
-    void noteOpened(const QString& path); // feeds 最近打开 (Request::history)
+    void noteOpened(const QString& path); // feeds 最近打开 and the 打开最多 counts
+    // 打开最多: the rows opened most often first, each by its own count, the
+    // rest (never opened) in the order the engine ranked them. App-side, as
+    // the engine has no column for it and needs none.
+    void reorderByOpenCount(ws::SearchResults& rows) const;
+    QStringList historyPaths() const; // 最近打开, newest first
     void revealSelected();   // Explorer, item selected
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
@@ -131,7 +137,10 @@ private:
     bool m_contentBatches = false; // content rows of the current request arrived
     bool m_indexWasReady = false; // the loading→ready edge was already answered
     QString m_typeLabel; // the "/type" suffix of the current query, for the badge
-    QStringList m_history; // opened paths, newest first (Window/History)
+    // Opened paths with how often and how lately, kept in <data>/history.txt:
+    // 最近打开 lists items(), 打开最多 ranks by counts(). Small by design (a
+    // few hundred paths), so a request copies it rather than a shared pointer.
+    std::unique_ptr<ws::History> m_history;
     QTimer m_contentDebounce; // a content scan costs minutes: one per pause in typing, not per key
     std::deque<CliRequest> m_cliQueue;
     std::optional<CliRequest> m_cliActive;
