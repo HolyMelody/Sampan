@@ -32,6 +32,7 @@ public:
     HWND shadowHwnd() const noexcept { return m_shadow; } // for cross-thread hide
 
     void show(const QString& query = {});
+    void noteLauncherSummon(); // a second launch summoned us: forgive the click that started it
     void hide() noexcept;
     bool isVisible() const noexcept;
     void setQuery(const QString& text); // into the box, caret at the end
@@ -413,6 +414,7 @@ private:
     qint64 m_countAll = -1;
     qint64 m_countFolders = -1;
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
+    DWORD m_launcherGrace = 0; // a summon from a second launch: forgive the click that started it
     // Status strip, right end: ⓘ and the clear-history broom, drawn as glyphs
     // from Segoe MDL2 Assets (present on every Windows 10), hit-tested on the
     // same rects they are painted into.

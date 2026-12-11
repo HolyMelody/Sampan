@@ -161,11 +161,11 @@ Tier probeTier()
     const OsVersion v = osVersion();
     if (v.major < 10 || v.build < kBuildWin10_1803)
         return Tier::None;
-    // Dev hatch: WINSHUNLITE_MATERIAL_FORCE=1 skips the transparency switch so
+    // Dev hatch: SAMPAN_MATERIAL_FORCE=1 skips the transparency switch so
     // the alpha paint path can be exercised on a machine that has it off.
     // Remote sessions and a dead DWM still refuse — those cannot work at all.
     wchar_t force[8] {};
-    const bool forced = ::GetEnvironmentVariableW(L"WINSHUNLITE_MATERIAL_FORCE", force, 8) > 0;
+    const bool forced = ::GetEnvironmentVariableW(L"SAMPAN_MATERIAL_FORCE", force, 8) > 0;
     if (remoteSession() || !dwmComposing())
         return Tier::None;
     if (!forced && !materialsEnabled())

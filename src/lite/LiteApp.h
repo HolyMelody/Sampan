@@ -92,7 +92,7 @@ private:
     // completion is marshalled back here on the GUI thread.
     void runFileOp(std::function<INT_PTR()>&& work, std::function<void(INT_PTR)>&& done);
 
-    // CLI queries (WinShunLite --cli): a named pipe serves them through the
+    // CLI queries (Sampan --cli): a named pipe serves them through the
     // same engine, so an AI caller pays no second index. One request at a
     // time; the rest queue. CliPipeCtx hands the answer back to the pipe
     // thread, which does the actual WriteFile.

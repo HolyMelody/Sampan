@@ -46,7 +46,7 @@ public:
     }
 };
 
-// Both names come from LiteInstance.h: unchanged unless WINSHUNLITE_INSTANCE
+// Both names come from LiteInstance.h: unchanged unless SAMPAN_INSTANCE
 // is set, which scopes them so a development build can run beside the
 // installed copy.
 const std::wstring kSingleInstance = lite_instance::mutexName();
@@ -160,7 +160,7 @@ void cliErr(const QString& text)
     ::WriteFile(err, utf8.constData(), static_cast<DWORD>(utf8.size()), &written, nullptr);
 }
 
-// WinShunLite --cli <words...> [--content] [--limit N]
+// Sampan --cli <words...> [--content] [--limit N]
 // Asks the resident instance (spawning it hidden when none runs) and prints
 // one JSON line: {"ok":bool,"completed":bool,"total":n,"results":[...]}.
 // One JSON line down the pipe; the resident instance answers with one JSON
@@ -204,6 +204,28 @@ bool cliExchange(const QByteArray& payload, QByteArray& response, int timeoutMs)
     const bool done = cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return got; });
     ::CloseHandle(pipe); // unblocks the reader if we timed out
     return done;
+}
+
+// Asks the resident instance (which may be running elevated, where a posted
+// WM_APP is dropped by UIPI) to show its box: write the request and hang up. No
+// answer is read — a launcher must never be able to wait on a busy box, and the
+// server's reply would only confirm what the user can already see.
+bool askShow()
+{
+    if (!::WaitNamedPipeW(kCliPipe.c_str(), 600))
+        return false;
+    HANDLE pipe = ::CreateFileW(kCliPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        OPEN_EXISTING, 0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE)
+        return false;
+    // One JSON line, newline included: the server reads until it has a line and
+    // treats a payload without one as "still arriving".
+    const QByteArray payload = QByteArrayLiteral("{\"show\":true}\n");
+    DWORD written = 0;
+    const bool sent = ::WriteFile(pipe, payload.constData(),
+        static_cast<DWORD>(payload.size()), &written, nullptr) && written == payload.size();
+    ::CloseHandle(pipe);
+    return sent;
 }
 
 int runCli(const QStringList& args)
@@ -259,7 +281,7 @@ int runCli(const QStringList& args)
             return 0;
         }
     }
-    cliErr(QStringLiteral("WinShunLite: no resident instance answered\n"));
+    cliErr(QStringLiteral("Sampan: no resident instance answered\n"));
     return 2;
 }
 
@@ -283,7 +305,7 @@ int main(int argc, char** argv)
     }
     // Only --help-like text; everything else is the hotkey's business.
     ProbeApp app(argc, argv);    QCoreApplication::setOrganizationName(QStringLiteral("WinShun"));
-    QCoreApplication::setApplicationName(QStringLiteral("WinShunLite"));
+    QCoreApplication::setApplicationName(QStringLiteral("Sampan"));
     QCoreApplication::setApplicationVersion(QStringLiteral(WINSHUN_VERSION));
 
     // --cli: headless query for other programs; never the resident instance.
@@ -313,11 +335,11 @@ int main(int argc, char** argv)
             return 0;
         } else if (arg == QLatin1String("--help") || arg == QLatin1String("-h")) {
             QCoreApplication::exit(0);
-            std::fputs("WinShunLite - file search\n"
+            std::fputs("飞舟 Sampan - file search\n"
                        "  --show     show the box once, then stay resident\n"
                        "  --hide     stay resident without showing\n"
                        "  --cli      query the resident index, JSON on stdout:\n"
-                       "               WinShunLite --cli <words...> [--content] [--limit N]\n"
+                       "               Sampan --cli <words...> [--content] [--limit N]\n"
                        "  --version  print the version\n", stdout);
             return 0;
         } else if (!arg.startsWith(QLatin1String("-"))) {
@@ -328,8 +350,19 @@ int main(int argc, char** argv)
     }
 
     const HANDLE instance = singleInstance();
-    if (instance == reinterpret_cast<HANDLE>(-1))
-        return 0; // already running
+    if (instance == reinterpret_cast<HANDLE>(-1)) {
+        // Already resident: a second launch is a launcher, not a no-op.
+        // The pipe first — it crosses integrity levels, so it also reaches an
+        // instance started by the logon task (elevated). A posted WM_APP would
+        // be dropped by UIPI in that case; it stays as the fallback for a build
+        // too old to know the show request.
+        ::AllowSetForegroundWindow(ASFW_ANY);
+        if (!askShow()) {
+            if (HWND frame = ::FindWindowW(lite_instance::kFrameClass, nullptr))
+                ::PostMessageW(frame, WM_APP + 1, 1 /* from a launcher */, 0);
+        }
+        return 0;
+    }
     if (!instance)
         return 1;
 

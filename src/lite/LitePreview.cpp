@@ -451,9 +451,9 @@ Content Loader::loadThumb(const Job& job)
             c.note = L"这台机器没有它的预览组件";
         else
             c.note = L"预览组件没打开它";
-        // WINSHUNLITE_PREVIEW_DEBUG: put the code on screen instead of guessing.
+        // SAMPAN_PREVIEW_DEBUG: put the code on screen instead of guessing.
         wchar_t dbg[8] {};
-        if (::GetEnvironmentVariableW(L"WINSHUNLITE_PREVIEW_DEBUG", dbg, 8) > 0) {
+        if (::GetEnvironmentVariableW(L"SAMPAN_PREVIEW_DEBUG", dbg, 8) > 0) {
             wchar_t buf[96] {};
             ::swprintf_s(buf, L"缩略图失败 0x%08X", static_cast<unsigned>(hr));
             c.note = buf;

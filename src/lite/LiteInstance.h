@@ -7,7 +7,7 @@
 // both unscoped, so an installed copy and a build in progress would fight over
 // the hotkey, the pipe and the single-instance lock.
 //
-// WINSHUNLITE_INSTANCE=<tag> appends ".tag" to both names, which lets a
+// SAMPAN_INSTANCE=<tag> appends ".tag" to both names, which lets a
 // development build run beside the installed one. Unset (the default) is
 // byte-for-byte the old names.
 
@@ -23,7 +23,7 @@ inline const std::wstring& tag()
         // is warning-free otherwise.
         char* raw = nullptr;
         size_t len = 0;
-        if (_dupenv_s(&raw, &len, "WINSHUNLITE_INSTANCE") != 0 || !raw)
+        if (_dupenv_s(&raw, &len, "SAMPAN_INSTANCE") != 0 || !raw)
             return std::wstring();
         std::wstring out;
         for (const char* p = raw; *p && out.size() < 32; ++p) {
@@ -43,12 +43,15 @@ inline const std::wstring& tag()
 
 inline std::wstring mutexName()
 {
-    return L"WinShunLite" + tag() + L".SingleInstance.v1";
+    return L"Sampan" + tag() + L".SingleInstance.v1";
 }
+
+// The frame window's class, shared so a second launch can find it.
+inline constexpr wchar_t kFrameClass[] = L"SampanFrame";
 
 inline std::wstring pipeName()
 {
-    return L"\\\\.\\pipe\\WinShunLite" + tag();
+    return L"\\\\.\\pipe\\Sampan" + tag();
 }
 
 } // namespace lite_instance

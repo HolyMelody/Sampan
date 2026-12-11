@@ -10,15 +10,15 @@
 
 namespace {
 
-// WINSHUNLITE_HOME relocates everything (data, index, settings), for a
+// SAMPAN_HOME relocates everything (data, index, settings), for a
 // portable copy or a test profile.
 QString liteDir()
 {
-    if (const char* home = std::getenv("WINSHUNLITE_HOME"); home && *home)
+    if (const char* home = std::getenv("SAMPAN_HOME"); home && *home)
         return QDir::fromNativeSeparators(QString::fromLocal8Bit(home));
     QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (dir.isEmpty())
-        dir = QDir::tempPath() + QStringLiteral("/WinShunLite");
+        dir = QDir::tempPath() + QStringLiteral("/Sampan");
     return dir;
 }
 

@@ -4077,6 +4077,15 @@ void IndexService::saveInBackground()
 {
     if (state() != State::Ready)
         return;
+    // Nothing within the first minute of uptime. Boot already walks every
+    // folder, which marks the index dirty, and that dirty mark used to turn
+    // into a full 27 MB rewrite of a snapshot that had only just been read —
+    // a write competing with the first searches for the disk and the index
+    // lock. There is nothing to lose by waiting: the periodic save asks again
+    // a minute later.
+    static const auto booted = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - booted < 60s)
+        return;
     if (m_pendingSave.valid() && m_pendingSave.wait_for(0s) != std::future_status::ready)
         return;
     const auto since = std::chrono::steady_clock::now() - m_lastSave.load();

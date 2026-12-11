@@ -205,6 +205,19 @@ bool LiteApp::start()
 
     const QString indexDir = m_settings.indexDir();
     QDir().mkpath(indexDir);
+    // A save that was killed mid-write leaves index.bin.<random> behind (QSaveFile
+    // writes beside the target and renames on commit). They are useless — the
+    // snapshot they were replacing is still intact — but a leftover of hundreds
+    // of MB confuses the "what is on disk" accounting, so clear the old ones.
+    {
+        const QDateTime cutoff = QDateTime::currentDateTime().addSecs(-600);
+        const QFileInfoList stale = QDir(indexDir).entryInfoList(
+            {QStringLiteral("index.bin.*"), QStringLiteral("scope.json.*")}, QDir::Files | QDir::Hidden);
+        for (const QFileInfo& f : stale) {
+            if (f.lastModified() < cutoff)
+                QFile::remove(f.absoluteFilePath());
+        }
+    }
 
     IndexService::Options options;
     options.rules = liteRules(m_settings.dataDir(), indexDir);
@@ -414,10 +427,13 @@ void LiteApp::startHangWatchdog()
                 dumped = true;
                 writeHangDump();
             }
-            // Dead for a full minute: the process is a zombie — hotkey, tray
-            // and pipe all ride the dead UI thread. Reborn is better than
-            // waiting for the user to notice and kill it by hand.
-            if (!restarted && ::GetTickCount() - hungSince > 60000) {
+            // Dead for ten seconds: the process is a zombie — hotkey, tray and
+            // pipe all ride the dead UI thread, so nothing the user does can
+            // reach it. Ten is well past a legitimate long block (a cold scan
+            // answering a 1.5 s ping twice), and short enough that the box
+            // comes back while the user is still waiting, not after they have
+            // given up and opened the exe again by hand.
+            if (!restarted && ::GetTickCount() - hungSince > 10000) {
                 restarted = true;
                 restartSelf();
             }
@@ -427,7 +443,7 @@ void LiteApp::startHangWatchdog()
 
 void LiteApp::writeHangDump()
 {
-    const QString path = QDir::tempPath() + QStringLiteral("/winshunlite_hang_%1.dmp")
+    const QString path = QDir::tempPath() + QStringLiteral("/SAMPAN_hang_%1.dmp")
         .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
     const std::wstring wpath = path.toStdWString();
     HANDLE file = ::CreateFileW(wpath.c_str(), GENERIC_WRITE, 0, nullptr,
@@ -1199,7 +1215,7 @@ void LiteApp::deleteSelected()
 
 
 // ---- CLI queries ------------------------------------------------------------
-// WinShunLite --cli talks to the resident instance over a named pipe, so an
+// Sampan --cli talks to the resident instance over a named pipe, so an
 // AI caller gets answers from the already-loaded index instead of paying for
 // a second one. One request at a time; the rest queue, and wait for the index
 // to be Ready. The pipe thread only does IO; the search runs here on the
@@ -1362,6 +1378,19 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     if (!m_cliAlive.load())
         return;
     const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+    // A second launch (double-click on the exe) asks for the box, nothing else.
+    if (obj.value(QStringLiteral("show")).toBool()) {
+        {
+            std::lock_guard lock(ctx->mutex);
+            ctx->response = QByteArrayLiteral("{\"ok\":true,\"shown\":true}\n");
+            ctx->done = true;
+        }
+        ctx->cv.notify_one();
+        openQuery(QString());
+        if (m_window)
+            m_window->noteLauncherSummon();
+        return;
+    }
     CliRequest req;
     req.ctx = ctx;
     req.text = obj.value(QStringLiteral("text")).toString();

@@ -38,9 +38,9 @@
 
 namespace {
 
-constexpr wchar_t kFrameClass[] = L"WinShunLiteFrame";
-constexpr wchar_t kShadowClass[] = L"WinShunLiteShadow";
-constexpr wchar_t kMenuOwnerClass[] = L"WinShunLiteMenuOwner";
+constexpr wchar_t kFrameClass[] = L"SampanFrame";
+constexpr wchar_t kShadowClass[] = L"SampanShadow";
+constexpr wchar_t kMenuOwnerClass[] = L"SampanMenuOwner";
 
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
@@ -74,7 +74,7 @@ constexpr wchar_t kHintText[] =
 // help page is drawn on this colour and blitted with TransparentBlt.
 constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
 
-// A scripted instance (WINSHUNLITE_INSTANCE) is photographed from a script: it is
+// A scripted instance (SAMPAN_INSTANCE) is photographed from a script: it is
 // summoned by a message and never owns the foreground, so the click-away braces
 // would hide it in the middle of a shot — half the screenshots came back black.
 // The exemption only exists when that variable is set; a normal run never sees it.
@@ -82,7 +82,7 @@ bool scriptedInstance()
 {
     static const bool on = [] {
         wchar_t buf[64] {};
-        return ::GetEnvironmentVariableW(L"WINSHUNLITE_INSTANCE", buf, 64) > 0;
+        return ::GetEnvironmentVariableW(L"SAMPAN_INSTANCE", buf, 64) > 0;
     }();
     return on;
 }
@@ -362,19 +362,19 @@ void drawFittedText(HDC dc, const QString& text, const RECT& rc, UINT flags)
     ::DrawTextW(dc, u16(text), len, &clipped, flags);
 }
 
-// Material diagnostics, only when WINSHUNLITE_MATERIAL_DEBUG is set: one
-// appended line per event in %TEMP%\winshunlite_material.log. Verification
+// Material diagnostics, only when SAMPAN_MATERIAL_DEBUG is set: one
+// appended line per event in %TEMP%\SAMPAN_material.log. Verification
 // aid for the real-material path; costs nothing when unset.
 void debugMaterial(const QString& line)
 {
     wchar_t env[8] {};
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_MATERIAL_DEBUG", env, 8) == 0)
+    if (::GetEnvironmentVariableW(L"SAMPAN_MATERIAL_DEBUG", env, 8) == 0)
         return;
     wchar_t temp[MAX_PATH] {};
     const DWORD n = ::GetTempPathW(MAX_PATH, temp);
     if (!n || n >= MAX_PATH)
         return;
-    const QString path = QString::fromWCharArray(temp) + QStringLiteral("winshunlite_material.log");
+    const QString path = QString::fromWCharArray(temp) + QStringLiteral("SAMPAN_material.log");
     const QByteArray utf8 = QDateTime::currentDateTime().toString(Qt::ISODate).toUtf8()
         + " " + line.toUtf8() + "\n";
     if (HANDLE f = ::CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), FILE_APPEND_DATA,
@@ -993,7 +993,7 @@ bool LiteWindow::create()
     if (!RegisterClassExW(&owner) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return false;
 
-    m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"WinShunLite",
+    m_frame = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kFrameClass, L"飞舟",
         WS_POPUP | WS_CLIPCHILDREN, 0, 0, ltheme::kWindowWidth, 460,
         nullptr, nullptr, frame.hInstance, nullptr);    if (!m_frame)
         return false;
@@ -1149,7 +1149,7 @@ static void trayNote(const char* what, long a, long b)
 {
     wchar_t path[MAX_PATH] {};    if (!::GetTempPathW(MAX_PATH, path))
         return;
-    wcscat_s(path, L"winshunlite-tray.log");
+    wcscat_s(path, L"sampan-tray.log");
     FILE* f = nullptr;
     if (_wfopen_s(&f, path, L"a") == 0 && f) {
         SYSTEMTIME st {};
@@ -1199,7 +1199,7 @@ void LiteWindow::showTrayMenu()
     // greyed, not clickable, nothing invented around it.
     ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"我们就这样乘着飞舟遨游");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    ::AppendMenuW(menu, MF_STRING, 2, L"退出 WinShunLite");
+    ::AppendMenuW(menu, MF_STRING, 2, L"退出飞舟");
     POINT pt {};
     ::GetCursorPos(&pt);
     const HWND owner = menuOwner();
@@ -1470,7 +1470,7 @@ void fillShadowAlpha(BYTE* pxls, int sw, int sh, const ShadowShape& s)
 }
 
 // The loop this replaced, kept so the decomposition can prove itself: with
-// WINSHUNLITE_SHADOW_CHECK=1 every rebuild also builds this and compares.
+// SAMPAN_SHADOW_CHECK=1 every rebuild also builds this and compares.
 void fillShadowAlphaReference(BYTE* pxls, int sw, int sh, const ShadowShape& s)
 {
     for (int y = 0; y < sh; ++y) {
@@ -1534,7 +1534,7 @@ void LiteWindow::updateShadow()
     const ShadowShape shape = shadowShape(w, h, margin, offset,
         static_cast<float>(px(ltheme::kCornerRadius, m_dpi)));
     fillShadowAlpha(pxls, sw, sh, shape);
-    if (lprobe::flag(L"WINSHUNLITE_SHADOW_CHECK")) {
+    if (lprobe::flag(L"SAMPAN_SHADOW_CHECK")) {
         std::vector<BYTE> reference(static_cast<size_t>(sw) * sh * 4);
         fillShadowAlphaReference(reference.data(), sw, sh, shape);
         int wrong = 0;
@@ -1637,6 +1637,13 @@ void LiteWindow::show(const QString& query)
     // for on every summon — the newest files are not the same as last time.
     if (onShown)
         onShown();
+}
+
+void LiteWindow::noteLauncherSummon()
+{
+    // Double-clicking the exe lands a press outside the box; the click-away
+    // belt would take that as 'the user moved on' and hide it before it settles.
+    m_launcherGrace = ::GetTickCount();
 }
 
 void LiteWindow::hide() noexcept
@@ -3070,10 +3077,10 @@ void LiteWindow::sampleBackdrop()
         return; // a visible box would photograph itself
 
     wchar_t env[16] {};
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
+    if (::GetEnvironmentVariableW(L"SAMPAN_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
         return; // material off: keep the solid #F5F5F7
     int veil = 72; // 0 = raw backdrop, 100 = flat white
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
+    if (::GetEnvironmentVariableW(L"SAMPAN_GLASS_VEIL", env, 16) > 0)
         veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
 
     bakeQuarterBackdrop(grabQuarterBackdrop(), veil);
@@ -3085,9 +3092,9 @@ litebackdrop::Tier LiteWindow::resolveMaterialWant()
 {
     if (m_materialBanned || m_backdropMode == 2)
         return litebackdrop::Tier::None;
-    // WINSHUNLITE_GLASS=0 stays the dev escape hatch: no material at all.
+    // SAMPAN_GLASS=0 stays the dev escape hatch: no material at all.
     wchar_t env[16] {};
-    if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
+    if (::GetEnvironmentVariableW(L"SAMPAN_GLASS", env, 16) > 0 && std::wcscmp(env, L"0") == 0)
         return litebackdrop::Tier::None;
     if (m_backdropMode == 1)
         return litebackdrop::Tier::None; // 磨砂: the baked capture only
@@ -3235,7 +3242,7 @@ void LiteWindow::runMaterialCheck()
         if (m_checkBackdrop.ok) {
             wchar_t env[16] {};
             int veil = 72;
-            if (::GetEnvironmentVariableW(L"WINSHUNLITE_GLASS_VEIL", env, 16) > 0)
+            if (::GetEnvironmentVariableW(L"SAMPAN_GLASS_VEIL", env, 16) > 0)
                 veil = std::clamp(static_cast<int>(std::wcstol(env, nullptr, 10)), 0, 100);
             bakeQuarterBackdrop(m_checkBackdrop, veil);
         }
@@ -4179,7 +4186,7 @@ void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
         } lines[3] = {
             {L"索引", m_settingsIndexDir, g.openIndex, true},
             {L"数据", m_settingsDataDir, g.openData, true},
-            {L"版本", QStringLiteral("WinShunLite %1 · 上游 WinShun · MIT")
+            {L"版本", QStringLiteral("飞舟 Sampan %1 · 上游 WinShun · MIT")
                     .arg(QStringLiteral(WINSHUN_VERSION)),
                 RECT {}, false},
         };
@@ -5570,6 +5577,11 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             const bool down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
                 || (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
                 || (::GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+            // A launcher summon (double-click on the exe) arrives in the middle
+            // of a click that landed outside the box; without this the assembly
+            // would hide itself before it finished appearing.
+            const bool launcherGrace = self->m_launcherGrace
+                && ::GetTickCount() - self->m_launcherGrace < 700;
             if (down && !self->m_clickDown) {
                 self->m_clickDown = true;
                 POINT pt {};
@@ -5579,7 +5591,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 // A press on one of our own windows is not "outside": the row
                 // menu is a popup of this process, and closing the box on the
                 // click that picks a menu item would eat the choice.
-                if (!::PtInRect(&wr, pt) && !windowIsOurs(::WindowFromPoint(pt))) {
+                if (!launcherGrace && !::PtInRect(&wr, pt)
+                    && !windowIsOurs(::WindowFromPoint(pt))) {
                     self->hide();
                     return 0;
                 }
@@ -5599,7 +5612,7 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 // menu is a separate window of this process, and treating it as
                 // "the user moved on" closed the box the moment the menu opened.
                 self->m_everActive = true;
-            } else if (!scriptedInstance() && (self->m_everActive
+            } else if (!scriptedInstance() && !launcherGrace && (self->m_everActive
                     || self->m_fgRetries >= kForegroundRetries
                     || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs)) {
                 self->hide();
@@ -5664,8 +5677,14 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case kShowMessage:
         // Summon, never dismiss: the hotkey's job is "give me the box". Hiding
         // is Esc / clicking away, so a press can never look like it did nothing.
-        if (self)
+        // wParam 1 means the summon came from a second launch (a double-click on
+        // the exe): the click that started it counts as "outside", so the
+        // click-away belt gets a moment of mercy.
+        if (self) {
             self->show();
+            if (wp)
+                self->m_launcherGrace = ::GetTickCount();
+        }
         return 0;
     case WM_ACTIVATE:
         // WA_INACTIVE also arrives for a window that was *shown* without ever

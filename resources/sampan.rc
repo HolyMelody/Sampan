@@ -29,9 +29,9 @@ BEGIN
             VALUE "CompanyName", "HolyMelody"
             VALUE "FileDescription", "Win顺 Lite"
             VALUE "FileVersion", WINSHUN_VERSION
-            VALUE "InternalName", "WinShunLite"
-            VALUE "OriginalFilename", "WinShunLite.exe"
-            VALUE "ProductName", "Win顺 Lite · WinShunLite"
+            VALUE "InternalName", "Sampan"
+            VALUE "OriginalFilename", "Sampan.exe"
+            VALUE "ProductName", "飞舟 Sampan"
             VALUE "ProductVersion", WINSHUN_VERSION
             VALUE "LegalCopyright", "MIT · based on LingCore/WinShun"
         END
