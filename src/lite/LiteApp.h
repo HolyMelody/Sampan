@@ -82,6 +82,7 @@ private:
     void reorderByOpenCount(ws::SearchResults& rows) const;
     QStringList historyPaths() const; // 最近打开, newest first
     void revealSelected();   // Explorer, item selected
+    void runAsAdminSelected(); // ShellExecute "runas": one UAC prompt
     void openTerminal();     // cmd in the result's folder
     void deleteSelected();   // to the Recycle Bin, then re-run the query
     void actionFailed(const QString& what, INT_PTR err); // status-bar reason, window stays

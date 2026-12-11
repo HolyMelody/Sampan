@@ -94,6 +94,7 @@ public:
     std::function<void()> onReveal;   // Ctrl+Enter: show in Explorer
     std::function<void()> onTerminal; // Ctrl+T: open containing folder in a terminal
     std::function<void()> onDelete;   // Ctrl+D: delete to the Recycle Bin
+    std::function<void()> onRunAsAdmin; // Ctrl+Shift+Enter / context menu
     std::function<void()> onToggleContent; // F2, Ctrl+E or Tab: content mode
     std::function<void()> onCycleSort; // Ctrl+Tab / Ctrl+S: next sort order
     std::function<void()> onToggleRegex; // Ctrl+R: regex mode on or off
@@ -207,6 +208,12 @@ private:
     void activateSelected();
     void toggleMode();
     void copySelectedPath();
+    // Ctrl+Shift+C: the file itself on the clipboard (CF_HDROP), so a paste in
+    // Explorer, a mail client or a chat window lands a real attachment.
+    void copySelectedFile();
+    // The row's context menu: 打开 / 所在文件夹 / 管理员 / 复制路径 / 复制文件 /
+    // 删除, the same actions the keys reach.
+    void showRowMenu(int row);
     void moveSelection(int delta);
     void selectEdge(bool last);
     void pageSelection(int direction);
@@ -236,6 +243,11 @@ private:
     QList<Row> m_rows;
     int m_selected = -1;
     int m_hover = -1;
+    // A press on a row may still become a drag: the row only leaves the box
+    // once the pointer passes the system drag threshold, not on a click.
+    int m_dragCandidate = -1;
+    POINT m_dragStart {0, 0};
+    void dragSelected();
     int m_scroll = 0; // pixels from the top
     // A wheel notch sets the target and the timer glides m_scroll toward it, the
     // way the help page already scrolls. Jumping a whole notch per message is

@@ -312,6 +312,7 @@ bool LiteApp::start()
         resubmit();
     };
     m_window->onReveal = [this] { revealSelected(); };
+    m_window->onRunAsAdmin = [this] { runAsAdminSelected(); };
     // Summoned with an empty box: list 最近修改 / 最近打开 straight away, as the
     // launcher does. A typed summon brings its own query through onQuery.
     m_window->onShown = [this] {
@@ -1085,6 +1086,41 @@ void LiteApp::revealSelected()
             m_window->setStatus(QStringLiteral("无法定位：路径无效或没有访问权限"));
         } else {
             actionFailed(QStringLiteral("打开应用列表"), rc);
+        }
+    });
+}
+
+// Ctrl+Shift+Enter / the row menu: launch it elevated. ShellExecuteEx's "runas"
+// verb shows the one UAC prompt Windows insists on; a refusal comes back as
+// ERROR_CANCELLED and is reported in the strip instead of closing the box, so
+// nothing looks like it silently failed.
+void LiteApp::runAsAdminSelected()
+{
+    const ws::SearchResult r = m_window ? m_window->selectedResult() : ws::SearchResult {};
+    const QString path = r.path;
+    if (path.isEmpty())
+        return;
+    if (!packagedAppUserModelId(path).isEmpty()) {
+        m_window->setStatus(QStringLiteral("应用商店应用没有单独的提权入口"));
+        return;
+    }
+    runFileOp([path]() -> INT_PTR {
+        const std::wstring exe = QDir::toNativeSeparators(path).toStdWString();
+        SHELLEXECUTEINFOW info {};
+        info.cbSize = sizeof info;
+        info.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_NO_UI;
+        info.lpVerb = L"runas";
+        info.lpFile = exe.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        if (::ShellExecuteExW(&info))
+            return 0;
+        return static_cast<INT_PTR>(::GetLastError());
+    }, [this, path](INT_PTR err) {
+        if (err == 0) {
+            noteOpened(path);
+            m_window->hide();
+        } else {
+            actionFailed(QStringLiteral("以管理员身份运行"), err);
         }
     });
 }

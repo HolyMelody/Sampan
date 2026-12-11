@@ -11,6 +11,7 @@
 #include <objbase.h>
 
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,7 @@
 
 #include <QByteArray>
 #include <QDateTime>
+#include <QDir>
 #include <QStringList>
 
 namespace {
@@ -78,6 +80,19 @@ void setRawMouseSink(HWND hwnd, bool on)
     rid.dwFlags = on ? RIDEV_INPUTSINK : RIDEV_REMOVE;
     rid.hwndTarget = on ? hwnd : nullptr;
     ::RegisterRawInputDevices(&rid, 1, sizeof rid);
+}
+
+// Any window of this process: the box, its shadow, and the popup menus it opens.
+// The click-away rules must count those as "inside" — a menu is a window of its
+// own, so a press on a menu item is geometrically outside the frame and used to
+// close the box on the very click that chose something.
+bool windowIsOurs(HWND w)
+{
+    if (!w)
+        return false;
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(w, &pid);
+    return pid == ::GetCurrentProcessId();
 }
 
 // Metrics and colors come from LiteTheme.h (namespace ltheme): the Apple-style
@@ -220,8 +235,13 @@ std::vector<HelpSection> helpSections()
         sections.push_back({L"打开与操作", {
             {L"Enter", L"打开文件 · 运行程序"},
             {L"双击", L"打开这一行，同 Enter"},
+            {L"Alt+1 … 9", L"直接打开第几行（Ctrl+数字归类型条）"},
             {L"Ctrl+Enter", L"在文件夹中显示"},
+            {L"Ctrl+Shift+Enter", L"以管理员身份运行（会弹一次 UAC）"},
             {L"Ctrl+C", L"复制选中项的完整路径"},
+            {L"Ctrl+Shift+C", L"复制文件本身，粘到别的程序即落地"},
+            {L"按住拖出去", L"拖到资源管理器、微信、邮件里就是复制/移动那个文件"},
+            {L"右键这一行", L"打开 · 所在文件夹 · 管理员 · 复制路径 · 复制文件 · 删除"},
             {L"Ctrl+T", L"在所在文件夹打开终端"},
             {L"Ctrl+D", L"移入回收站（需确认）"},
         }});
@@ -1733,9 +1753,121 @@ void LiteWindow::copySelectedPath()
     ::CloseClipboard();
 }
 
-void LiteWindow::moveSelection(int delta)
+// The file itself, not its path: a DROPFILES block with one wide path, which
+// Explorer pastes as a copy, mail clients as an attachment and chat windows as
+// a file. Same clipboard slot a drag writes, so Ctrl+V after a drag-to-nowhere
+// still works.
+void LiteWindow::copySelectedFile()
 {
-    if (m_rows.isEmpty())
+    if (m_selected < 0 || m_selected >= m_rows.size())
+        return;
+    const QString path = m_rows.at(m_selected).result.path;
+    if (path.isEmpty())
+        return;
+    const std::wstring wpath = QDir::toNativeSeparators(path).toStdWString();
+    const SIZE_T bytes = sizeof(DROPFILES) + (wpath.size() + 2) * sizeof(wchar_t);
+    if (!::OpenClipboard(m_frame))
+        return;
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (mem) {
+        if (auto* drop = static_cast<DROPFILES*>(::GlobalLock(mem))) {
+            drop->pFiles = sizeof(DROPFILES);
+            drop->fWide = TRUE;
+            wchar_t* list = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(drop)
+                + sizeof(DROPFILES));
+            std::memcpy(list, wpath.c_str(), wpath.size() * sizeof(wchar_t));
+            list[wpath.size()] = L'\0';
+            list[wpath.size() + 1] = L'\0'; // double-terminated, as CF_HDROP wants
+            ::GlobalUnlock(mem);
+            ::EmptyClipboard();
+            if (!::SetClipboardData(CF_HDROP, mem))
+                ::GlobalFree(mem);
+        } else {
+            ::GlobalFree(mem);
+        }
+    }
+    ::CloseClipboard();
+    setStatus(QStringLiteral("已复制文件"));
+}
+
+// The row's right-click menu. Items carry the numbers the keys already use, so
+// the menu is a second way to the same actions, never a third behaviour.
+void LiteWindow::showRowMenu(int row)
+{
+    if (row < 0 || row >= m_rows.size() || !m_frame)
+        return;
+    const Row& r = m_rows.at(row);
+    const QString path = r.result.path;
+    if (path.isEmpty())
+        return;
+
+    HMENU menu = ::CreatePopupMenu();
+    if (!menu)
+        return;
+    ::AppendMenuW(menu, MF_STRING, 1, L"打开");
+    ::AppendMenuW(menu, MF_STRING, 2, L"打开所在文件夹");
+    ::AppendMenuW(menu, MF_STRING, 3, L"以管理员身份运行");
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING, 4, L"复制路径");
+    ::AppendMenuW(menu, MF_STRING, 5, L"复制文件");
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING, 6, L"删除（回收站）");
+
+    POINT pt {};
+    ::GetCursorPos(&pt);
+    ::SetForegroundWindow(m_frame); // a popup needs an active owner or it hangs
+    const int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        pt.x, pt.y, 0, m_frame, nullptr);
+    ::DestroyMenu(menu);
+    if (cmd <= 0)
+        return;
+    switch (cmd) {
+    case 1: activateSelected(); break;
+    case 2: if (onReveal) onReveal(); break;
+    case 3: if (onRunAsAdmin) onRunAsAdmin(); break;
+    case 4: copySelectedPath(); break;
+    case 5: copySelectedFile(); break;
+    case 6: armDelete(); break;
+    }
+}
+
+// Leaving the box with the file held down: the shell builds the data object, so
+// the drop target gets exactly what Explorer would hand it (a copy, a move, a
+// shortcut — the target decides).
+void LiteWindow::dragSelected()
+{
+    if (m_selected < 0 || m_selected >= m_rows.size() || !m_frame)
+        return;
+    const QString path = m_rows.at(m_selected).result.path;
+    if (path.isEmpty())
+        return;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(::SHParseDisplayName(QDir::toNativeSeparators(path).toStdWString().c_str(),
+            nullptr, &pidl, 0, nullptr))
+        || !pidl)
+        return;
+    IShellFolder* folder = nullptr;
+    PCUITEMID_CHILD child = nullptr;
+    IDataObject* data = nullptr;
+    if (SUCCEEDED(::SHBindToParent(pidl, IID_IShellFolder, reinterpret_cast<void**>(&folder), &child))
+        && folder) {
+        folder->GetUIObjectOf(m_frame, 1, &child, IID_IDataObject, nullptr,
+            reinterpret_cast<void**>(&data));
+        folder->Release();
+    }
+    ::CoTaskMemFree(pidl);
+    if (!data)
+        return;
+    if (lprobe::on())
+        lprobe::line("drag.start", 0, 0, false); // the gesture reached the shell
+    DWORD effect = 0;
+    ::SHDoDragDrop(m_frame, data, nullptr,
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effect);
+    data->Release();
+}
+
+void LiteWindow::moveSelection(int delta)
+{    if (m_rows.isEmpty())
         return;
     const int oldSel = m_selected;
     if (m_selected < 0)
@@ -3890,8 +4022,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case VK_END: self->selectEdge(true); return 0;
         case VK_RETURN:
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
-                if (self->onReveal)
+                // Ctrl+Shift+Enter runs it elevated; Ctrl+Enter reveals it.
+                if (::GetKeyState(VK_SHIFT) & 0x8000) {
+                    if (self->onRunAsAdmin)
+                        self->onRunAsAdmin();
+                } else if (self->onReveal) {
                     self->onReveal();
+                }
             } else {
                 self->activateSelected();
             }
@@ -3948,9 +4085,13 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             break;
         case 'C':
             // With a selection the field already copied the text; reaching here
-            // means "caret only", which copies the highlighted path instead.
+            // means "caret only". Ctrl+Shift+C puts the file itself on the
+            // clipboard (what Explorer's 复制 does), plain Ctrl+C the path.
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
-                self->copySelectedPath();
+                if (::GetKeyState(VK_SHIFT) & 0x8000)
+                    self->copySelectedFile();
+                else
+                    self->copySelectedPath();
                 return 0;
             }
             break;
@@ -3972,6 +4113,26 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 return 0;
             }
             break;
+        }
+        break;
+    }
+    case WM_SYSKEYDOWN: {
+        if (!self)
+            break;
+        // Alt+1..9 opens the nth hit. Ctrl+1..9 are the type strip's, so the
+        // old WinShun reflex — number the hit you want — moves to Alt, where
+        // nothing else lives. Everything else (Alt+F4, Alt+Space, the system
+        // menu) stays Windows' own. lParam bit 29 is the ALT context code, the
+        // same thing WM_SYSKEYDOWN itself is defined by.
+        const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0 || (lp & (1 << 29)) != 0;
+        if (alt && wp >= '1' && wp <= '9') {
+            const int index = static_cast<int>(wp - '1');
+            if (index < self->m_rows.size()) {
+                self->m_selected = index;
+                self->selectionChanged();
+                self->activateSelected();
+            }
+            return 0;
         }
         break;
     }
@@ -4033,6 +4194,18 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             break;
         const int x = GET_X_LPARAM(lp);
         const int y = GET_Y_LPARAM(lp);
+        // A press on a row that has travelled past the system drag threshold
+        // becomes a drag of that file; until then it is still just a click.
+        if (self->m_dragCandidate >= 0 && ::GetCapture() == hwnd) {
+            const int dx = std::abs(x - self->m_dragStart.x);
+            const int dy = std::abs(y - self->m_dragStart.y);
+            if (dx > ::GetSystemMetrics(SM_CXDRAG) || dy > ::GetSystemMetrics(SM_CYDRAG)) {
+                self->m_dragCandidate = -1;
+                ::ReleaseCapture();
+                self->dragSelected();
+                return 0;
+            }
+        }
         if (::GetCapture() == hwnd)
             self->m_input.onMouseMove(x); // drag-select inside the card
         // Hover on the footer's chips and in the 更多 menu: a fill, not a
@@ -4161,13 +4334,40 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             self->invalidateResultsRegion();
         }
         ::SetCapture(hwnd);
+        self->m_dragCandidate = row;
+        self->m_dragStart = POINT {x, y};
         TRACKMOUSEEVENT tme {sizeof tme, TME_LEAVE, hwnd, 0};
         ::TrackMouseEvent(&tme);
         return 0;
     }
+    case WM_RBUTTONUP: {
+        if (!self)
+            break;
+        const int y = GET_Y_LPARAM(lp);
+        if (self->m_helpMode)
+            break;
+        const int row = self->rowAt(y - self->m_resultsRect.top);
+        if (row < 0)
+            break;
+        if (row != self->m_selected) {
+            const int oldSel = self->m_selected;
+            self->m_selected = row;
+            self->m_scrollChanged = false;
+            self->ensureVisible(row);
+            if (self->m_scrollChanged)
+                self->invalidateResultsRegion();
+            else
+                self->invalidateRowRange(std::min(oldSel, row), std::max(oldSel, row));
+            self->selectionChanged();
+        }
+        self->showRowMenu(row);
+        return 0;
+    }
     case WM_LBUTTONUP:
-        if (self)
+        if (self) {
             self->m_input.onMouseUp();
+            self->m_dragCandidate = -1; // a press that ended without travelling is a click
+        }
         if (::GetCapture() == hwnd)
             ::ReleaseCapture();
         return 0;
@@ -4259,7 +4459,10 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 ::GetCursorPos(&pt);
                 RECT wr {};
                 ::GetWindowRect(hwnd, &wr);
-                if (!::PtInRect(&wr, pt)) {
+                // A press on one of our own windows is not "outside": the row
+                // menu is a popup of this process, and closing the box on the
+                // click that picks a menu item would eat the choice.
+                if (!::PtInRect(&wr, pt) && !windowIsOurs(::WindowFromPoint(pt))) {
                     self->hide();
                     return 0;
                 }
@@ -4274,6 +4477,11 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             const HWND fg = ::GetForegroundWindow();
             if (fg == hwnd || (self->m_shadow && fg == self->m_shadow)) {
                 self->m_everActive = true; // we do own the foreground
+            } else if (windowIsOurs(fg)) {
+                // Our own popup menu holding the foreground is still us: the
+                // menu is a separate window of this process, and treating it as
+                // "the user moved on" closed the box the moment the menu opened.
+                self->m_everActive = true;
             } else if (self->m_everActive || self->m_fgRetries >= kForegroundRetries
                 || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs) {
                 self->hide();
