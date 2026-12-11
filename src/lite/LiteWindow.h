@@ -87,6 +87,16 @@ public:
     // The app owns persistence; the window only applies it.
     void setBackdropMode(int mode);
     int backdropMode() const { return m_backdropMode; }
+    // Alt+P 的开关 (the settings page's second switch). Off: the key does
+    // nothing and an open card closes. The app owns persistence.
+    void setPreviewEnabled(bool on);
+    bool previewEnabled() const noexcept { return m_previewEnabled; }
+    // Where the index and the data live, for the settings page's 存放位置 card.
+    // Read-only: the page shows them and opens the folder, nothing else.
+    void setSettingsInfo(const QString& dataDir, const QString& indexDir);
+    // Ctrl+, (and the tray menu's 设置…): the settings page replaces the list,
+    // the rows stay behind it, Esc comes back to them.
+    void showSettings();
     // The highlighted row's result (empty path when nothing is selected).
     ws::SearchResult selectedResult() const;
 
@@ -115,6 +125,7 @@ public:
     std::function<void()> onShown; // the box just came up: the start list is due
     std::function<void()> onQuit; // tray menu "退出"
     std::function<void(int)> onBackdropMode; // tray menu picked a material mode
+    std::function<void(bool)> onPreviewEnabled; // the settings page's 预览 switch
 
 private:
     struct Row {
@@ -202,6 +213,20 @@ private:
     void releaseHelpPage();
     int helpMaxScroll() const; // logical px the help page overflows by
     void scrollHelp(int dy);
+    // Ctrl+,: the settings page, drawn in the list's rect like the help page
+    // and baked for the same reason (it is a page, not a list).
+    void closeSettings();
+    void paintSettings(HDC dc);
+    void drawSettingsCards(HDC dc, int originX, int originY);
+    void buildSettingsPage();
+    void releaseSettingsPage();
+    int settingsContentHeight() const;
+    // A click on the page: 0..2 a material, 3 the preview switch, 4/5 open
+    // index / data folder. -1 nothing.
+    int settingsHitAt(int x, int y) const;
+    void settingsClickAt(int x, int y);
+    void applyBackdropModeLive(int mode); // switch material without a capture
+    QString materialEffectText() const;   // the line under the chips
     // Alt+P: the preview card over the right of the list. It follows the
     // selection, so the arrow keys walk files with the card open.
     void togglePreview();
@@ -323,6 +348,22 @@ private:
     // Click-away: the mouse button is sampled every frame, so a press that lands
     // outside the frame closes it at once — regardless of who owns the foreground.
     bool m_clickDown = false;
+    // Settings page (Ctrl+,). The rows stay behind it: closing the page is a
+    // repaint, not a new search.
+    bool m_settingsMode = false;
+    bool m_previewEnabled = true;
+    QString m_settingsDataDir;
+    QString m_settingsIndexDir;
+    QString m_statusBeforeSettings;
+    RECT m_setChips[3] {};   // 自动 / 磨砂 / 关闭
+    RECT m_setSwitch {};     // the 预览 switch
+    RECT m_setOpenIndex {};  // 打开 the index folder
+    RECT m_setOpenData {};
+    HDC m_settingsPageDc = nullptr; // the baked page, keyed like the help one
+    HBITMAP m_settingsPageBmp = nullptr;
+    HGDIOBJ m_settingsPageOld = nullptr;
+    int m_settingsPageW = 0, m_settingsPageH = 0;
+    UINT m_settingsPageDpi = 0;
     int m_hotkeyId = 0;
     UINT m_hotkeyMods = 0;
     UINT m_hotkeyVk = 0;

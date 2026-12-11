@@ -68,6 +68,16 @@ void LiteSettings::setBackdropMode(int mode)
     m_settings.setValue(QStringLiteral("Window/BackdropMode"), std::clamp(mode, 0, 2));
 }
 
+bool LiteSettings::previewEnabled() const
+{
+    return m_settings.value(QStringLiteral("Window/Preview"), true).toBool();
+}
+
+void LiteSettings::setPreviewEnabled(bool on)
+{
+    m_settings.setValue(QStringLiteral("Window/Preview"), on);
+}
+
 int LiteSettings::scope() const
 {
     return static_cast<int>(std::clamp<qlonglong>(

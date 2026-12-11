@@ -327,6 +327,11 @@ bool LiteApp::start()
     m_window->setHotkey(m_settings.hotkey());
     m_window->setBackdropMode(m_settings.backdropMode());
     m_window->onBackdropMode = [this](int mode) { m_settings.setBackdropMode(mode); };
+    // The settings page's 预览 switch and the two folders it shows. The page is
+    // read-only about the index: it opens the folder, it does not move it.
+    m_window->setPreviewEnabled(m_settings.previewEnabled());
+    m_window->onPreviewEnabled = [this](bool on) { m_settings.setPreviewEnabled(on); };
+    m_window->setSettingsInfo(m_settings.dataDir(), m_settings.indexDir());
     m_window->setModeBadge({});
     // Saved scope, start list and the paths opened before: the tabs and the
     // chips show them from the first summon. The counts (for 打开最多) live in

@@ -25,6 +25,10 @@ public:
     int backdropMode() const;
     void setBackdropMode(int mode);
 
+    // Alt+P 预览面板的开关 (设置页 Ctrl+, 写)。关掉后 Alt+P 不响应。
+    bool previewEnabled() const;
+    void setPreviewEnabled(bool on);
+
     // 范围标签: 0 全部 / 1 文件 / 2 内容 (the tabs at the right of the query row).
     int scope() const;
     void setScope(int tab);

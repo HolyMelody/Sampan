@@ -53,6 +53,11 @@ constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
 constexpr UINT kPreviewMessage = WM_APP + 4; // the preview loader has an answer
+// Ctrl+, opens the settings page. The chord is read through GetKeyState, which
+// only sees hardware input, so the same action is also reachable as a message:
+// the tray menu posts it, and a screenshot script can drive the page without
+// injecting keys into whatever window happens to be in front.
+constexpr UINT kToggleSettingsMessage = WM_APP + 9;
 constexpr UINT kDebounceMs = 80;
 constexpr UINT kCaretBlinkMs = 530; // half of the ~1.06 s system blink cycle
 constexpr UINT kOutsidePollMs = 16;  // click-away: one tick per frame while shown
@@ -66,6 +71,19 @@ constexpr wchar_t kHintText[] =
 // Text and shapes cannot express "leave this pixel alone" in GDI, so the cached
 // help page is drawn on this colour and blitted with TransparentBlt.
 constexpr COLORREF kHelpPageKey = RGB(255, 0, 255);
+
+// A scripted instance (WINSHUNLITE_INSTANCE) is photographed from a script: it is
+// summoned by a message and never owns the foreground, so the click-away braces
+// would hide it in the middle of a shot — half the screenshots came back black.
+// The exemption only exists when that variable is set; a normal run never sees it.
+bool scriptedInstance()
+{
+    static const bool on = [] {
+        wchar_t buf[64] {};
+        return ::GetEnvironmentVariableW(L"WINSHUNLITE_INSTANCE", buf, 64) > 0;
+    }();
+    return on;
+}
 
 // Mouse sink for the click-away rule: register the frame for raw mouse input
 // while the box is on screen, so every button press reaches us as WM_INPUT
@@ -240,6 +258,7 @@ std::vector<HelpSection> helpSections()
             {L"滚轮", L"指针在预览卡上时翻预览，不翻列表"},
             {L"文字 · 图片", L"自己解，最多读 192 KB / 按面板尺寸解码"},
             {L"Office · PDF · 视频", L"用这台机器装的预览组件取缩略图，没有就退信息卡"},
+            {L"Ctrl+,, 预览开关", L"设置页里可以关掉，关掉后 Alt+P 不响应"},
         }});
         sections.push_back({L"打开与操作", {
             {L"Enter", L"打开文件 · 运行程序"},
@@ -266,7 +285,8 @@ std::vector<HelpSection> helpSections()
             {L"Ctrl+F9", L"从任何地方呼出"},
             {L"点窗外", L"收起窗口"},
             {L"托盘图标", L"单击呼出 · 右键菜单"},
-            {L"窗口材质", L"托盘右键：自动 / 磨砂 / 关闭"},
+            {L"Ctrl+,", L"设置页：窗口材质 · 预览开关 · 索引与数据位置"},
+            {L"窗口材质", L"设置页或托盘右键：自动 / 磨砂 / 关闭"},
             {L"状态条 ⓘ", L"打开本帮助页，不用敲问号"},
             {L"状态条扫帚", L"清空「最近打开」的历史"},
         }});
@@ -907,6 +927,8 @@ LiteWindow::~LiteWindow()
     m_previewLines.clear();
     releaseBackdrop();
     releaseVeilBrush();
+    releaseHelpPage();
+    releaseSettingsPage();
     if (m_kbHook) {
         ::UnhookWindowsHookEx(m_kbHook);
         g_doubleTapTarget = nullptr;
@@ -1070,6 +1092,7 @@ void LiteWindow::showTrayMenu()
     if (!menu)
         return;
     ::AppendMenuW(menu, MF_STRING, 1, L"显示搜索框");
+    ::AppendMenuW(menu, MF_STRING, 3, L"设置…");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // 窗口材质: 自动 = DWM 真材质优先、抓屏兜底; 磨砂 = 只用抓屏材质;
     // 关闭 = 纯色 #F5F5F7。当前项打勾。
@@ -1093,6 +1116,11 @@ void LiteWindow::showTrayMenu()
     ::PostMessageW(m_frame, WM_NULL, 0, 0);
     if (cmd == 1) {
         show();
+    } else if (cmd == 3) {
+        // The page lives in the list's rect, so the box has to be up first;
+        // show() asks for the start list, which lands behind the page.
+        show();
+        showSettings();
     } else if (cmd >= 10 && cmd <= 12) {
         const int mode = cmd - 10;
         if (mode != m_backdropMode) {
@@ -1210,7 +1238,9 @@ void LiteWindow::fitWindowHeight()
     const int maxResults = std::max(1, px(ltheme::kWindowMaxHeight, m_dpi) - chrome);
     const int minResults = px(140, m_dpi); // enough room for the empty-state hint
     int content = 0;
-    if (m_helpMode) {
+    if (m_settingsMode) {
+        content = settingsContentHeight();
+    } else if (m_helpMode) {
         content = helpContentHeight(m_dpi);
     } else {
         for (const Row& r : m_rows) {
@@ -1231,14 +1261,20 @@ void LiteWindow::fitWindowHeight()
     // or vanish entirely, which changes what the strip is for).
     const int oneRow = px(ltheme::kRowHeight, m_dpi);
     const bool edge = (m_rows.isEmpty()) != (current <= chrome + minResults + oneRow);
+    // The settings page is a fixed-size form: it must land at its own height
+    // on the first frame, not one row later.
+    if (m_settingsMode) {
+        if (h != current)
+            ::SetWindowPos(m_frame, nullptr, wr.left, wr.top, w, h,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        return;
+    }
     if (std::abs(h - current) >= oneRow || (m_rows.isEmpty() && h != current) || edge) {
         if (h != current)
             ::SetWindowPos(m_frame, nullptr, wr.left, wr.top, w, h,
                 SWP_NOZORDER | SWP_NOACTIVATE);
     }
-}
-
-// The soft shadow's alpha, built the way the shape actually decomposes:
+}// The soft shadow's alpha, built the way the shape actually decomposes:
 // a solid interior, four straight bands whose alpha varies along one axis
 // only, and four corner patches — the only pixels that need a distance.
 // It is the same image as the per-pixel loop it replaces, to the byte
@@ -1520,10 +1556,18 @@ void LiteWindow::hide() noexcept
         setRawMouseSink(m_frame, false);
         m_clickDown = false;
         m_helpTarget = m_helpScroll;
+        // A page left open when the box goes away is not a state worth keeping:
+        // the next summon starts on the results (or the start list).
+        if (m_settingsMode) {
+            m_settingsMode = false;
+            m_status = m_statusBeforeSettings;
+            m_statusBeforeSettings.clear();
+        }
         // The back buffer and the baked help page are only worth their memory
         // while the box is on screen; both are rebuilt on the next summon.
         releasePaintSurface();
         releaseHelpPage();
+        releaseSettingsPage();
         m_input.setFocused(false);
         // Trimming the working set pages the whole process out and can take
         // hundreds of milliseconds — not something to do between "the user
@@ -1619,6 +1663,8 @@ void LiteWindow::setStatus(const QString& text)
 {
     if (m_helpMode)
         return; // the help page owns the strip; a late search reply must not steal it
+    if (m_settingsMode)
+        return; // same for the settings page's own line
     m_status = text;
     invalidateStatusStrip();
 }
@@ -1700,6 +1746,10 @@ bool LiteWindow::setHotkey(const QString& spec)
 void LiteWindow::submitQuery()
 {
     const QString q = query();
+    // Typing is a request for results, not for the page: the settings page
+    // steps aside and the usual path (below) takes the text.
+    if (m_settingsMode)
+        closeSettings();
     // '?' (or full-width '？') can never appear in a file name, so a query
     // starting with it unambiguously means "show the help page" — no search
     // is submitted and the engine is never touched.
@@ -2985,6 +3035,27 @@ void LiteWindow::setBackdropMode(int mode)
     refreshMaterial();
 }
 
+void LiteWindow::setPreviewEnabled(bool on)
+{
+    if (m_previewEnabled == on)
+        return;
+    m_previewEnabled = on;
+    if (!on)
+        closePreview();
+}
+
+void LiteWindow::setSettingsInfo(const QString& dataDir, const QString& indexDir)
+{
+    if (m_settingsDataDir == dataDir && m_settingsIndexDir == indexDir)
+        return;
+    m_settingsDataDir = dataDir;
+    m_settingsIndexDir = indexDir;
+    if (m_settingsMode) {
+        releaseSettingsPage(); // the paths changed: the baked page is stale
+        invalidateResultsRegion();
+    }
+}
+
 // Post-show verification, ~120 ms after the material had time to composite.
 // The window is captured through the screen DC — what DWM actually put on
 // the desktop, not what we asked it to draw. Two failure shapes:
@@ -3268,6 +3339,10 @@ void LiteWindow::paintStatus(HDC dc, const RECT& rc)
 
 void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
 {
+    if (m_settingsMode) {
+        paintSettings(dc);
+        return;
+    }
     if (m_helpMode) {
         paintHelp(dc, rc);
         return;
@@ -3755,6 +3830,453 @@ void LiteWindow::scrollHelp(int dy)
         ::KillTimer(m_frame, kScrollTimer);
 }
 
+// ---- settings page (Ctrl+,) -----------------------------------------------
+
+namespace {
+
+// The three cards, in logical px. They are fixed: the page is a form, not a
+// list, so its height never depends on the content.
+constexpr int kSetCard1H = 118; // 窗口材质
+constexpr int kSetCard2H = 104; // 预览
+constexpr int kSetCard3H = 122; // 存放位置
+constexpr int kSetGap = 10;
+
+struct SettingsGeom {
+    RECT cards[3] {};
+    RECT chips[3] {};  // 自动 / 磨砂 / 关闭
+    RECT sw {};        // the 预览 switch
+    RECT openIndex {}; // 打开 the index folder
+    RECT openData {};
+    int pageH = 0;
+};
+
+int settingsPageHeight(UINT dpi)
+{
+    return px(4, dpi) + px(kSetCard1H, dpi) + px(kSetGap, dpi) + px(kSetCard2H, dpi)
+        + px(kSetGap, dpi) + px(kSetCard3H, dpi);
+}
+
+// Every rect the page draws is also a rect it hit-tests, so both come from
+// here: the bake asks for page-local coords, a click passes the list's origin.
+SettingsGeom settingsGeom(HDC dc, UINT dpi, int pageW)
+{
+    SettingsGeom g;
+    const int padX = px(14, dpi);
+    const int hs[3] = {px(kSetCard1H, dpi), px(kSetCard2H, dpi), px(kSetCard3H, dpi)};
+    int y = px(4, dpi);
+    for (int i = 0; i < 3; ++i) {
+        g.cards[i] = RECT {0, y, pageW, y + hs[i]};
+        y += hs[i] + px(kSetGap, dpi);
+    }
+    g.pageH = settingsPageHeight(dpi);
+    // Card 1: three chips, sized by their own text plus the padding the
+    // upstream pills use, so the three read as one segmented control.
+    {
+        const RECT& c = g.cards[0];
+        const wchar_t* names[3] = {L"自动", L"磨砂", L"关闭"};
+        int x = c.left + padX;
+        const int chipH = px(28, dpi);
+        for (int i = 0; i < 3; ++i) {
+            SIZE sz {0, 0};
+            ::GetTextExtentPoint32W(dc, names[i], static_cast<int>(wcslen(names[i])), &sz);
+            const int w = std::max(px(62, dpi), static_cast<int>(sz.cx) + px(28, dpi));
+            g.chips[i] = RECT {x, c.top + px(40, dpi), x + w, c.top + px(40, dpi) + chipH};
+            x += w + px(8, dpi);
+        }
+    }
+    // Card 2: the switch, flush right on its row.
+    {
+        const RECT& c = g.cards[1];
+        const int w = px(44, dpi);
+        const int h = px(24, dpi);
+        g.sw = RECT {c.right - padX - w, c.top + px(42, dpi), c.right - padX,
+            c.top + px(42, dpi) + h};
+    }
+    // Card 3: the two 打开 links, flush right on their rows.
+    {
+        const RECT& c = g.cards[2];
+        const int lw = px(30, dpi);
+        const int lh = px(22, dpi);
+        g.openIndex = RECT {c.right - padX - lw, c.top + px(40, dpi), c.right - padX,
+            c.top + px(40, dpi) + lh};
+        g.openData = RECT {c.right - padX - lw, c.top + px(66, dpi), c.right - padX,
+            c.top + px(66, dpi) + lh};
+    }
+    return g;
+}
+
+void openFolderInShell(const QString& dir)
+{
+    if (dir.isEmpty())
+        return;
+    const std::wstring path = dir.toStdWString();
+    ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+} // namespace
+
+int LiteWindow::settingsContentHeight() const
+{
+    return settingsPageHeight(m_dpi);
+}
+
+QString LiteWindow::materialEffectText() const
+{
+    switch (m_backdropMode) {
+    case 1:
+        return QStringLiteral("抓一次桌面做磨砂：哪台机器都能出效果，换壁纸要重新呼出");
+    case 2:
+        return QStringLiteral("纯色 #F5F5F7：不抓屏、不占位图，老机器最省");
+    default:
+        return QStringLiteral("先试系统实时材质，这台机器不支持就退回抓屏磨砂");
+    }
+}
+
+// Switching the material while the page is up cannot re-capture the desktop:
+// the box itself is standing where the capture would be taken. So the switch
+// records the mode and repaints with what it can paint right now (the real
+// DWM material for 自动, flat for the rest); the next summon runs the full
+// path and bakes a fresh capture, exactly as every summon does.
+void LiteWindow::applyBackdropModeLive(int mode)
+{
+    mode = std::clamp(mode, 0, 2);
+    if (mode == m_backdropMode)
+        return;
+    m_backdropMode = mode;
+    releaseBackdrop();
+    m_materialTier = litebackdrop::Tier::None;
+    ::litebackdrop::apply(m_frame, litebackdrop::Tier::None);
+    if (mode == 0) {
+        const litebackdrop::Tier want = resolveMaterialWant();
+        if (want != litebackdrop::Tier::None) {
+            m_materialTier = ::litebackdrop::apply(m_frame, want);
+            if (m_materialTier != litebackdrop::Tier::None)
+                ensureVeilBrush();
+        }
+    }
+    if (onBackdropMode)
+        onBackdropMode(mode);
+    if (m_frame)
+        ::InvalidateRect(m_frame, nullptr, FALSE);
+}
+
+void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
+{
+    const int pageW = m_resultsRect.right - m_resultsRect.left;
+    const SettingsGeom g = settingsGeom(dc, m_dpi, pageW);
+    const int padX = px(14, m_dpi);
+    ::SetBkMode(dc, TRANSPARENT);
+    HPEN borderPen = ::CreatePen(PS_SOLID, 1, ltheme::kEditBorder);
+    HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
+    HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
+    const int radius = px(10, m_dpi) * 2;
+    const wchar_t* titles[3] = {L"窗口材质", L"预览", L"存放位置"};
+    for (int i = 0; i < 3; ++i) {
+        RECT card = g.cards[i];
+        ::OffsetRect(&card, originX, originY);
+        HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
+        ::RoundRect(dc, card.left, card.top, card.right - 1, card.bottom - 1, radius, radius);
+        ::SelectObject(dc, oldBrush);
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontName);
+        ::SetTextColor(dc, ltheme::kTitle);
+        RECT tr {card.left + padX, card.top + px(12, m_dpi), card.right - padX,
+            card.top + px(38, m_dpi)};
+        ::DrawTextW(dc, titles[i], -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        ::SelectObject(dc, oldFont);
+    }
+    // Card 1: the three chips and one line saying what the chosen one does.
+    {
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        const wchar_t* names[3] = {L"自动", L"磨砂", L"关闭"};
+        for (int i = 0; i < 3; ++i) {
+            RECT r = g.chips[i];
+            ::OffsetRect(&r, originX, originY);
+            const bool on = m_backdropMode == i;
+            HBRUSH fill = ::CreateSolidBrush(on ? ltheme::kRowSelected : ltheme::kEditBg);
+            HGDIOBJ ob = ::SelectObject(dc, fill);
+            HPEN pen = ::CreatePen(PS_SOLID, 1, on ? ltheme::kCaret : ltheme::kEditBorder);
+            HGDIOBJ op = ::SelectObject(dc, pen);
+            const int rr = px(13, m_dpi) * 2;
+            ::RoundRect(dc, r.left, r.top, r.right, r.bottom, rr, rr);
+            ::SelectObject(dc, op);
+            ::DeleteObject(pen);
+            ::SelectObject(dc, ob);
+            ::DeleteObject(fill);
+            ::SetTextColor(dc, on ? ltheme::kCaret : ltheme::kTitle);
+            ::DrawTextW(dc, names[i], -1, &r,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        }
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT e {g.cards[0].left + padX, g.cards[0].top + px(78, m_dpi),
+            g.cards[0].right - padX, g.cards[0].top + px(104, m_dpi)};
+        ::OffsetRect(&e, originX, originY);
+        drawFittedText(dc, materialEffectText(), e,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        ::SelectObject(dc, oldFont);
+    }
+    // Card 2: one switch, its name on the left and its state word beside it.
+    {
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        RECT r = g.sw;
+        ::OffsetRect(&r, originX, originY);
+        HBRUSH fill = ::CreateSolidBrush(m_previewEnabled ? ltheme::kCaret : RGB(0xCE, 0xC9, 0xC9));
+        HGDIOBJ ob = ::SelectObject(dc, fill);
+        HGDIOBJ op = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
+        const int pillH = r.bottom - r.top;
+        ::RoundRect(dc, r.left, r.top, r.right, r.bottom, pillH, pillH);
+        ::SelectObject(dc, op);
+        ::SelectObject(dc, ob);
+        ::DeleteObject(fill);
+        const int pad = px(2, m_dpi);
+        const int d = pillH - pad * 2;
+        const int kx = m_previewEnabled ? (r.right - pad - d) : (r.left + pad);
+        HBRUSH knob = ::CreateSolidBrush(RGB(255, 255, 255));
+        HGDIOBJ ob2 = ::SelectObject(dc, knob);
+        ::Ellipse(dc, kx, r.top + pad, kx + d, r.bottom - pad);
+        ::SelectObject(dc, ob2);
+        ::DeleteObject(knob);
+        ::SetTextColor(dc, m_previewEnabled ? ltheme::kTitle : ltheme::kSub);
+        RECT w {r.left - px(40, m_dpi), r.top, r.left - px(8, m_dpi), r.bottom};
+        ::DrawTextW(dc, m_previewEnabled ? L"开" : L"关", -1, &w,
+            DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        ::SetTextColor(dc, ltheme::kTitle);
+        RECT n {g.cards[1].left + padX, r.top, w.left - px(8, m_dpi), r.bottom};
+        ::DrawTextW(dc, L"Alt+P 预览选中的文件", -1, &n,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        ::SetTextColor(dc, ltheme::kSub);
+        RECT d2 {g.cards[1].left + padX, g.cards[1].top + px(74, m_dpi),
+            g.cards[1].right - padX, g.cards[1].top + px(98, m_dpi)};
+        ::OffsetRect(&d2, originX, originY);
+        drawFittedText(dc,
+            m_previewEnabled ? QStringLiteral("打开后按 Alt+P 出右侧浮层卡片，再按一次关闭")
+                             : QStringLiteral("已关闭：Alt+P 不响应，列表只剩文件名"),
+            d2, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        ::SelectObject(dc, oldFont);
+    }
+    // Card 3: where the index and the data are, read-only, plus the version.
+    {
+        HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
+        const int keyW = px(34, m_dpi);
+        struct Line {
+            const wchar_t* key;
+            QString value;
+            RECT link;
+            bool path; // paths get the middle ellipsis, the version line does not
+        } lines[3] = {
+            {L"索引", m_settingsIndexDir, g.openIndex, true},
+            {L"数据", m_settingsDataDir, g.openData, true},
+            {L"版本", QStringLiteral("WinShunLite %1 · 上游 WinShun · MIT")
+                    .arg(QStringLiteral(WINSHUN_VERSION)),
+                RECT {}, false},
+        };
+        for (int i = 0; i < 3; ++i) {
+            RECT row {g.cards[2].left + padX, g.cards[2].top + px(40 + 26 * i, m_dpi),
+                g.cards[2].right - padX, g.cards[2].top + px(40 + 26 * i, m_dpi) + px(22, m_dpi)};
+            ::OffsetRect(&row, originX, originY);
+            ::SetTextColor(dc, ltheme::kSub);
+            RECT kr {row.left, row.top, row.left + keyW, row.bottom};
+            ::DrawTextW(dc, lines[i].key, -1, &kr,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+            RECT vr {kr.right + px(10, m_dpi), row.top, row.right, row.bottom};
+            if (lines[i].path) {
+                RECT link = lines[i].link;
+                ::OffsetRect(&link, originX, originY);
+                vr.right = link.left - px(10, m_dpi);
+                ::SetTextColor(dc, ltheme::kCaret);
+                ::DrawTextW(dc, L"打开", -1, &link,
+                    DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+            }
+            ::SetTextColor(dc, ltheme::kTitle);
+            if (lines[i].path) {
+                // A path is read from both ends: DT_PATH_ELLIPSIS keeps the
+                // drive and the last folder, which is what identifies it.
+                DrawTextW(dc, u16(lines[i].value), -1, &vr,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_PATH_ELLIPSIS);
+            } else {
+                drawFittedText(dc, lines[i].value, vr,
+                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+            }
+        }
+        ::SelectObject(dc, oldFont);
+    }
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(borderPen);
+    ::DeleteObject(cardBrush);
+}
+
+void LiteWindow::buildSettingsPage()
+{
+    releaseSettingsPage();
+    if (!m_frame)
+        return;
+    RECT area = m_resultsRect;
+    const int w = area.right - area.left;
+    const int h = settingsContentHeight();
+    if (w <= 0 || h <= 0)
+        return;
+    HDC ref = ::GetDC(m_frame);
+    HDC dc = ::CreateCompatibleDC(ref);
+    HBITMAP bmp = ::CreateCompatibleBitmap(ref, w, h);
+    ::ReleaseDC(m_frame, ref);
+    if (!dc || !bmp) {
+        if (dc)
+            ::DeleteDC(dc);
+        if (bmp)
+            ::DeleteObject(bmp);
+        return;
+    }
+    HGDIOBJ old = ::SelectObject(dc, bmp);
+    RECT all {0, 0, w, h};
+    HBRUSH key = ::CreateSolidBrush(kHelpPageKey);
+    ::FillRect(dc, &all, key);
+    ::DeleteObject(key);
+    drawSettingsCards(dc, 0, 0);
+    m_settingsPageDc = dc;
+    m_settingsPageBmp = bmp;
+    m_settingsPageOld = old;
+    m_settingsPageW = w;
+    m_settingsPageH = h;
+    m_settingsPageDpi = m_dpi;
+}
+
+void LiteWindow::releaseSettingsPage()
+{
+    if (m_settingsPageDc) {
+        ::SelectObject(m_settingsPageDc, m_settingsPageOld);
+        ::DeleteObject(m_settingsPageBmp);
+        ::DeleteDC(m_settingsPageDc);
+    }
+    m_settingsPageDc = nullptr;
+    m_settingsPageBmp = nullptr;
+    m_settingsPageOld = nullptr;
+    m_settingsPageW = 0;
+    m_settingsPageH = 0;
+    m_settingsPageDpi = 0;
+}
+
+void LiteWindow::paintSettings(HDC dc)
+{
+    m_surfScroll = -1; // the buffer holds a page, not rows
+    m_scrollShift = false;
+    const RECT area = m_resultsRect;
+    const int viewW = area.right - area.left;
+    const int pageH = settingsContentHeight();
+    if (viewW <= 0 || pageH <= 0)
+        return;
+    if (!m_settingsPageDc || m_settingsPageW != viewW || m_settingsPageH != pageH
+        || m_settingsPageDpi != m_dpi)
+        buildSettingsPage();
+    const int save = ::SaveDC(dc);
+    ::IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+    if (m_settingsPageDc) {
+        // The page sits on its own base, it is not a lens: the gutters between
+        // the cards must read as the window's own surface no matter what the
+        // glass layer happens to hold there. Without the base they showed the
+        // untouched buffer — black gutters on tiers that have no backdrop.
+        RECT base {area.left, area.top, area.right, area.top + pageH};
+        ::FillRect(dc, &base, m_brushBg);
+        ::TransparentBlt(dc, area.left, area.top, viewW, pageH, m_settingsPageDc, 0, 0,
+            viewW, pageH, kHelpPageKey);
+    } else {
+        drawSettingsCards(dc, area.left, area.top); // no cache: draw it
+    }
+    ::RestoreDC(dc, save);
+    // The clickable rects, in client coords: the page never scrolls, so they
+    // are the page's plus the list's origin.
+    const SettingsGeom g = settingsGeom(dc, m_dpi, viewW);
+    for (int i = 0; i < 3; ++i) {
+        m_setChips[i] = g.chips[i];
+        ::OffsetRect(&m_setChips[i], area.left, area.top);
+    }
+    m_setSwitch = g.sw;
+    m_setOpenIndex = g.openIndex;
+    m_setOpenData = g.openData;
+    ::OffsetRect(&m_setSwitch, area.left, area.top);
+    ::OffsetRect(&m_setOpenIndex, area.left, area.top);
+    ::OffsetRect(&m_setOpenData, area.left, area.top);
+}
+
+int LiteWindow::settingsHitAt(int x, int y) const
+{
+    const POINT pt {x, y};
+    for (int i = 0; i < 3; ++i) {
+        if (::PtInRect(&m_setChips[i], pt))
+            return i;
+    }
+    if (::PtInRect(&m_setSwitch, pt))
+        return 3;
+    if (::PtInRect(&m_setOpenIndex, pt))
+        return 4;
+    if (::PtInRect(&m_setOpenData, pt))
+        return 5;
+    return -1;
+}
+
+void LiteWindow::settingsClickAt(int x, int y)
+{
+    const int hit = settingsHitAt(x, y);
+    if (hit < 0)
+        return;
+    if (hit <= 2) {
+        if (hit != m_backdropMode)
+            applyBackdropModeLive(hit);
+    } else if (hit == 3) {
+        m_previewEnabled = !m_previewEnabled;
+        if (!m_previewEnabled)
+            closePreview();
+        if (onPreviewEnabled)
+            onPreviewEnabled(m_previewEnabled);
+    } else if (hit == 4) {
+        openFolderInShell(m_settingsIndexDir);
+        return; // the folder opens instead of the page redrawing
+    } else if (hit == 5) {
+        openFolderInShell(m_settingsDataDir);
+        return;
+    }
+    releaseSettingsPage(); // a value changed: the page is stale now
+    invalidateResultsRegion();
+    invalidateStatusStrip();
+}
+
+void LiteWindow::showSettings()
+{
+    if (m_settingsMode)
+        return;
+    // The '?' page is the other occupant of this rect: drop it, and drop the
+    // '?' so closing the settings does not bring it back.
+    if (m_helpMode) {
+        m_helpMode = false;
+        releaseHelpPage();
+        m_helpScroll = 0;
+        m_helpTarget = 0;
+        m_input.setText(QString(), true);
+    }
+    if (m_previewOpen)
+        closePreview();
+    if (m_menuOpen)
+        closeSortMenu();
+    m_settingsMode = true;
+    m_hover = -1;
+    m_statusBeforeSettings = m_status;
+    m_status = QStringLiteral("设置 · 改了就生效 · Esc 返回结果");
+    invalidateStatusStrip();
+    fitWindowHeight();
+    invalidateResultsRegion();
+}
+
+void LiteWindow::closeSettings()
+{
+    if (!m_settingsMode)
+        return;
+    m_settingsMode = false;
+    releaseSettingsPage();
+    m_status = m_statusBeforeSettings;
+    m_statusBeforeSettings.clear();
+    invalidateStatusStrip();
+    fitWindowHeight(); // the rows were behind the page the whole time
+    invalidateResultsRegion();
+}
+
 // ---- preview card ---------------------------------------------------------
 
 namespace {
@@ -3824,6 +4346,8 @@ void LiteWindow::togglePreview()
         closePreview();
         return;
     }
+    if (!m_previewEnabled)
+        return; // switched off in the settings: the key is simply not there
     if (m_selected < 0 || m_selected >= static_cast<int>(m_rows.size()))
         return; // nothing selected: the key does nothing rather than open an empty card
     m_previewOpen = true;
@@ -4354,6 +4878,15 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         if (self)
             self->applyPreviewResult(static_cast<int>(wp));
         return 0;
+    case kToggleSettingsMessage:
+        // Same toggle as Ctrl+, — one code path, two ways in.
+        if (self) {
+            if (self->m_settingsMode)
+                self->closeSettings();
+            else
+                self->showSettings();
+        }
+        return 0;
     case WM_SETFOCUS:
         if (self) {
             self->m_input.setFocused(true);
@@ -4446,15 +4979,30 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case VK_ESCAPE:
-            // The card closes first; a second Esc closes the box. Closing the
-            // whole window on the first Esc is what makes a preview feel like
-            // it is in the way.
+            // The card closes first, then the settings page, then the box: an
+            // Esc that closes the whole window over a page the user is reading
+            // makes both feel like they are in the way.
             if (self->m_previewOpen) {
                 self->closePreview();
                 return 0;
             }
+            if (self->m_settingsMode) {
+                self->closeSettings();
+                return 0;
+            }
             self->hide();
             return 0;
+        // Ctrl+, : the settings page. The comma is the system's settings
+        // reflex, and the key is free in this box.
+        case VK_OEM_COMMA:
+            if (::GetKeyState(VK_CONTROL) & 0x8000) {
+                if (self->m_settingsMode)
+                    self->closeSettings();
+                else
+                    self->showSettings();
+                return 0;
+            }
+            break;
         case VK_F2: self->toggleMode(); return 0;
         case VK_TAB:
             if (::GetKeyState(VK_CONTROL) & 0x8000) {
@@ -4587,6 +5135,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             self->scrollHelp(-notches * px(72, self->m_dpi));
             return 0;
         }
+        if (self->m_settingsMode)
+            return 0; // the page fits; nothing under it may move
         // Over the card the wheel scrolls the preview, not the list under it.
         if (self->m_previewOpen) {
             POINT over {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -4666,7 +5216,8 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 self->invalidateStatusStrip();
             }
         }
-        const int row = self->previewHolds(x, y) ? -1 : self->rowAt(y - self->m_resultsRect.top);
+        const int row = (self->previewHolds(x, y) || self->m_settingsMode) ? -1
+            : self->rowAt(y - self->m_resultsRect.top);
         if (row != self->m_hover) {
             const int old = self->m_hover;
             self->m_hover = row;
@@ -4693,6 +5244,15 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         // is clickable yet), not to whatever row it covers.
         if (self->previewHolds(x, y))
             return 0;
+        // The settings page takes every press that lands on it; a press in the
+        // query card above it still belongs to the field.
+        if (self->m_settingsMode) {
+            const POINT pt {x, y};
+            if (::PtInRect(&self->m_resultsRect, pt)) {
+                self->settingsClickAt(x, y);
+                return 0;
+            }
+        }
         // An open 更多 menu takes the click first: on a row it chooses, anywhere
         // else it just closes and the click does what it would have done.
         if (self->m_menuOpen) {
@@ -4925,8 +5485,9 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 // menu is a separate window of this process, and treating it as
                 // "the user moved on" closed the box the moment the menu opened.
                 self->m_everActive = true;
-            } else if (self->m_everActive || self->m_fgRetries >= kForegroundRetries
-                || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs) {
+            } else if (!scriptedInstance() && (self->m_everActive
+                    || self->m_fgRetries >= kForegroundRetries
+                    || ::GetTickCount() - self->m_shownTick > kForegroundGraceMs)) {
                 self->hide();
             }
         } else if (wp == kShadowSweepTimer && self) {
