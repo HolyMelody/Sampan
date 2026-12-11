@@ -1048,6 +1048,15 @@ void LiteWindow::createTrayIcon()
     // with an Explorer restart); what we control is that a normal quit deletes
     // its own.
     const HICON icon = appIcon(true);
+    // The box is started by a task with HighestAvailable, so it runs elevated
+    // while Explorer does not. UIPI drops the shell's callback message on the
+    // way in, and the result is indistinguishable from a dead icon: the click
+    // lands in the tray and absolutely nothing happens. Only the two messages
+    // the shell needs are opened up; everything else stays filtered.
+    ::ChangeWindowMessageFilterEx(m_frame, kTrayMessage, MSGFLT_ALLOW, nullptr);
+    static const UINT kTaskbarCreatedMsg = ::RegisterWindowMessageW(L"TaskbarCreated");
+    if (kTaskbarCreatedMsg)
+        ::ChangeWindowMessageFilterEx(m_frame, kTaskbarCreatedMsg, MSGFLT_ALLOW, nullptr);
     m_tray = NOTIFYICONDATAW {};
     m_tray.cbSize = sizeof m_tray;
     m_tray.hWnd = m_frame;
@@ -1055,15 +1064,25 @@ void LiteWindow::createTrayIcon()
     m_tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     m_tray.uCallbackMessage = kTrayMessage;
     m_tray.hIcon = icon;
-    wcscpy_s(m_tray.szTip, L"WinShunLite — Ctrl+F9 呼出");
+    wcscpy_s(m_tray.szTip, L"飞舟 · 载着我到山河中穿行");
     // Same slot re-added (a second create(), a reload): clear it first so the
     // shell replaces rather than appends.
     ::Shell_NotifyIconW(NIM_DELETE, &m_tray);
-    if (::Shell_NotifyIconW(NIM_ADD, &m_tray)) {
+    bool added = ::Shell_NotifyIconW(NIM_ADD, &m_tray) != FALSE;
+    if (!added) {
+        // A stale slot from a killed instance can refuse the add; one more
+        // delete+add is the only thing we can do about it from here.
+        ::Shell_NotifyIconW(NIM_DELETE, &m_tray);
+        added = ::Shell_NotifyIconW(NIM_ADD, &m_tray) != FALSE;
+        lprobe::line("tray.add.retry", 0, added ? 1 : 0, 0);
+    }
+    if (added) {
         // Version 4 hands clicks over as NIN_* and keeps the tooltip alive;
         // without SETVERSION a replaced slot can stay on the old protocol.
         m_tray.uVersion = NOTIFYICON_VERSION_4;
         ::Shell_NotifyIconW(NIM_SETVERSION, &m_tray);
+    } else {
+        lprobe::line("tray.add.fail", 0, static_cast<int>(::GetLastError()), 0);
     }
 }
 
@@ -1103,6 +1122,10 @@ void LiteWindow::showTrayMenu()
     for (const auto& m : kModes)
         ::AppendMenuW(menu, MF_STRING | (m.id - 10 == static_cast<UINT>(m_backdropMode) ? MF_CHECKED : 0),
             m.id, m.label);
+    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    // The line of the song the product is named after, as a fixed label:
+    // greyed, not clickable, nothing invented around it.
+    ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"我们就这样乘着飞舟遨游");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, 2, L"退出 WinShunLite");
     POINT pt {};
@@ -5534,8 +5557,15 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // Version 4 hands the event in lParam as NIN_* (a left click is
             // NIN_SELECT, not WM_LBUTTONUP) — older shells still send the raw
             // mouse message, so both are answered here.
-            if (lp == NIN_SELECT || lp == NIN_KEYSELECT || lp == WM_LBUTTONUP || lp == WM_CONTEXTMENU)
+            //
+            // Left means "give me the box", right means "show me the menu".
+            // Both used to open the menu, which made the most common click on
+            // a tray icon do the least expected thing.
+            if (lp == NIN_SELECT || lp == NIN_KEYSELECT || lp == WM_LBUTTONUP) {
+                self->show();
+            } else if (lp == WM_CONTEXTMENU || lp == WM_RBUTTONUP) {
                 self->showTrayMenu();
+            }
         }
         return 0;
     case WM_HOTKEY:
