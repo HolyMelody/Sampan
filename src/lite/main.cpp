@@ -285,6 +285,21 @@ int runCli(const QStringList& args)
     return 2;
 }
 
+// --status / --quit: the two things a tray icon with a broken context menu
+// cannot answer. Both are one request to the resident instance, which is the
+// only process that knows the index; with no instance running the answer is
+// still a well-formed JSON line, so a caller can always parse it.
+int runControl(const char* request, int timeoutMs)
+{
+    QByteArray response;
+    if (cliExchange(QByteArray(request) + '\n', response, timeoutMs)) {
+        cliOut(response);
+        return 0;
+    }
+    cliOut(QByteArrayLiteral("{\"ok\":false,\"running\":false,\"error\":\"no instance\"}\n"));
+    return 3;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -318,11 +333,23 @@ int main(int argc, char** argv)
         }
     }
 
+    // --status / --quit: answered before anything else, and before the single
+    // instance check — they are requests to the instance that is already there.
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray a(argv[i]);
+        if (a == "--status")
+            return runControl("{\"status\":true}", 3000);
+        if (a == "--quit")
+            return runControl("{\"quit\":true}", 8000);
+    }
+
     QString query;
     // Resident until asked: the box appears on the hotkey (or --show / a query
     // argument), never on its own — otherwise the first hotkey press would just
-    // hide the window that startup opened.
-    bool wantShow = false;
+    // hide the window that startup opened. A launch with no arguments at all is
+    // a double-click, though, and a double-click that shows nothing is
+    // indistinguishable from an exe that does not start: that one shows.
+    bool wantShow = argc <= 1;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("--show"))
@@ -340,6 +367,8 @@ int main(int argc, char** argv)
                        "  --hide     stay resident without showing\n"
                        "  --cli      query the resident index, JSON on stdout:\n"
                        "               Sampan --cli <words...> [--content] [--limit N]\n"
+                       "  --status   is it running? JSON: running, version, entries, ready\n"
+                       "  --quit     end the resident instance\n"
                        "  --version  print the version\n", stdout);
             return 0;
         } else if (!arg.startsWith(QLatin1String("-"))) {
@@ -357,9 +386,30 @@ int main(int argc, char** argv)
         // be dropped by UIPI in that case; it stays as the fallback for a build
         // too old to know the show request.
         ::AllowSetForegroundWindow(ASFW_ANY);
-        if (!askShow()) {
+        // The resident may be in the middle of loading or scanning, and a pipe
+        // accept that is one moment late looks exactly like a dead instance:
+        // ask again a few times before deciding it is not answering.
+        bool asked = false;
+        for (int attempt = 0; attempt < 4 && !asked; ++attempt) {
+            if (attempt)
+                QThread::msleep(400);
+            asked = askShow();
+        }
+        if (!asked) {
             if (HWND frame = ::FindWindowW(lite_instance::kFrameClass, nullptr))
                 ::PostMessageW(frame, WM_APP + 1, 1 /* from a launcher */, 0);
+            // Neither the pipe nor a posted message got through, which is what
+            // happens when the resident is wedged: say so out loud rather than
+            // exiting silently as if the double-click had done nothing.
+            const int answer = ::MessageBoxW(nullptr,
+                L"飞舟已经在运行，但没有响应。\n\n要结束它并重新启动吗？",
+                L"飞舟 Sampan", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST);
+            if (answer == IDYES) {
+                QProcess::execute(QStringLiteral("schtasks"),
+                    {QStringLiteral("/end"), QStringLiteral("/tn"), QStringLiteral("Sampan")});
+                QThread::msleep(700);
+                QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("--show")});
+            }
         }
         return 0;
     }

@@ -383,7 +383,9 @@ private:
     void destroyTrayIcon();
     HICON appIcon(bool compact) const; // compact: the 16 px tray/title size (rpcndr.h owns "small")
     void showTrayMenu();
-    HWND menuOwner();
+    // The tray menu's own window procedure, on the thread that shows the menu
+    // (TrackPopupMenu blocks until a choice; never the frame's loop).
+    static LRESULT CALLBACK menuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     HWND m_frame = nullptr;
     // The material: an off-screen bitmap holding the veiled, blurred backdrop.

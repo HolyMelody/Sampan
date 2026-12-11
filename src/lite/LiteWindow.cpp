@@ -41,6 +41,10 @@ namespace {
 constexpr wchar_t kFrameClass[] = L"SampanFrame";
 constexpr wchar_t kShadowClass[] = L"SampanShadow";
 constexpr wchar_t kMenuOwnerClass[] = L"SampanMenuOwner";
+// The menu's own thread needs a class of its own: the owner class above is
+// registered once at start-up with DefWindowProc, and re-registering it would
+// fail, silently leaving a window that answers nothing.
+constexpr wchar_t kMenuThreadClass[] = L"SampanMenuThread";
 
 constexpr UINT_PTR kDebounceTimer = 2;
 constexpr UINT_PTR kForegroundTimer = 3;
@@ -55,6 +59,7 @@ constexpr UINT kShowMessage = WM_APP + 1;
 constexpr UINT kTrayMessage = WM_APP + 2;
 constexpr UINT kIconMessage = WM_APP + 3; // an icon finished resolving off-thread
 constexpr UINT kPreviewMessage = WM_APP + 4; // the preview loader has an answer
+constexpr UINT kMenuPickedMessage = WM_APP + 21; // the tray menu's own thread chose an item
 // Ctrl+, opens the settings page. The chord is read through GetKeyState, which
 // only sees hardware input, so the same action is also reachable as a message:
 // the tray menu posts it, and a screenshot script can drive the page without
@@ -243,6 +248,8 @@ std::vector<HelpSection> helpSections()
             {L"Home / End", L"跳到首行 / 末行"},
             {L"滚轮", L"滚动结果列表"},
             {L"单击", L"选中这一行"},
+            {L"双击 exe", L"唤出搜索框：已经在跑就把它叫到前面，没在跑就直接开给你看"},
+            {L"托盘右键", L"显示搜索框 / 设置 / 窗口材质 / 退出飞舟"},
         }});
         sections.push_back({L"范围与筛选", {
             {L"Tab / Shift+Tab", L"切换范围：全部 → 文件 → 内容"},
@@ -1175,88 +1182,129 @@ static void trayNote(const char* what, long a, long b)
     }
 }
 
-// A popup menu takes the foreground from its owner and gives it back when it
-// closes. If the owner is a hidden window, that handover cannot happen, the
-// menu loses the foreground again on the next message and Windows tears it
-// down before it is ever painted — which the user experiences as "right click
-// on the tray icon does nothing at all". The menu therefore hangs off a 1x1
-// window parked off screen that is *shown* (SW_SHOWNA) but has nothing to see.
-HWND LiteWindow::menuOwner()
+// The tray menu lives on a thread of its own.
+//
+// TrackPopupMenu is a modal loop that waits for a click. Taken in the frame's
+// own message loop it wedged the box outright on this machine: nineteen
+// right-clicks reached the callback (sampan-tray.log has every one) and not a
+// single menu was ever painted, because the foreground handover the menu needs
+// never happened — SetForegroundWindow from a background process is refused,
+// and the loop then waits forever for an activation that will not come.
+//
+// Off the UI thread, the worst case is a helper thread parked in a loop nobody
+// can see, which is strictly better than a dead search box. The helper owns a
+// 1x1 shown window (menus need a real owner), and a 20-second timer ends a menu
+// that never became visible, so the thread is never stuck for good either.
+namespace {
+constexpr UINT kMenuOpen = WM_APP + 20;
+constexpr UINT kMenuTimer = 7;
+std::atomic<HWND> g_menuFrame {nullptr};
+std::atomic<int> g_menuMode {0};
+std::atomic<bool> g_menuBusy {false};
+}
+
+LRESULT CALLBACK LiteWindow::menuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    static HWND owner = nullptr;
-    if (!owner) {
-        owner = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuOwnerClass, L"",
-            WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
-        if (owner)
-            ::ShowWindow(owner, SW_SHOWNA);
+    switch (msg) {
+    case kMenuOpen: {
+        if (g_menuBusy.exchange(true))
+            return 0;
+        HMENU menu = ::CreatePopupMenu();
+        if (!menu) {
+            g_menuBusy = false;
+            return 0;
+        }
+        ::AppendMenuW(menu, MF_STRING, 1, L"显示搜索框");
+        ::AppendMenuW(menu, MF_STRING, 3, L"设置…");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"窗口材质");
+        const int mode = g_menuMode.load();
+        static const struct { UINT id; const wchar_t* label; } kModes[] = {
+            {10, L"自动"}, {11, L"磨砂"}, {12, L"关闭"},
+        };
+        for (const auto& m : kModes)
+            ::AppendMenuW(menu, MF_STRING | (m.id - 10 == static_cast<UINT>(mode) ? MF_CHECKED : 0), m.id, m.label);
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        // The line of the song the product is named after, as a fixed label:
+        // greyed, not clickable, nothing invented around it.
+        ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"我们就这样乘着飞舟遨游");
+        ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        ::AppendMenuW(menu, MF_STRING, 2, L"退出飞舟");
+        POINT pt {};
+        ::GetCursorPos(&pt);
+        // The menu's own window has to be active or Windows tears the popup down
+        // before it is painted; borrowing the foreground thread's input queue is
+        // the only way a background process can get there.
+        const HWND fg = ::GetForegroundWindow();
+        const DWORD fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD mine = ::GetCurrentThreadId();
+        const bool attached = fgThread && fgThread != mine && ::AttachThreadInput(fgThread, mine, TRUE);
+        ::SetForegroundWindow(hwnd);
+        if (attached)
+            ::AttachThreadInput(fgThread, mine, FALSE);
+        ::SetTimer(hwnd, kMenuTimer, 20000, nullptr); // a menu nobody can see must not live forever
+        const DWORD t0 = ::GetTickCount();
+        const int cmd = ::TrackPopupMenu(
+            menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+        const DWORD spent = ::GetTickCount() - t0;
+        ::KillTimer(hwnd, kMenuTimer);
+        // The documented tray-menu dance: without a message after the menu
+        // closes, the next click on the icon does nothing.
+        ::PostMessageW(hwnd, WM_NULL, 0, 0);
+        ::DestroyMenu(menu);
+        g_menuBusy = false;
+        trayNote("menu", static_cast<long>(cmd), static_cast<long>(spent));
+        if (cmd && g_menuFrame.load())
+            ::PostMessageW(g_menuFrame.load(), kMenuPickedMessage, static_cast<WPARAM>(cmd), 0);
+        return 0;
     }
-    return owner;
+    case WM_TIMER:
+        if (wp == kMenuTimer)
+            ::EndMenu(); // same thread: allowed, and it breaks the modal loop
+        return 0;
+    default:
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
 }
 
 void LiteWindow::showTrayMenu()
 {
-    HMENU menu = ::CreatePopupMenu();
-    if (!menu)
+    // Hand the menu to the helper thread and return at once: the shell's click
+    // callback must not be the thing that blocks, whatever the menu does.
+    static std::atomic<HWND> helper {nullptr};
+    static std::once_flag madeOnce;
+    std::call_once(madeOnce, [] {
+        std::thread([] {
+            const HINSTANCE inst = ::GetModuleHandleW(nullptr);
+            WNDCLASSEXW wc {};
+            wc.cbSize = sizeof wc;
+            wc.lpfnWndProc = &LiteWindow::menuProc;
+            wc.hInstance = inst;
+            wc.lpszClassName = kMenuThreadClass;
+            ::RegisterClassExW(&wc);
+            HWND w = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuThreadClass, L"", WS_POPUP,
+                -32000, -32000, 1, 1, nullptr, nullptr, inst, nullptr);
+            if (!w)
+                return;
+            ::ShowWindow(w, SW_SHOWNA);
+            helper.store(w);
+            MSG msg {};
+            while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                ::TranslateMessage(&msg);
+                ::DispatchMessageW(&msg);
+            }
+        }).detach();
+    });
+    // First click waits for the helper's window; a menu that is a moment late
+    // is still a menu, so this is a short bounded wait, not a handshake.
+    for (int i = 0; i < 100 && !helper.load(); ++i)
+        ::Sleep(10);
+    const HWND w = helper.load();
+    if (!w)
         return;
-    ::AppendMenuW(menu, MF_STRING, 1, L"显示搜索框");
-    ::AppendMenuW(menu, MF_STRING, 3, L"设置…");
-    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    // 窗口材质: 自动 = DWM 真材质优先、抓屏兜底; 磨砂 = 只用抓屏材质;
-    // 关闭 = 纯色 #F5F5F7。当前项打勾。
-    ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"窗口材质");
-    static const struct { UINT id; const wchar_t* label; } kModes[] = {
-        {10, L"自动"}, {11, L"磨砂"}, {12, L"关闭"},
-    };
-    for (const auto& m : kModes)
-        ::AppendMenuW(menu, MF_STRING | (m.id - 10 == static_cast<UINT>(m_backdropMode) ? MF_CHECKED : 0),
-            m.id, m.label);
-    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    // The line of the song the product is named after, as a fixed label:
-    // greyed, not clickable, nothing invented around it.
-    ::AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"我们就这样乘着飞舟遨游");
-    ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    ::AppendMenuW(menu, MF_STRING, 2, L"退出飞舟");
-    POINT pt {};
-    ::GetCursorPos(&pt);
-    const HWND owner = menuOwner();
-    HWND host = owner ? owner : m_frame;
-    ::SetForegroundWindow(host); // TrackPopupMenu needs an active window
-    const DWORD t0 = ::GetTickCount();
-    int cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, host, nullptr);
-    DWORD spent = ::GetTickCount() - t0;
-    // The documented tray-menu dance: the shell keeps the menu's message loop
-    // until it sees a message after the menu closes, and without it the next
-    // click on the tray icon does nothing.
-    ::PostMessageW(host, WM_NULL, 0, 0);
-    if (cmd == 0 && spent < 60) {
-        // No item was chosen and the menu lived less time than a person needs
-        // to look at it, so it never really appeared. Try once more with the
-        // frame itself in front rather than quietly doing nothing.
-        ::SetForegroundWindow(m_frame);
-        const DWORD t1 = ::GetTickCount();
-        cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_frame, nullptr);
-        spent = ::GetTickCount() - t1;
-        ::PostMessageW(m_frame, WM_NULL, 0, 0);
-    }
-    ::DestroyMenu(menu);
-    trayNote("menu", static_cast<long>(cmd), static_cast<long>(spent));
-    if (cmd == 1) {
-        show();
-    } else if (cmd == 3) {
-        // The page lives in the list's rect, so the box has to be up first;
-        // show() asks for the start list, which lands behind the page.
-        show();
-        showSettings();
-    } else if (cmd >= 10 && cmd <= 12) {
-        const int mode = cmd - 10;
-        if (mode != m_backdropMode) {
-            setBackdropMode(mode);
-            if (onBackdropMode)
-                onBackdropMode(mode);
-        }
-    } else if (cmd == 2 && onQuit) {
-        onQuit();
-    }
+    g_menuFrame.store(m_frame);
+    g_menuMode.store(m_backdropMode);
+    ::PostMessageW(w, kMenuOpen, 0, 0);
 }
 
 void LiteWindow::layout()
@@ -5682,10 +5730,39 @@ LRESULT CALLBACK LiteWindow::frameProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // Both used to open the menu, which made the most common click on
             // a tray icon do the least expected thing.
             trayNote("recv", static_cast<long>(lp), 0);
-            if (lp == NIN_SELECT || lp == NIN_KEYSELECT || lp == WM_LBUTTONUP) {
+            // Version 4 packs the icon id in the high word: lParam is
+            // MAKELONG(event, uID), so the event has to be taken apart before
+            // it can be compared. Comparing the whole lParam is why a right
+            // click could reach this line nineteen times and still do nothing.
+            const UINT event = LOWORD(lp);
+            if (event == NIN_SELECT || event == NIN_KEYSELECT || event == WM_LBUTTONUP) {
                 self->show();
-            } else if (lp == WM_CONTEXTMENU || lp == WM_RBUTTONUP) {
+            } else if (event == WM_CONTEXTMENU || event == WM_RBUTTONUP) {
                 self->showTrayMenu();
+            }
+        }
+        return 0;
+    case kMenuPickedMessage:
+        // An item chosen in the tray menu, which runs on its own thread: what it
+        // picked becomes what the frame does, here, on the UI thread.
+        if (self) {
+            const int cmd = static_cast<int>(wp);
+            if (cmd == 1) {
+                self->show();
+            } else if (cmd == 3) {
+                // The page lives in the list's rect, so the box has to be up
+                // first; show() asks for the start list, which lands behind it.
+                self->show();
+                self->showSettings();
+            } else if (cmd >= 10 && cmd <= 12) {
+                const int mode = cmd - 10;
+                if (mode != self->m_backdropMode) {
+                    self->setBackdropMode(mode);
+                    if (self->onBackdropMode)
+                        self->onBackdropMode(mode);
+                }
+            } else if (cmd == 2 && self->onQuit) {
+                self->onQuit();
             }
         }
         return 0;

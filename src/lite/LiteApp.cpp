@@ -1379,6 +1379,53 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     if (!m_cliAlive.load())
         return;
     const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+    // --status: what the tray icon cannot say. Answered from what the app knows
+    // without touching the index, so it stays cheap even while a scan is going.
+    if (obj.value(QStringLiteral("status")).toBool()) {
+        const auto stateName = [](ws::IndexService::State state) {
+            switch (state) {
+            case ws::IndexService::State::Ready:
+                return "ready";
+            case ws::IndexService::State::Building:
+                return "building";
+            case ws::IndexService::State::Loading:
+                return "loading";
+            default:
+                return "idle";
+            }
+        };
+        QString out = QStringLiteral("{\"ok\":true,\"running\":true,\"version\":\"%1\",\"pid\":%2,\"state\":\"%3\"")
+                          .arg(QStringLiteral(WINSHUN_VERSION))
+                          .arg(QCoreApplication::applicationPid())
+                          .arg(QLatin1String(m_index ? stateName(m_index->state()) : "idle"));
+        if (m_index) {
+            const bool ready = m_index->state() == IndexService::State::Ready;
+            out += QStringLiteral(",\"ready\":%1,\"entries\":%2")
+                       .arg(ready ? QStringLiteral("true") : QStringLiteral("false"))
+                       .arg(static_cast<qint64>(m_index->itemCount()));
+        }
+        out += QStringLiteral("}\n");
+        {
+            std::lock_guard lock(ctx->mutex);
+            ctx->response = out.toUtf8();
+            ctx->done = true;
+        }
+        ctx->cv.notify_one();
+        return;
+    }
+    // --quit: the documented way out when no menu can be reached.
+    if (obj.value(QStringLiteral("quit")).toBool()) {
+        {
+            std::lock_guard lock(ctx->mutex);
+            ctx->response = QByteArrayLiteral("{\"ok\":true,\"quitting\":true}\n");
+            ctx->done = true;
+        }
+        ctx->cv.notify_one();
+        // After the reply is on the pipe: give the client a moment to read it,
+        // then close the app the same way the tray's 退出 does.
+        QTimer::singleShot(300, this, [this] { QCoreApplication::quit(); });
+        return;
+    }
     // A second launch (double-click on the exe) asks for the box, nothing else.
     if (obj.value(QStringLiteral("show")).toBool()) {
         {
