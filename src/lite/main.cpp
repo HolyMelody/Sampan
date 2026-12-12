@@ -536,18 +536,11 @@ int main(int argc, char** argv)
         if (!asked) {
             if (HWND frame = ::FindWindowW(lite_instance::kFrameClass, nullptr))
                 ::PostMessageW(frame, WM_APP + 1, 1 /* from a launcher */, 0);
-            // Neither the pipe nor a posted message got through, which is what
-            // happens when the resident is wedged: say so out loud rather than
-            // exiting silently as if the double-click had done nothing.
-            const int answer = ::MessageBoxW(nullptr,
-                L"飞舟已经在运行，但没有响应。\n\n要结束它并重新启动吗？",
-                L"飞舟 Sampan", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST);
-            if (answer == IDYES) {
-                QProcess::execute(QStringLiteral("schtasks"),
-                    {QStringLiteral("/end"), QStringLiteral("/tn"), QStringLiteral("Sampan")});
-                QThread::msleep(700);
-                QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("--show")});
-            }
+            // Neither the pipe nor a posted message got through: the resident is
+            // loading, scanning, or wedged. Exit quietly — a modal "already
+            // running, end it?" box here blocks every scripted start (and, with
+            // several starting at once, the desktop), and the usual answer is
+            // the one thing a launcher must not do behind the user's back.
         }
         return 0;
     }
