@@ -331,3 +331,30 @@ A 的分段实测（热缓存，`SAMPAN_TRACE=1`）：映射 0–15 ms、规则 
 
 - 构建中途 `D:\Qt\6.10.3` 被改名成 `D:\Qt\.6.10.3.dustless-moving\`（进程 `omnisweep-native.exe --bench-copy … E:\Dust` 正在跑），CMake 立刻 `Qt6_DIR-NOTFOUND`；几分钟后目录又被搬回原名，缓存里记的还是旧路径，于是 `cmake --build` 反复在"重新生成 build.ninja"这一步失败。
 - 处置：以 `-DCMAKE_PREFIX_PATH=<当前 Qt 路径>` 重配（70 s 配置 + 28 s 生成），再增量构建。**教训：构建失败先 `Test-Path $QTDIR\lib\cmake\Qt6\Qt6Config.cmake`，别先怀疑代码。**
+
+## 15. 早停分支验收（2026-12-12 18:00–19:20）
+
+### 15.1 结论：收下，并已改为默认开
+
+对 `a8642ec0`（单字母快路）在同一份 v11 索引上做了 A/B，`--tally` 与 `SAMPAN_EARLY_EXIT=0` 两个方向都跑过：
+
+- **排序不动**：`a --limit 500` 全序列（500 条路径）新旧两路 SHA-256 前 16 位都是 `8C0437552F82F561`；`a / report / png / 飞舟` 各自 top-20 哈希相同。
+- **计数不动**：`all / folders / 8 个 kind` 逐项相等（`a`：1272114 / 209308 / 53753,63726,35828,786,1922,8594,221,311857）。
+- **快**：`a` 从 297.9 ms（scan 245.3）降到 82.3 ms（scan 36.7）；limit 500 时 195 → 112 ms。`report/png/飞舟` 同量级无退化。
+- 之前报的两条"未收口"都复现不出来：`totalMatches` 差的 0.10% 出自 app 层（不在 lite 的 CLI 路径上），`--tally 62 s` 是索引正在回放时的墙钟。故 `earlyExitOn()` 改为默认开，`SAMPAN_EARLY_EXIT=0` 回旧路。
+
+### 15.2 给 `--tally` 补了输出（原来两处都没落地）
+
+`--tally` 一直只把 `countTypes` 塞进请求，计数既没进 JSON 也没留给脚本；而计数是 `resultsReady` **之后**才算的，所以直接读会读到 0。现在：`resultsReady` 先挂住请求，等 `typeCounts` 到了再回 JSON，`counts` 里有 `all / folders / types[]`；同时记 `countsSeen`，并加 1.5 s 兜底定时器（批量下上一条会被下一条判 stale，计数以空集提前到达，否则每条挂到 90 s 超时）。
+
+### 15.3 这轮新挖出来的三个坑
+
+1. **看门狗阈值漂了**：代码里 `restartSelf` 是"UI 线程 10 s 不应答"，而 `PITFALLS.md` 写的是 60 s。2.2 M 条目的索引写盘/压实在这台机器上就能占满 10 s，于是飞舟在服务 batch 的过程中把自己重启掉，客户端还在等应答，新实例又抢不到互斥锁 —— 最后**一个进程都不剩**。已改回 60 s，并把 `m_cliBusy`（正在服务脚本请求）与"索引未 Ready"一样当作"忙不是死"。
+2. **v11 / v12 两套构建互相踩**：v12 分支的构建会把 `index.bin` 写成 v12 格式，换回 v11 的构建就整卷重扫（实测 entries 从 0 涨到 41 万）。要么统一到 v11，要么等 v12 修好再切，**不能两个构建交替跑同一份数据目录**。
+3. **产品分支（v12+早停+字段）跑完 batch 后卡死**：`--status` 也不再应答（进程在、pipe 不应答），不是退出。已回滚部署到 16:50 那份（字段 + 冷建修复，无 v12、无早停），`D:\Wu\Sampan\Sampan.exe` 现在跑的就是它。下一步要 WER LocalDumps 抓栈。
+
+### 15.4 部署现状（19:20）
+
+- `D:\Wu\Sampan\Sampan.exe` = 16:50 构建（3,548,672 B）：条目字段、脚本让路、真数计数、冷建不被看门狗杀。`a` 走旧路 356 ms。
+- `Sampan.prev-1750.exe` 同款备份；`Sampan.stable-local.exe`（14:22）、`Sampan.mine-3ea0b175.exe`（15:22）留着回退。
+- 带早停与 v12 的产品构建在 `D:\Wu\WinShunLite-early\build\release\Sampan.exe`（19:11），**不部署**，等卡死查清。
