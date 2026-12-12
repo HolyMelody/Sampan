@@ -127,8 +127,8 @@ int main(int argc, char** argv)
     // so no change is applied to it between two queries of one run (§4.5).
     options.followChanges = false;
     // And no folder is walked again on a timer: the index is what the snapshot
-    // held at load (Options::folderVerifyEvery, 0 = only at startup).
-    options.folderVerifyEvery = std::chrono::hours(0);
+    // held at load (a decade, not 0 — 0 reads as "due now" and walks at once).
+    options.folderVerifyEvery = std::chrono::hours(24 * 3650);
     options.indexPrivateBudget = 16ull << 20;
     options.volumeAccess = std::make_shared<ntfs::NoVolumeAccess>();
     options.content.enabled = false;

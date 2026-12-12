@@ -46,6 +46,14 @@ std::uint64_t bitsHash(const std::vector<std::uint64_t>& words)
     return hash;
 }
 
+// SAMPAN_NO_WORST=1: build a NameHit for every match, as before the heap's
+// worst-kept-score test was asked first on the number. The A/B for that test.
+bool worstScoreTestOn()
+{
+    static const bool on = std::getenv("SAMPAN_NO_WORST") == nullptr;
+    return on;
+}
+
 constexpr std::size_t kSliceSize = 16384; // divides FileIndex::kChunkSize
 static_assert(FileIndex::kChunkSize % kSliceSize == 0);
 
@@ -570,6 +578,15 @@ public:
     bool fullOfNonFuzzy() const noexcept
     {
         return !m_all && m_heap.size() >= m_capacity && !m_heap.front().fuzzy;
+    }
+
+    // The score under which nothing can get in, read before a hit is built: the
+    // worst one kept, when it is not fuzzy-only (a normal hit always ranks
+    // before one). `INT_MIN` while there is room. Equal scores may still win on
+    // time or id, so the caller tests `<` this, never `<=`.
+    int worstKeptScore() const noexcept
+    {
+        return fullOfNonFuzzy() ? m_heap.front().score : std::numeric_limits<int>::min();
     }
 
     // The worst score it holds once all its room is taken (the limit-th of what
@@ -1137,6 +1154,11 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
                 if (prefer && !e.isDir())
                     hitScore += preferredBonus(index, e, matcher, options.preferred);
                 TopHits<decltype(order)>& heap = apart && e.isDir() ? folders : top;
+                // The heap's own worst kept score, before a NameHit is built for
+                // it: a letter like "a" reaches this line a million times, and
+                // the struct plus the order's compare is most of what is left.
+                if (hitScore < heap.worstKeptScore() && worstScoreTestOn())
+                    continue;
                 NameHit hit {.id = id,
                     .score = hitScore,
                     .modified = modified > options.trustedUntil ? FileTime {0} : modified,
@@ -1420,6 +1442,10 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
                 // puts those first), so its parents are walked only for hits
                 // that could still make the list; one found elsewhere is asked
                 // again before its depth is counted (another walk up).
+                // The heap's worst kept score first, on the number: the struct
+                // is what a pass over a million matches pays for otherwise.
+                if (score < heap.worstKeptScore() && worstScoreTestOn())
+                    continue;
                 NameHit hit {.id = id,
                     .score = score,
                     .modified = modified > options.trustedUntil ? FileTime {0} : modified,
