@@ -122,6 +122,20 @@ struct NameSearchOptions {
     // `countOnly` nothing else is wanted: no hits are kept.
     const TypeTally* tally = nullptr;
     bool countOnly = false;
+    // The one-plain-term fast path, and the light count that goes with it: the
+    // query's one term as the index folds it, set by the caller only when the
+    // query is exactly that and nothing else is tested — one plain literal
+    // word, no other term, no ext:, no condition, no folder of its own, and
+    // none of the readings that need the matcher for every entry (initials,
+    // pinyin of a name, automatic fuzzy). Empty: the old pass, byte for byte
+    // (as SAMPAN_NO_EARLY_EXIT=1 leaves it), for A/B and for going back.
+    std::string fastTerm;
+    // What the light count reads to tell a shown match without scoring it: the
+    // exclusions and the hidden folders the matcher itself has.
+    bool filesOnly = false; // ParsedQuery::filesOnly: a folder never matches
+    std::shared_ptr<const HiddenFolders> hiddenFolders;
+    std::vector<std::string> excludedExtensions; // folded, without the dot
+    std::vector<std::string> excludedFileNames; // folded wildcards (nameMatchesAny)
 };
 
 struct NameSearchOutput {

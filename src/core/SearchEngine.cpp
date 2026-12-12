@@ -913,6 +913,54 @@ bool kindsApart(const SearchEngine::Request& request)
     return request.kindOrder != KindOrder::Mixed && (!request.browse || request.order.key == SortKey::Rank);
 }
 
+// SAMPAN_NO_EARLY_EXIT=1: the name search as it was before the one-plain-term
+// fast path — the same pass, the same counting, byte for byte — for A/B and for
+// going back. Read once.
+bool earlyExitOff()
+{
+    static const bool off = [] {
+        const QByteArray value = qgetenv("SAMPAN_NO_EARLY_EXIT");
+        return !value.isEmpty() && value != "0";
+    }();
+    return off;
+}
+
+// SAMPAN_EARLY_EXIT=1: the one-plain-term fast path, which is off unless asked
+// for — a wide single letter is the case it was built for, and it is not yet
+// cleared for the everyday search (see the notes on the branch). Read once.
+bool earlyExitOn()
+{
+    static const bool on = [] {
+        const QByteArray value = qgetenv("SAMPAN_EARLY_EXIT");
+        return !value.isEmpty() && value != "0";
+    }();
+    return on;
+}
+
+// The one-plain-term fast path's term (NameSearch.cpp, searchPlain): the query's
+// term as the index folds it, when it is the only thing to test — one plain
+// literal word, no other term, no ext:, no condition, no folder of its own — and
+// none of the readings that need the matcher for every entry: program initials
+// (two to twelve letters or digits), the pinyin of a Chinese name, or a
+// subsequence (three characters or more). Anything else: empty, and the old pass.
+std::string plainTermOf(const ParsedQuery& query)
+{
+    if (earlyExitOff() || !earlyExitOn() || !query.alternatives.empty() || !query.conditions.empty()
+        || !query.extensions.empty() || query.terms.size() != 1)
+        return {};
+    const QueryTerm& term = query.terms.front();
+    if (term.negated || term.text.empty() || term.wildcard || term.regex || term.fuzzy || !term.ancestors.empty())
+        return {};
+    const std::string& text = term.text;
+    // One character only: "a", the wide query this is for. Two are left to the
+    // old pass as well — a pair of letters may be initials, and a pair of
+    // Chinese characters is a pinyin reading, both of which the matcher tests
+    // for every entry.
+    if (text.size() != 1)
+        return {};
+    return text;
+}
+
 // The files and folders found, in their order: by match, a few opened
 // lately first (promoteHistory), then those named just what was typed
 // ("readme" finds README.md and the folder readme; programs and scripts
@@ -1845,6 +1893,11 @@ void SearchEngine::runNameSearch(const Job& job)
                 }
             }
             const bool countNow = counting && types.empty() && typeFolders.empty() && !foldersOnly;
+            // One plain term ("a"): the name search's own pass for it, which
+            // scores a name once (NameSearch.cpp, searchPlain) — and the counts
+            // in a pass of their own, as they are whenever a kind narrows the
+            // search (a kind's numbers are about the query, not the kind).
+            const std::string fastTerm = plainTermOf(named);
             NameSearchOptions options {.limit = static_cast<std::size_t>(request.limit),
                 .foldersOnly = foldersOnly,
                 .rankBy = rankBy,
@@ -1856,19 +1909,30 @@ void SearchEngine::runNameSearch(const Job& job)
                 .trustedUntil = trustedUntil(),
                 .preferred = preferred,
                 .skipMode = skipMode,
-                .tally = countNow ? &tally : nullptr};
+                .tally = countNow && fastTerm.empty() ? &tally : nullptr,
+                .fastTerm = fastTerm,
+                .filesOnly = named.filesOnly,
+                .hiddenFolders = named.hiddenFolders,
+                .excludedExtensions = named.excludedExtensions,
+                .excludedFileNames = named.excludedFileNames};
             const NameSearchOutput out
                 = searchNames(*index, matcher, options, m_pool, [&] { return isStale(job.id); });
-            if (countNow && !out.cancelled) {
+            if (countNow && fastTerm.empty() && !out.cancelled) {
                 kindCounts = out.typeCounts;
             } else if (counting) {
                 // The same words, bounds and skipped files, without the kind.
                 ParsedQuery words = !typedIn && !typedPath.folder.isEmpty() ? parseQuery(typedPath.name) : query;
+                const std::string countTerm = plainTermOf(words);
                 countLater = [this, index, id = job.id, autoFuzzyNow, filter, tally = std::move(tally),
-                                 words = withTypes(std::move(words), {}, searchHidden)]() -> std::optional<TypeCounts> {
+                                 words = withTypes(std::move(words), {}, searchHidden), countTerm]() -> std::optional<TypeCounts> {
                     const auto lock = index->readLock();
                     const NameMatcher all(words, autoFuzzyNow);
-                    const NameSearchOptions count {.limit = 1, .filter = filter, .tally = &tally, .countOnly = true};
+                    NameSearchOptions count {.limit = 1, .filter = filter, .tally = &tally, .countOnly = true};
+                    count.fastTerm = countTerm;
+                    count.filesOnly = words.filesOnly;
+                    count.hiddenFolders = words.hiddenFolders;
+                    count.excludedExtensions = words.excludedExtensions;
+                    count.excludedFileNames = words.excludedFileNames;
                     const NameSearchOutput out = searchNames(*index, all, count, m_pool, [&] { return isStale(id); });
                     return out.cancelled ? std::nullopt : std::optional<TypeCounts>(out.typeCounts);
                 };

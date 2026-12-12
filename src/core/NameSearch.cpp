@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <unordered_map>
 
@@ -121,6 +122,65 @@ private:
     std::vector<NameHit> m_heap;
 };
 
+// A plain name's own match score for one literal term: score()'s literal
+// branch, whole — with no wildcard, regex or fuzzy term beside it, no folder
+// term and no exclusion, and a name without Chinese characters, that is all
+// the matcher adds to it (its pinyin and initials readings are tried only on
+// such a name, and are the caller's gate). kNoScore: the term is not in it.
+constexpr std::uint8_t kNoScore = 0xFF;
+constexpr std::uint8_t kSlowName = 0x80; // a name with Chinese characters: the matcher still scores it
+constexpr std::uint8_t kScoreMost = 0x7F;
+
+std::uint8_t plainNameScore(std::string_view name, std::size_t extLength, std::string_view term) noexcept
+{
+    std::size_t pos = text::findFoldedPadded(name, term);
+    if (pos == text::npos)
+        return kNoScore;
+    int score = 4; // inside a word
+    if (pos == 0) {
+        score = 30; // the name starts with it ("a" for a.txt)
+    } else {
+        // The occurrence that starts a word, looked for a few places on: "my_a_file" > "deportation".
+        for (int tries = 0; tries < 4 && pos != text::npos; ++tries) {
+            if (text::isWordStart(name, pos)) {
+                score = 18;
+                break;
+            }
+            pos = text::findFolded(name, term, pos + 1);
+        }
+    }
+    // The whole name, with or without its extension: "readme" for README.md.
+    const std::size_t stem = extLength > 0 && name.size() > extLength + 1 ? name.size() - extLength - 1 : name.size();
+    if (text::equalsFolded(name, term))
+        score += 60;
+    else if (stem < name.size() && text::equalsFolded(name.substr(0, stem), term))
+        score += 45;
+    score += static_cast<int>(25 * std::min(term.size(), name.size()) / name.size());
+    return static_cast<std::uint8_t>(std::min(score, static_cast<int>(kScoreMost)));
+}
+
+// The most an entry's own kind and a listed type add to a match (staticBonus,
+// preferredBonus): +2 a folder, +12 a file of a type listed first — a file in a
+// system folder that is that very name gets back what the folder took off, and
+// that is the same 12, never more.
+std::uint8_t bonusRoom(bool isDir, bool preferredFile) noexcept { return isDir ? 2 : preferredFile ? 12 : 0; }
+
+// The least an entry's depth takes off (min(depth, 12)), read off the band a
+// v12 snapshot keeps with every entry: 0: two or less, 1: three to five, 2:
+// six or more. No band (an index without the column): nothing taken off, and
+// the bound is the looser for it, never wrong.
+std::uint8_t depthRoom(std::uint8_t prior) noexcept
+{
+    switch (prior & PriorClass::DepthMask) {
+    case 1:
+        return 3;
+    case 2:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
 // Which of the index's stored names pass a test: a bit for each byte of the
 // name storage, set where such a name starts. A search tests each distinct
 // name once this way (a third of the names on a disk are distinct: index.js,
@@ -165,6 +225,69 @@ public:
         return !cancelled.load();
     }
 
+    // The same pass for one plain term (NameSearchOptions::fastTerm): a bit for
+    // the names the term is in, and beside the bit the score that name matches
+    // with — computed here (plainNameScore) for a name without Chinese
+    // characters, which is the whole of what the matcher would add to it, and
+    // kSlowName for one with them, which the matcher still scores itself. Names
+    // without the term are ruled out, the matcher not asked (its other readings
+    // are what the caller's gate leaves out).
+    bool buildPlain(const FileIndex& index, WorkerPool& pool, const std::function<bool()>& isCancelled,
+        const NameMatcher& matcher, const std::string& term, const PreferredTypes& preferred)
+    {
+        const std::size_t chunks = index.nameChunkCount();
+        m_words.resize(chunks * kWordsPerChunk);
+        m_hasFuzzy = false;
+        m_fast = true;
+        const std::size_t bitsHere = kWordsPerChunk * 64;
+        if (m_score.size() < chunks * bitsHere)
+            m_score.resize(chunks * bitsHere);
+        m_hasPreferred = !preferred.empty();
+        if (m_hasPreferred)
+            m_preferred.resize(chunks * kWordsPerChunk);
+        std::atomic<bool> cancelled {false};
+        pool.parallelFor(chunks, [&](std::size_t chunk) {
+            if (cancelled.load(std::memory_order_relaxed) || (isCancelled && isCancelled())) {
+                cancelled.store(true, std::memory_order_relaxed);
+                return;
+            }
+            std::fill_n(m_words.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
+            std::fill_n(m_score.data() + chunk * bitsHere, bitsHere, kNoScore);
+            if (m_hasPreferred)
+                std::fill_n(m_preferred.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
+            index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
+                const std::size_t extLength = index.nameExtLength(offset);
+                std::uint8_t score = kNoScore;
+                if (index.nameHasHan(offset)) {
+                    if (matcher.classifyName(name, extLength, true) != NameMatcher::NameCandidate::None)
+                        score = kSlowName;
+                } else {
+                    score = plainNameScore(name, extLength, term);
+                }
+                if (score == kNoScore)
+                    return;
+                const std::size_t bit = bitOf(offset);
+                m_score[bit] = score;
+                m_words[bit >> 6] |= std::uint64_t {1} << (bit & 63);
+                if (m_hasPreferred && extLength > 0 && preferred.has(name.substr(name.size() - extLength)))
+                    m_preferred[bit >> 6] |= std::uint64_t {1} << (bit & 63);
+            });
+        });
+        return !cancelled.load();
+    }
+
+    // The name's own score (with buildPlain), or kNoScore/kSlowName.
+    std::uint8_t scoreAt(std::uint32_t nameOffset) const noexcept { return m_score[bitOf(nameOffset)]; }
+
+    // Whether the name's extension is one of PreferredTypes.
+    bool preferredName(std::uint32_t nameOffset) const noexcept
+    {
+        if (!m_hasPreferred)
+            return false;
+        const std::size_t bit = bitOf(nameOffset);
+        return (m_preferred[bit >> 6] >> (bit & 63)) & 1;
+    }
+
     bool has(std::uint32_t nameOffset) const noexcept
     {
         const std::size_t bit = bitOf(nameOffset);
@@ -199,8 +322,12 @@ private:
     }
 
     bool m_hasFuzzy = false;
+    bool m_fast = false; // m_score holds buildPlain's scores
+    bool m_hasPreferred = false;
     std::vector<std::uint64_t> m_words;
     std::vector<std::uint64_t> m_fuzzyOnly;
+    std::vector<std::uint8_t> m_score; // with buildPlain: a byte per bit position (scores, kSlowName)
+    std::vector<std::uint64_t> m_preferred; // a bit per name whose extension is of PreferredTypes
 };
 
 // The best `limit` of `hits`, best first. Picked, then only those sorted:
@@ -245,6 +372,15 @@ public:
     bool fullOfNonFuzzy() const noexcept
     {
         return !m_all && m_heap.size() >= m_capacity && !m_heap.front().fuzzy;
+    }
+
+    // The worst score it holds once all its room is taken (the limit-th of what
+    // it saw), and the least one can be: the one no other hit can beat.
+    int floorScore() const noexcept
+    {
+        if (m_all || m_heap.size() < m_capacity)
+            return std::numeric_limits<int>::min();
+        return m_heap.front().score;
     }
 
     void push(const NameHit& hit)
@@ -560,6 +696,280 @@ template <typename Order> struct InsideFirst {
     }
 };
 
+// The one-plain-term pass (NameSearchOptions::fastTerm): the old pass, with a
+// name's own score read off in the pass that already reads every stored name
+// instead of asked of the matcher for every entry, and an entry only visited
+// where its bound — that score, the most its kind and type add, the least its
+// depth takes off — can still reach the list. A letter most names hold ("a":
+// 1.5 million entries) stops costing a score each. Everything else is the old
+// pass's: the same filters, the same skipped and counted sets, the same order,
+// and the bound is never under what the old pass scores, so the same list comes
+// out. The caller clears fastTerm to have the old pass itself (A/B).
+template <typename MakeOrder>
+NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher, const NameSearchOptions& options,
+    WorkerPool& pool, const std::function<bool()>& isCancelled, MakeOrder&& makeOrder)
+{
+    NameSearchOutput output;
+    const std::size_t limit = options.limit;
+    const std::size_t slotCount = index.slotCount();
+    const std::size_t slices = (slotCount + kSliceSize - 1) / kSliceSize;
+    const bool apart = options.kindsApart && !options.foldersOnly;
+    const bool prefer = !options.preferred.empty() && !options.foldersOnly;
+    const bool checkExcluded = !options.excludedExtensions.empty() || !options.excludedFileNames.empty();
+    const EntryFilter& filter = options.filter;
+    const bool wantSize = filter.bySize() || options.order.key == SortKey::Size;
+    const std::size_t parts = std::min(slices, static_cast<std::size_t>(pool.size()));
+    const TypeTally* tally = options.tally;
+    const std::optional<TallyMap> tallyMap = tally ? std::optional<TallyMap>(std::in_place, *tally) : std::nullopt;
+    const std::size_t tallied = tally ? tally->types.size() : 0;
+    // Nothing is looked at for the list when nothing of it is wanted: a count alone.
+    const bool visiting = !options.countOnly && limit > 0;
+
+    NameBits& bits = NameBits::forThisThread();
+    const auto started = std::chrono::steady_clock::now();
+    if (!bits.buildPlain(index, pool, isCancelled, matcher, options.fastTerm, options.preferred)) {
+        output.cancelled = true;
+        return output;
+    }
+    const auto built = std::chrono::steady_clock::now();
+    g_lastBuildMs.store(std::chrono::duration<double, std::milli>(built - started).count(), std::memory_order_relaxed);
+
+    std::vector<std::vector<NameHit>> partial(parts);
+    std::vector<std::vector<NameHit>> partialFolders(apart ? parts : 0);
+    std::atomic<std::size_t> nextSlice {0};
+    std::atomic<std::size_t> total {0};
+    std::atomic<std::size_t> hiddenFolderTotal {0};
+    std::atomic<std::size_t> excludedFileTotal {0};
+    std::atomic<std::size_t> folderTotal {0};
+    std::vector<std::atomic<std::size_t>> typeTotals(tallied);
+    std::atomic<bool> cancelled {false};
+    // The worst score a worker's heap holds already (the limit-th of what it saw,
+    // so the list's own or less). An entry whose bound is under it is left
+    // without being scored.
+    std::atomic<int> floorFiles {std::numeric_limits<int>::min()};
+    std::atomic<int> floorFolders {std::numeric_limits<int>::min()};
+
+    pool.parallelFor(parts, [&](std::size_t part) {
+        const auto order = makeOrder(index);
+        TopHits<decltype(order)> top(limit, slotCount, order);
+        TopHits<decltype(order)> folders(apart ? limit : 0, slotCount, order);
+        // Only the names with Chinese characters are asked of the matcher: their
+        // folders, and a name a hidden folder or a file rule leaves out.
+        NameMatcher::Folders seen;
+        HiddenFolders::Memo hiddenMemo;
+        UnderAny under(index, filter.folders);
+        std::optional<UnderAny> typeScope;
+        if (!options.typeFolders.empty())
+            typeScope.emplace(index, options.typeFolders);
+        std::optional<UnderAny> withinScope;
+        if (!options.within.empty())
+            withinScope.emplace(index, options.within);
+        std::size_t matches = 0;
+        std::size_t hiddenFolders = 0;
+        std::size_t excludedFiles = 0;
+        std::size_t folderMatches = 0;
+        std::vector<std::size_t> typeMatches(tallied);
+        std::vector<std::optional<UnderAny>> typeUnder(tallied);
+        for (std::size_t type = 0; type < tallied; ++type) {
+            if (!tally->types[type].folders.empty())
+                typeUnder[type].emplace(index, tally->types[type].folders);
+        }
+        for (std::size_t slice = nextSlice.fetch_add(1, std::memory_order_relaxed); slice < slices;
+            slice = nextSlice.fetch_add(1, std::memory_order_relaxed)) {
+            if (cancelled.load(std::memory_order_relaxed))
+                return;
+            if (isCancelled && isCancelled()) {
+                cancelled.store(true, std::memory_order_relaxed);
+                return;
+            }
+            const std::size_t first = slice * kSliceSize;
+            const std::size_t count = std::min(kSliceSize, slotCount - first);
+            const EntryScan* entries
+                = index.scanChunk(first >> FileIndex::kChunkBits).data() + (first & (FileIndex::kChunkSize - 1));
+            const std::uint8_t* priors = index.priorBlock(first >> FileIndex::kChunkBits);
+            const std::size_t priorAt = first & (FileIndex::kChunkSize - 1);
+            for (std::size_t i = 0; i < count; ++i) {
+                const EntryScan& e = entries[i];
+                if (e.flags & (EntryFlag::Deleted | EntryFlag::Root))
+                    continue;
+                if (options.foldersOnly && !e.isDir())
+                    continue;
+                if (options.filesOnly && e.isDir())
+                    continue;
+                if (!bits.has(e.nameOffset))
+                    continue;
+                const auto id = static_cast<EntryId>(first + i);
+                const FileTime modified = knownTime(index.modified(id));
+                const FileSize size = wantSize && !e.isDir() ? index.size(id) : kUnknownSize;
+                if (!filter.fits(modified, size, e.isDir()))
+                    continue;
+                if (!filter.folders.empty() && !under(e))
+                    continue;
+                if (typeScope && !(*typeScope)(e))
+                    continue;
+                if (withinScope && !std::ranges::binary_search(options.within, id) && !(*withinScope)(e))
+                    continue;
+                if (filter.directIn != kNoEntry && e.parent != filter.directIn)
+                    continue;
+                const std::uint8_t own = bits.scoreAt(e.nameOffset);
+                int score = own;
+                bool fuzzy = false;
+                if (own == kSlowName) {
+                    // A name with Chinese characters: the matcher scores it, and says
+                    // whether a hidden folder or a file rule leaves it out.
+                    NameMatcher::SkipReason skipped = NameMatcher::SkipReason::None;
+                    const NameMatcher::MatchResult matched
+                        = matcher.matchDetailed(index, e, seen, id, skipped, checkExcluded, false);
+                    if (!matched.matched())
+                        continue;
+                    if (skipped == NameMatcher::SkipReason::HiddenFolder) {
+                        ++hiddenFolders;
+                        continue;
+                    }
+                    if (skipped == NameMatcher::SkipReason::ExcludedFile) {
+                        ++excludedFiles;
+                        continue;
+                    }
+                    score = matched.score;
+                    fuzzy = matched.fuzzy;
+                } else {
+                    // The same two the matcher tests, at the same places: an excluded
+                    // extension or name, and a hidden folder.
+                    bool excluded = false;
+                    if (checkExcluded && !e.isDir()) {
+                        std::size_t extLength = 0;
+                        const std::string_view name = index.fileName(e, extLength);
+                        excluded = (extLength > 0
+                                       && std::any_of(options.excludedExtensions.begin(), options.excludedExtensions.end(),
+                                           [&](const std::string& x) {
+                                               return text::equalsFolded(name.substr(name.size() - extLength), x);
+                                           }))
+                            || (!options.excludedFileNames.empty() && nameMatchesAny(name, options.excludedFileNames));
+                    }
+                    const bool hidden = options.hiddenFolders && options.hiddenFolders->hides(index, e, hiddenMemo);
+                    if (excluded && hidden)
+                        continue; // left out by both: shown by neither, counted as neither
+                    if (excluded) {
+                        ++excludedFiles;
+                        continue;
+                    }
+                    if (hidden) {
+                        ++hiddenFolders;
+                        continue;
+                    }
+                }
+                ++matches;
+                if (tallyMap) {
+                    if (e.isDir()) {
+                        ++folderMatches;
+                    } else {
+                        const auto tallyKind = [&](std::uint16_t type) {
+                            if (!typeUnder[type] || (*typeUnder[type])(e))
+                                ++typeMatches[type];
+                        };
+                        std::size_t extLength = 0;
+                        const std::string_view name = index.fileName(e, extLength);
+                        if (const auto* kinds = tallyMap->kindsOf(name.substr(name.size() - extLength)))
+                            std::ranges::for_each(*kinds, tallyKind);
+                        std::ranges::for_each(tallyMap->everyFile(), tallyKind);
+                    }
+                }
+                if (!visiting)
+                    continue;
+                const std::uint8_t prior = priors ? priors[priorAt + i] : 0;
+                // The most this entry could score: its name's own, the most its kind
+                // and a listed type add, less the least its depth takes off.
+                const int most = score + bonusRoom(e.isDir(), bits.preferredName(e.nameOffset)) - depthRoom(prior);
+                std::atomic<int>& floor = apart && e.isDir() ? floorFolders : floorFiles;
+                if (most < floor.load(std::memory_order_relaxed))
+                    continue;
+                if (own != kSlowName && e.isDir()) {
+                    // A folder's name has no extension to leave out of the term: one
+                    // ending in one that is the term scores a touch lower ("a" for a.b).
+                    const std::uint8_t ownDir = plainNameScore(index.name(e), 0, options.fastTerm);
+                    if (ownDir != kNoScore)
+                        score = ownDir;
+                }
+                int hitScore = score + staticBonus(e);
+                if (prefer && !e.isDir())
+                    hitScore += preferredBonus(index, e, matcher, options.preferred);
+                TopHits<decltype(order)>& heap = apart && e.isDir() ? folders : top;
+                NameHit hit {.id = id,
+                    .score = hitScore,
+                    .modified = modified > options.trustedUntil ? FileTime {0} : modified,
+                    .inside = false,
+                    .fuzzy = fuzzy,
+                    .size = size};
+                if (!heap.mayAccept(hit))
+                    continue;
+                hit.score -= std::min(index.depth(id), 12);
+                heap.push(hit);
+                const int held = heap.floorScore();
+                if (held > floor.load(std::memory_order_relaxed))
+                    floor.store(held, std::memory_order_relaxed);
+            }
+        }
+        total.fetch_add(matches, std::memory_order_relaxed);
+        if (tallyMap) {
+            folderTotal.fetch_add(folderMatches, std::memory_order_relaxed);
+            for (std::size_t type = 0; type < tallied; ++type)
+                typeTotals[type].fetch_add(typeMatches[type], std::memory_order_relaxed);
+        }
+        if (hiddenFolders > 0)
+            hiddenFolderTotal.fetch_add(hiddenFolders, std::memory_order_relaxed);
+        if (excludedFiles > 0)
+            excludedFileTotal.fetch_add(excludedFiles, std::memory_order_relaxed);
+        partial[part] = top.take();
+        if (apart)
+            partialFolders[part] = folders.take();
+    });
+
+    output.cancelled = cancelled.load();
+    if (output.cancelled)
+        return output;
+
+    const auto order = makeOrder(index);
+    const auto merge = [&](std::vector<std::vector<NameHit>>& lists) {
+        std::vector<NameHit> hits;
+        std::size_t merged = 0;
+        for (const auto& p : lists)
+            merged += p.size();
+        const std::size_t budget = limit > merged / 8 ? merged : limit * 8;
+        hits.reserve(budget);
+        for (auto& p : lists) {
+            if (hits.size() + p.size() > budget && hits.size() > limit) {
+                std::nth_element(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(limit), hits.end(), order);
+                hits.resize(limit);
+            }
+            hits.insert(hits.end(), p.begin(), p.end());
+            std::vector<NameHit>().swap(p);
+        }
+        keepBest(hits, limit, order);
+        if (hits.capacity() > hits.size() * 2)
+            return std::vector<NameHit>(hits.begin(), hits.end());
+        return hits;
+    };
+    output.hits = merge(partial);
+    if (apart) {
+        const std::vector<NameHit> folderHits = merge(partialFolders);
+        output.hits.insert(output.hits.end(), folderHits.begin(), folderHits.end());
+        std::inplace_merge(output.hits.begin(), output.hits.end() - static_cast<std::ptrdiff_t>(folderHits.size()),
+            output.hits.end(), order);
+    }
+    output.totalMatches = total.load();
+    g_lastScanMs.store(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - built).count(),
+        std::memory_order_relaxed);
+    if (tally) {
+        output.typeCounts.all = output.totalMatches;
+        output.typeCounts.folders = folderTotal.load();
+        for (const std::atomic<std::size_t>& count : typeTotals)
+            output.typeCounts.types.push_back(count.load());
+    }
+    output.hiddenFolderMatches = hiddenFolderTotal.load();
+    output.excludedFileMatches = excludedFileTotal.load();
+    return output;
+}
+
 // `makeOrder(index)`: the order for one slice (or the merge), made anew each
 // time (PathOrder keeps a slice's folder paths).
 template <typename MakeOrder>
@@ -568,6 +978,12 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
 {
     NameSearchOutput output;
     const std::size_t limit = options.limit;
+    // One plain term ("a"): a pass of its own, which scores a name once instead
+    // of every entry (searchPlain). The order and the skipping are its only
+    // requirements; anything else keeps the pass below, as it was.
+    if (!options.fastTerm.empty() && options.skipMode == NameSearchOptions::SkipMode::Shown
+        && options.insideFirst == kNoEntry && options.order.key == SortKey::Rank && options.rankBy == RankBy::Match)
+        return searchPlain(index, matcher, options, pool, isCancelled, makeOrder);
     // Files and folders apart as the caller asks (KindOrder). The panel asks
     // not to in a column's order: that is one list; the launcher's sorts
     // (#44) keep the kinds apart, each in the order.
