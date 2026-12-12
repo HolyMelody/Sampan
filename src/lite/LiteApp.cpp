@@ -710,6 +710,14 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
         m_cliActive->rows = results;
         m_cliActive->finished = true;
         m_cliActive->elapsedUs = elapsedUs;
+        // A --tally request gets its numbers in a pass of their own, which the
+        // engine runs after this one (typeCounts, then). Holding the answer
+        // here is what lets the JSON carry them; the timeout still closes it
+        // if the counting is cancelled.
+        if (m_cliActive->tally && m_cliActive->countsRequested) {
+            m_cliActive->countsPending = true;
+            return;
+        }
         finishCliRequest(true);
         return;
     }
@@ -806,6 +814,18 @@ void LiteApp::onNameLeftOut(quint64 id, const ws::NameLeftOut& leftOut)
 
 void LiteApp::onTypeCounts(quint64 id, const ws::NameTypeCounts& counts)
 {
+    // A CLI request that asked for --tally keeps the numbers for its own JSON:
+    // the strip is not on screen for a script, and "same query, same counts" is
+    // something an A/B has to be able to read, not guess.
+    if (m_cliActive && id == m_cliActive->requestId) {
+        if (m_cliActive->tally)
+            m_cliActive->counts = counts;
+        if (m_cliActive->countsPending) {
+            m_cliActive->countsPending = false;
+            finishCliRequest(true); // the numbers are in: answer with them
+        }
+        return;
+    }
     if (!m_window || id != m_requestId || m_contentMode)
         return;
     // An empty list is the engine saying "no numbers for this one": its
@@ -1503,6 +1523,7 @@ void LiteApp::pumpCliRequests()
     if (req.tally && !req.content && !request.text.isEmpty()) {
         for (int i = 0; i < fileTypeCount(); ++i)
             request.countTypes.append({fileTypeExtensions(i), QStringList()});
+        req.countsRequested = true; // the answer waits for typeCounts to land
     }
     if (req.content) {
         request.contentExtensions = kContentExtensions;
@@ -1558,6 +1579,18 @@ void LiteApp::finishCliRequest(bool completed)
             ws::g_lastBuildMs.load(std::memory_order_relaxed));
         root.insert(QStringLiteral("scan_ms"),
             ws::g_lastScanMs.load(std::memory_order_relaxed));
+        // --tally: the numbers the type strip would show, so an A/B of the
+        // search passes can compare counts instead of trusting them.
+        if (req.tally) {
+            QJsonArray types;
+            for (qint64 count : req.counts.types)
+                types.append(count);
+            QJsonObject counts;
+            counts.insert(QStringLiteral("all"), req.counts.all);
+            counts.insert(QStringLiteral("folders"), req.counts.folders);
+            counts.insert(QStringLiteral("types"), types);
+            root.insert(QStringLiteral("counts"), counts);
+        }
         root.insert(QStringLiteral("results"), results);
         out = QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
         {

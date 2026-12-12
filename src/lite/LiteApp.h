@@ -110,6 +110,9 @@ private:
         bool regex = false;
         int chip = -1; // the type strip's chip: -1 不限, -2 文件夹, 0.. kinds
         bool tally = false; // count the type chips too (what typing asks for)
+        ws::NameTypeCounts counts; // with tally: the numbers the chips would show
+        bool countsRequested = false; // the engine was asked to count (text typed)
+        bool countsPending = false; // results are in; the counting pass is not
         int limit = 100;
         quint64 requestId = 0;
         QList<ws::SearchResult> rows;

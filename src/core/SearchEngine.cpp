@@ -925,14 +925,15 @@ bool earlyExitOff()
     return off;
 }
 
-// SAMPAN_EARLY_EXIT=1: the one-plain-term fast path, which is off unless asked
-// for — a wide single letter is the case it was built for, and it is not yet
-// cleared for the everyday search (see the notes on the branch). Read once.
+// The one-plain-term fast path ("a", a letter most names hold): on by default
+// since 2026-12-12, when the A/B on the shipped index held the same 500 rows in
+// the same order and the same chip counts as the old pass, at a fifth of the
+// scan. SAMPAN_EARLY_EXIT=0 (or SAMPAN_NO_EARLY_EXIT=1) puts it back. Read once.
 bool earlyExitOn()
 {
     static const bool on = [] {
-        const QByteArray value = qgetenv("SAMPAN_EARLY_EXIT");
-        return !value.isEmpty() && value != "0";
+        const QByteArray off = qgetenv("SAMPAN_EARLY_EXIT");
+        return off.isEmpty() || off != "0";
     }();
     return on;
 }
