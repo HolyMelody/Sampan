@@ -1824,6 +1824,7 @@ void IndexService::run(std::stop_token stop, Pass pass)
             FileIndex& loaded = *contents->index;
             m_content->restore(contents->attachment, loaded.slotCount());
             contents->attachment = decltype(contents->attachment)();
+            diagnostics::traceStart("content-restored");
             if (!m_contentIndexer->enabled())
                 m_content->clear(); // turned off: its files go once the snapshot is saved without it
             const std::size_t dropped = dropStaleRoots(loaded, volumes, known)
@@ -1854,6 +1855,7 @@ void IndexService::run(std::stop_token stop, Pass pass)
                 }
             }
             noteFoldersChanged();
+            diagnostics::traceStart("scope-restored");
             diagnostics::traceStart("scope-and-content-restored");
             setState(State::Ready);
             diagnostics::traceStart("ready");
