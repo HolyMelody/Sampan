@@ -309,3 +309,12 @@ A 的分段实测（热缓存，`SAMPAN_TRACE=1`）：映射 0–15 ms、规则 
 3. 非 NTFS 收口（边扫边出、首扫进度、网络盘限速）。
 4. fzs 提权代跑 + skill 两处同步。
 5. 零运行时依赖收口（删兜底文案与分支、对标脚本挪 `tests/bench/`）。
+
+### 14.6 追加：Release 构建在本机会崩（与本次改动无关）
+
+- 现象：`cmake --preset release`（Ninja + `/O2 /Ob2 /DNDEBUG`）构建的 `Sampan.exe`，在本机 `--hide` 启动后 trace 走到 `ready`，随后 2–6 s 内退出，退出码 `0xC0000005`（访问违例）。同一份数据目录、同一台机器，`D:\Wu\WinShunLite-phase4\build\local\Sampan.exe`（14:22 构建，同样是 Ninja + Release + 同样 flags）连续跑 40 s 无异常。
+- 用 `git stash` 去掉本轮全部改动、只留 `8dac9836` 重编 release，**同样崩**。所以不是条目字段／脚本让路／计数格式化引入的。
+- 已知配置差异只有一处：`WINSHUN_BUILD_TESTS`（stable 那份是 OFF，preset release 是 ON）。这条**只是嫌疑，未证实**：关掉它重配时，`cmake -S . -B build\release -DWINSHUN_BUILD_TESTS=OFF` 在本机报缺 SDK 组件、配置失败，没有走到构建，所以没有结论。
+- 另一处已复现的坑：**冷建索引时会被自己的看门狗杀掉重启**（`startHangWatchdog`：UI 线程 10 s 不应答就 `restartSelf`），冷建期间表现为"entries 涨到 2.1 M 又回到 30 万"的死循环，永远 ready 不了。热索引下不会。
+- 因此本轮部署**没有换掉**用户那份能用的产物：`D:\Wu\Sampan\Sampan.exe` 仍是 14:22 的 stable 构建；本轮构建留在同目录 `Sampan.mine-3ea0b175.exe`，等崩溃查清再换。
+- 下一步（按顺序）：① 给 `Sampan.exe` 打开 WER LocalDumps 抓 AV 的 dump，或直接跑 `--preset asan` 出一份；② 用 8dac9836 在 clean 目录按 `WINSHUN_BUILD_TESTS=OFF` 重编对照；③ 查清看门狗在冷建时的误杀（阈值或暂停条件）；三条都清楚了再谈把 v12 与早停往主线合。
