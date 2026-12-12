@@ -83,6 +83,9 @@ public:
     // Cleared when a new search starts, so the strip never shows a number of
     // the query before.
     void setTypeCounts(qint64 all, qint64 folders, const QList<qint64>& types);
+    // Whether those numbers are exact or only close (a scan stopped early).
+    // Not set: exact, drawn as they are counted.
+    void setCountsApproximate(bool approximate);
     void clearTypeCounts();
     // 窗口材质总闸: 0 自动 / 1 磨砂(抓屏材质) / 2 关闭(纯色 #F5F5F7).
     // The app owns persistence; the window only applies it.
@@ -415,6 +418,8 @@ private:
     QList<qint64> m_typeCounts;
     qint64 m_countAll = -1;
     qint64 m_countFolders = -1;
+    // Counts that a stopped-early scan only estimated: drawn as "约 1,500,000".
+    bool m_countsApproximate = false;
     DWORD m_shownTick = 0; // GetTickCount at show(); focus bounces right after are forgiven
     DWORD m_launcherGrace = 0; // a summon from a second launch: forgive the click that started it
     // Status strip, right end: ⓘ and the clear-history broom, drawn as glyphs

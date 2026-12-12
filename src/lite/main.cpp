@@ -240,6 +240,9 @@ struct CliOptions {
     bool tally = false; // count the type chips too, as the box does while typing
     int chip = -1; // the type strip: -1 不限, -2 文件夹, 0.. kinds
     int limit = 100;
+    // --fg: ask as the box does, ahead of any script's request (a diagnostic,
+    // for timing a keystroke while a --batch runs). Default: give way to typing.
+    bool foreground = false;
     QStringList fields; // empty: everything the instance sends
 };
 
@@ -250,6 +253,8 @@ CliOptions parseCli(const QStringList& args)
         const QString& a = args.at(i);
         if (a == QLatin1String("--content")) {
             options.content = true;
+        } else if (a == QLatin1String("--fg")) {
+            options.foreground = true;
         } else if (a == QLatin1String("--tally")) {
             options.tally = true;
         } else if (a == QLatin1String("--regex")) {
@@ -281,6 +286,8 @@ QByteArray requestOf(const CliOptions& options, const QString& text)
     request.insert(QStringLiteral("tally"), options.tally);
     request.insert(QStringLiteral("chip"), options.chip);
     request.insert(QStringLiteral("limit"), options.limit);
+    if (options.foreground)
+        request.insert(QStringLiteral("fg"), true);
     return QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
 }
 
@@ -494,7 +501,7 @@ int main(int argc, char** argv)
                        "  --hide     stay resident without showing\n"
                        "  --cli      query the resident index, JSON on stdout:\n"
                        "               Sampan --cli <words...> [--content] [--limit N]\n"
-                       "               [--regex] [--tally] [--chip N] [--fields a,b]\n"
+                       "               [--regex] [--tally] [--fg] [--chip N] [--fields a,b]\n"
                        "  --batch    many queries in one process: one query per line on\n"
                        "             stdin, one JSON line each on stdout (same flags as\n"
                        "             --cli). The pipe and process start are paid once.\n"

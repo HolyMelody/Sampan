@@ -569,6 +569,7 @@ SearchResult fromIndex(const FileIndex& index, EntryId id)
     if (const FileSize size = e.isDir() ? kUnknownSize : index.size(id); size != kUnknownSize)
         r.size = static_cast<std::int64_t>(unpackSize(size));
     r.emptyFolder = e.isDir() && emptyInIndex(index, id);
+    r.flags = e.flags;
     return r;
 }
 
@@ -1496,6 +1497,7 @@ SearchEngine::~SearchEngine()
         m_destroying = true;
         for (std::optional<Job>& pending : m_pending)
             pending.reset();
+        m_background.clear(); // scripts' requests too: nothing answers them now
         m_drivesFor.reset();
         leaveBehind(std::chrono::steady_clock::now());
         m_latest.store(~quint64 {0}); // marks any running job stale
@@ -1561,6 +1563,15 @@ quint64 SearchEngine::submit(Request request)
     const quint64 id = ++m_counter;
     const auto now = std::chrono::steady_clock::now();
     const Lane lane = laneOf(request);
+    if (request.background) {
+        // A script's: in its own queue, not the slot a keystroke replaces.
+        // m_latest is left alone, so typing does not mark it abandoned and
+        // it does not mark what is being typed abandoned either.
+        m_background.push_back(Job {id, std::move(request), now});
+        ensureWorkerLocked(lane);
+        m_cv.notify_all();
+        return id;
+    }
     leaveBehind(now);
     m_latest.store(id);
     if ((lane == Lane::Names && request.nameSet == NameSet::Shown)
@@ -1571,6 +1582,10 @@ quint64 SearchEngine::submit(Request request)
     for (std::optional<Job>& pending : m_pending)
         pending.reset(); // one waiting on the other lane is old now too
     m_pending[static_cast<std::size_t>(lane)] = Job {id, std::move(request), now};
+    // A script's search now running stops at its next slice: nobody's list
+    // should wait for somebody's batch.
+    if (m_backgroundRunning.load(std::memory_order_relaxed) != 0)
+        m_yield.store(true, std::memory_order_relaxed);
     ensureWorkerLocked(lane);
     m_cv.notify_all();
     return id;
@@ -1600,18 +1615,30 @@ void SearchEngine::workerLoop(std::stop_token stop, Lane lane)
     const bool scans = lane == Lane::Scans;
     for (;;) {
         Job job;
+        bool background = false;
         {
             std::unique_lock lock(m_mutex);
             if (scans)
                 m_scanRunning = 0;
-            if (!m_cv.wait(lock, stop, [&] { return pending.has_value(); }))
+            if (!m_cv.wait(lock, stop, [&] { return pending.has_value() || !m_background.empty(); }))
                 return;
-            job = std::move(*pending);
-            pending.reset();
-            if (scans)
-                m_scanRunning = job.id;
+            if (pending.has_value()) {
+                job = std::move(*pending);
+                pending.reset();
+                if (scans)
+                    m_scanRunning = job.id;
+            } else {
+                // A script's request, taken only because nothing is being
+                // typed. A keystroke arriving from here on stops it (m_yield,
+                // through abandoned()) and it is put back at the front.
+                job = std::move(m_background.front());
+                m_background.pop_front();
+                background = true;
+                m_yield.store(false, std::memory_order_relaxed);
+                m_backgroundRunning.store(job.id, std::memory_order_relaxed);
+            }
         }
-        if (isStale(job.id))
+        if (!background && isStale(job.id))
             continue;
         std::atomic<int>& running = scans ? s_scansRunning : s_namesRunning;
         running.fetch_add(1, std::memory_order_relaxed);
@@ -1622,6 +1649,17 @@ void SearchEngine::workerLoop(std::stop_token stop, Lane lane)
             runContentSearch(job);
         else
             runDriveWalk(job);
+        if (!background)
+            continue;
+        const bool yielded = m_yield.load(std::memory_order_relaxed);
+        m_backgroundRunning.store(0, std::memory_order_relaxed);
+        if (yielded) {
+            // Stopped to let a keystroke through: the same request again,
+            // after it, from the start (nothing half-done is ever answered).
+            std::lock_guard lock(m_mutex);
+            if (!m_destroying)
+                m_background.push_front(std::move(job));
+        }
     }
 }
 
@@ -1692,7 +1730,7 @@ void SearchEngine::runNameSearch(const Job& job)
                  "same, %lld listing the open windows, %lld the rest; its parallel loops waited %lld for their turn and "
                  "%lld for the pool's threads; ended at: %s; running now in all of WinShun: %d name searches, %d content scans; "
                  "Windows' memory %d%% in use, %lu page faults in all of WinShun meanwhile)",
-            ms(end - job.submitted), isStale(job.id) ? ", left behind by a newer request" : "", ms(began - job.submitted),
+            ms(end - job.submitted), abandoned(job.id) ? ", left behind by a newer request or given way to one" : "", ms(began - job.submitted),
             ms(lockWait), ms(names), ms(onDisk), ms(alike), ms(windowsTime), std::max(0LL, ms(rest)),
             ms(pool.forTurn - poolBefore.forTurn), ms(pool.forThreads - poolBefore.forThreads), phase,
             s_namesRunning.load(std::memory_order_relaxed), s_scansRunning.load(std::memory_order_relaxed), memoryLoad(),
@@ -1730,8 +1768,8 @@ void SearchEngine::runNameSearch(const Job& job)
         const auto lock = index->readLock();
         lockWait = Clock::now() - began;
         phase = "listing the newest files";
-        const NewestOutput out = newestFiles(*index, options, m_pool, [&] { return isStale(job.id); });
-        if (out.cancelled || isStale(job.id))
+        const NewestOutput out = newestFiles(*index, options, m_pool, [&] { return abandoned(job.id); });
+        if (out.cancelled || abandoned(job.id))
             return;
         for (const NameHit& hit : out.hits) {
             SearchResult r = fromIndex(*index, hit.id);
@@ -1744,7 +1782,7 @@ void SearchEngine::runNameSearch(const Job& job)
         phase = "listing the recent items";
         const int recentLimit = std::min(std::max(0, request.limit), std::clamp(request.recentItems, 1, 200));
         qsizetype next = 0;
-        while (results.size() < recentLimit && next < request.history.size() && !isStale(job.id)) {
+        while (results.size() < recentLimit && next < request.history.size() && !abandoned(job.id)) {
             std::vector<RecentItem> round;
             QStringList paths;
             while (next < request.history.size() && results.size() + std::ssize(round) < recentLimit) {
@@ -1917,7 +1955,7 @@ void SearchEngine::runNameSearch(const Job& job)
                 .excludedExtensions = named.excludedExtensions,
                 .excludedFileNames = named.excludedFileNames};
             const NameSearchOutput out
-                = searchNames(*index, matcher, options, m_pool, [&] { return isStale(job.id); });
+                = searchNames(*index, matcher, options, m_pool, [&] { return abandoned(job.id); });
             if (countNow && fastTerm.empty() && !out.cancelled) {
                 kindCounts = out.typeCounts;
             } else if (counting) {
@@ -1934,12 +1972,12 @@ void SearchEngine::runNameSearch(const Job& job)
                     count.hiddenFolders = words.hiddenFolders;
                     count.excludedExtensions = words.excludedExtensions;
                     count.excludedFileNames = words.excludedFileNames;
-                    const NameSearchOutput out = searchNames(*index, all, count, m_pool, [&] { return isStale(id); });
+                    const NameSearchOutput out = searchNames(*index, all, count, m_pool, [&] { return abandoned(id); });
                     return out.cancelled ? std::nullopt : std::optional<TypeCounts>(out.typeCounts);
                 };
             }
             names = Clock::now() - began - lockWait;
-            if (out.cancelled || isStale(job.id))
+            if (out.cancelled || abandoned(job.id))
                 return;
             total = static_cast<qint64>(out.totalMatches);
             const auto capped = [](std::size_t n) {
@@ -1977,7 +2015,7 @@ void SearchEngine::runNameSearch(const Job& job)
         if (request.nameSet != NameSet::Shown) {
             markOfflineShares(results, *m_index);
             phase = "done";
-            if (!isStale(job.id)) {
+            if (!abandoned(job.id)) {
                 if (!results.isEmpty())
                     emit driveResults(job.id, results);
                 emit driveProgress(job.id, static_cast<int>(results.size()), true);
@@ -2318,7 +2356,7 @@ void SearchEngine::runNameSearch(const Job& job)
             {
                 const auto lock = index->readLock();
                 const std::vector<EntryId> ids = findRelativePath(*index, steps, foldersOnly || typed.folder,
-                    kPathsSearched, m_pool, [&] { return isStale(job.id); });
+                    kPathsSearched, m_pool, [&] { return abandoned(job.id); });
                 for (const EntryId id : ids) {
                     SearchResult row = fromIndex(*index, id);
                     if (!ofType(row.path, row.isDir, types, hidden))
@@ -2329,7 +2367,7 @@ void SearchEngine::runNameSearch(const Job& job)
                     led.push_back({std::move(row), opened < 0 ? request.history.size() : opened, aside, index->depth(id)});
                 }
             }
-            if (isStale(job.id))
+            if (abandoned(job.id))
                 return;
             const auto keep = std::min(led.size(), kPathsLed);
             const FileTime until = trustedUntil();
@@ -2376,7 +2414,7 @@ void SearchEngine::runNameSearch(const Job& job)
         // nothing more. Each reading (行: xing, hang) is a search of its own;
         // an entry found by several keeps its best score. Typed in our own
         // box beside a folder: what is in it first here too.
-        if (results.isEmpty() && anywhere && relative().names.isEmpty() && !isStale(job.id)) {
+        if (results.isEmpty() && anywhere && relative().names.isEmpty() && !abandoned(job.id)) {
             phase = "names that sound the same";
             const auto alikeBegan = Clock::now();
             const auto alikeOnDisk = m_onDisk->waited(); // its recent items: counted with the others
@@ -2398,8 +2436,8 @@ void SearchEngine::runNameSearch(const Job& job)
                     .order = request.order,
                     .trustedUntil = trustedUntil(),
                     .preferred = preferred};
-                const NameSearchOutput out = searchNames(*index, spoken, options, m_pool, [&] { return isStale(job.id); });
-                if (out.cancelled || isStale(job.id))
+                const NameSearchOutput out = searchNames(*index, spoken, options, m_pool, [&] { return abandoned(job.id); });
+                if (out.cancelled || abandoned(job.id))
                     return;
                 for (const NameHit& hit : out.hits) {
                     const auto [it, added] = best.try_emplace(hit.id, hit);
@@ -2452,7 +2490,7 @@ void SearchEngine::runNameSearch(const Job& job)
         // chars), run an independent FZF V2 pass and mark rows approximate +
         // fuzzy so the UI displays a clear banner and discrete highlights.
         if (results.isEmpty() && effectiveFuzzy == FuzzyMode::Fallback && (typedPath.folder.isEmpty() || typedIn)
-            && relative().names.isEmpty() && isFuzzyEligible(query) && !isStale(job.id)) {
+            && relative().names.isEmpty() && isFuzzyEligible(query) && !abandoned(job.id)) {
             phase = "fuzzy fallback";
             const auto fuzzyBegan = Clock::now();
             const auto fuzzyOnDisk = m_onDisk->waited();
@@ -2471,8 +2509,8 @@ void SearchEngine::runNameSearch(const Job& job)
                     .order = request.order,
                     .trustedUntil = trustedUntil(),
                     .preferred = preferred};
-                out = searchNames(*index, fuzzyMatcher, options, m_pool, [&] { return isStale(job.id); });
-                if (out.cancelled || isStale(job.id))
+                out = searchNames(*index, fuzzyMatcher, options, m_pool, [&] { return abandoned(job.id); });
+                if (out.cancelled || abandoned(job.id))
                     return;
                 std::vector<EntryId> ids;
                 std::vector<char> elsewhere;
@@ -2501,7 +2539,7 @@ void SearchEngine::runNameSearch(const Job& job)
 
     // Nothing typed: every favorite (or those in the chosen group) first, in
     // its user's order; the recent items after them (not twice).
-    if (query.isEmpty() && !listing && request.favoritesOnStart && !request.favorites.isEmpty() && !isStale(job.id)) {
+    if (query.isEmpty() && !listing && request.favoritesOnStart && !request.favorites.isEmpty() && !abandoned(job.id)) {
         QList<const Favorite*> shown;
         for (const Favorite& f : request.favorites) {
             if (favoriteShown(request.scope, f, types) && favoriteMatchesGroupFilter(f, request.favoriteGroupFilter))
@@ -2516,7 +2554,7 @@ void SearchEngine::runNameSearch(const Job& job)
 
     // Nothing typed, 全部: the switches to keep in view (a keep-awake that is
     // on) above everything else, even the favorites.
-    if (query.isEmpty() && !listing && request.scope == Scope::All && !request.pinnedPlaces.isEmpty() && !isStale(job.id)) {
+    if (query.isEmpty() && !listing && request.scope == Scope::All && !request.pinnedPlaces.isEmpty() && !abandoned(job.id)) {
         SearchResults rows;
         for (const QString& path : request.pinnedPlaces) {
             const PlaceInfo* place = findPlace(*places, path);
@@ -2543,7 +2581,7 @@ void SearchEngine::runNameSearch(const Job& job)
     if (request.openWindows && request.scope == Scope::All && !query.isEmpty()
         && !query.hasFilters() && query.extensions.empty() && !listing && request.currentFolder.isEmpty()
         && request.extensions.isEmpty() && request.folders.isEmpty() && !request.filter.any()
-        && request.order.key == SortKey::Rank && request.rankBy == RankBy::Match && !isStale(job.id)) {
+        && request.order.key == SortKey::Rank && request.rankBy == RankBy::Match && !abandoned(job.id)) {
         phase = "listing the open windows";
         const auto windowsBegan = Clock::now();
         SearchResults windows = request.openWindows();
@@ -2555,21 +2593,21 @@ void SearchEngine::runNameSearch(const Job& job)
     // The rows of the query before stay on screen (dimmed) until these come;
     // how long that took goes in the log when it was long (slowLog).
     phase = "done";
-    if (isStale(job.id))
+    if (abandoned(job.id))
         return;
     if (!query.isEmpty())
         emit nameLeftOut(job.id, leftOut);
     emit resultsReady(job.id, results, total, timer.nsecsElapsed() / 1000);
-    if (countLater && !isStale(job.id)) {
+    if (countLater && !abandoned(job.id)) {
         phase = "counting by kind";
         kindCounts = countLater();
     }
-    if (kindCounts && !isStale(job.id)) {
+    if (kindCounts && !abandoned(job.id)) {
         NameTypeCounts counts {.all = static_cast<qint64>(kindCounts->all), .folders = static_cast<qint64>(kindCounts->folders)};
         for (const std::size_t count : kindCounts->types)
             counts.types.append(static_cast<qint64>(count));
         emit typeCounts(job.id, counts);
-    } else if (!request.countTypes.isEmpty() && !isStale(job.id)) {
+    } else if (!request.countTypes.isEmpty() && !abandoned(job.id)) {
         emit typeCounts(job.id, {}); // nothing typed, or a list that is not counted: no numbers
     }
     // Something typed, and the list is all there is: whether a drive the
@@ -2669,7 +2707,7 @@ void SearchEngine::runDriveWalk(const Job& job)
     const bool needFile = !types.empty();
     const EntryFilter& extraFilter = request.filter;
     const RankBy rankBy = request.rankBy;
-    const auto stale = [&] { return isStale(job.id); };
+    const auto stale = [&] { return abandoned(job.id); };
     std::optional<PreferredTypes> preferred;
     if (rankBy == RankBy::Match && !request.preferredTypes.isEmpty())
         preferred.emplace(foldedExtensions(request.preferredTypes));
@@ -2958,7 +2996,7 @@ void SearchEngine::runContentSearch(const Job& job)
     const char* phase = "looking for the folders named";
     const auto enter = [&](const char* next) {
         qWarning("WinShun: content job %llu phase -> %s", static_cast<unsigned long long>(job.id), next);
-        if (!isStale(job.id))
+        if (!abandoned(job.id))
             phase = next; // else the one it was stopped in stays
     };
     // Of the files in hand as it stopped, the slowest: its milliseconds times
@@ -2967,7 +3005,7 @@ void SearchEngine::runContentSearch(const Job& job)
     const auto stopLog = qScopeGuard([&] {
         using Clock = std::chrono::steady_clock;
         const Clock::time_point leftBehind {Clock::duration(m_scanLeftBehindAt.load())};
-        if (!isStale(job.id) || leftBehind < job.submitted)
+        if (!abandoned(job.id) || leftBehind < job.submitted)
             return; // not stopped by a request (the time is an earlier scan's)
         if (const auto took = Clock::now() - leftBehind; took > 1s) {
             const long long file = slowestFile.load();
@@ -2986,9 +3024,9 @@ void SearchEngine::runContentSearch(const Job& job)
         // Long reads (FileIndex::longReadLock): a writer waiting meanwhile
         // waits at its gate, not in front of the name searches typed now.
         const auto lock = index->longReadLock();
-        where = resolveScope(*index, request, scanPool(), [&] { return isStale(job.id); }, scope);
+        where = resolveScope(*index, request, scanPool(), [&] { return abandoned(job.id); }, scope);
     }
-    if (isStale(job.id))
+    if (abandoned(job.id))
         return;
     emit contentScope(job.id, where);
     // A name no folder has is among the words (Status::Words): no scope of its own.
@@ -3070,7 +3108,7 @@ void SearchEngine::runContentSearch(const Job& job)
     enter("picking the files to read");
     if (lookupTimer.elapsed() > 50) // a few milliseconds from the cache: it was read off the disk
         m_index->prewarmSoon(std::chrono::seconds(5));
-    if (isStale(job.id))
+    if (abandoned(job.id))
         return;
     // Where a file is, for ranking (contentRelevance): your own folders
     // first, then elsewhere, hidden ones, system and program folders.
@@ -3121,7 +3159,7 @@ void SearchEngine::runContentSearch(const Job& job)
         std::vector<std::vector<int>> otherTypesOf(index->chunkCount()); // per kind (otherTypes.count()), made when first met
         const bool bounded = request.filter.byTime() || request.filter.bySize(); // the panel's: when written, how large
         scanPool().parallelFor(index->chunkCount(), [&](std::size_t c) {
-            if (isStale(job.id))
+            if (abandoned(job.id))
                 return;
             UnderFolder inProfile(*index, personalFolders);
             UnderFolders inScope(*index, scope);
@@ -3259,7 +3297,7 @@ void SearchEngine::runContentSearch(const Job& job)
                     byTime ? sortTime(index->modified(id), until) : FileTime {0}, remote});
             }
         });
-        if (isStale(job.id))
+        if (abandoned(job.id))
             return;
         std::size_t count = 0;
         for (const auto& f : found)
@@ -3338,7 +3376,7 @@ void SearchEngine::runContentSearch(const Job& job)
         std::clamp<std::size_t>(candidates.size(), 1, static_cast<std::size_t>(std::clamp(request.contentThreads, 1, 64))));
     int running = threadCount;
 
-    const auto stale = [&] { return isStale(job.id); };
+    const auto stale = [&] { return abandoned(job.id); };
     const auto flush = [&](bool finished) {
         SearchResults out;
         {
@@ -3568,7 +3606,7 @@ void SearchEngine::runContentSearch(const Job& job)
         }
     }
     flush(true);
-    if (!request.contentIndexedOnly && request.contentSet == ContentSet::Listed && !isStale(job.id)
+    if (!request.contentIndexedOnly && request.contentSet == ContentSet::Listed && !abandoned(job.id)
         && found.load() < request.maxContentResults) {
         std::lock_guard lock(m_mutex);
         m_drivesFor = job.id;

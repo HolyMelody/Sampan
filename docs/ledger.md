@@ -262,3 +262,72 @@ A 的分段实测（热缓存，`SAMPAN_TRACE=1`）：映射 0–15 ms、规则 
 ---
 
 （本账随代码走；每次实测、每次否掉一条方案，都回来补一行。）
+
+---
+
+## 14. 2026-12-12 夜：条目字段、脚本让路、类型条计数（含实测与一次崩溃报告）
+
+### 14.1 做了什么
+
+| 改动 | 文件 | 验收 |
+|---|---|---|
+| `--cli` / `--batch` 每行新增 `created`（Unix 秒）、`ext`（小写、无点）、`attrs`（hidden / offline / remote / lowpriority / empty） | `SearchTypes.h`（`SearchResult::flags`）、`SearchEngine.cpp`（`fromIndex` 填 flags）、`LiteApp.cpp`（JSON 组装） | `--cli 报告` 返回 `created`、`ext:"md"`、`attrs:["lowpriority"]` 三类字段 |
+| 脚本请求不再挤占键盘：`Request::background`，脚本请求进独立队列 `m_background`，只在没有按键请求等待时运行；按键一到，当前脚本作业在下一片（slice）处停手、**放回队首重跑**（不交出半份结果） | `SearchEngine.h/.cpp`（`submit`、`workerLoop`、`abandoned()` 取代 33 处 `isStale`） | 批量 60 条全部有应答、`total` 与单独跑逐行一致；插入 4 次 `--fg` 后批量从 1.5 s 拉到 12 s（脚本付时间，人不受影响） |
+| `--fg`：按“按键”的方式发请求，仅用于测量（默认脚本请求仍让路） | `main.cpp`、`LiteApp.h/.cpp` | `--cli a --fg` 与不带 `--fg` 都可跑 |
+| 类型条计数从 `9999+` 改为千分位真数（`1,500,000`），并为将来的近似计数留 `约 ` 前缀开关（`setCountsApproximate`，默认关） | `LiteWindow.h/.cpp` | 宽查询计数不再被截成 9999+ |
+
+### 14.2 实测（本机，Feb 基线之上）
+
+| 项 | 数 |
+|---|---|
+| `a` / limit 20 引擎耗时，空闲 | 中位 163–184 ms（样本 3 + 8，`scan_ms` 140–200） |
+| 同上，60 条 `--batch` 同时跑 | 中位 139–237 ms（同一批样本里正负都出现过） |
+| 批量完整性 | 60/60 应答，`total` 与单独跑逐行一致，0 空结果 |
+| 批量被 4 次 `--fg` 插队 | 1.5 s → 12.3 s（脚本让路的代价，按键端不变慢） |
+
+**结论**：脚本在跑时，按键的引擎耗时落在噪声带内（±20% 以内，方向不定）。工程上说得通：脚本作业在片边界被停、放回队首，不是并行抢核。
+**但**：本机此刻 CPU 100%（多个 Doubao 进程常驻），`--status` 墙钟 1.7 s、`--version` 0.58 s，所有“墙钟”数字都不可信；可信的是引擎自报的 `ms`。要重新出墙钟表，得等机器空下来、并且单独测一次管道往返。
+
+### 14.3 早停（宽查询）为什么没在这一轮落
+
+原计划“轻扫描精确计数 + 严格上界早停”，读到实现后否掉了自己的方案：
+
+- `NameSearch` 的扫描是**先逐条 `matchDetailed` 再进堆**；tally 的计数发生在匹配之后，把 tally 移出热路径省不下宽查询的主要成本（`a` 的 1.5 M 条命中每条都要打分）。
+- 早停要成立，必须有“未扫部分得分不可能超过当前第 N 名”的**严格上界**。得分 = 名字匹配分 + 类型加成 − 深度（≤12），其中只有深度是条目级的、且只减不增；剩下的全由**名字**决定。也就是说：上界只能按名字算。
+- 所以正确的做法不是“在条目扫描里早停”，而是**名字级打分先做**：为每个不同名字（约 80 万）算一次分，按分排序，再按名字展开到条目（2.3 M），提前收够 N 条就停。这需要 `FileIndex` 多一张 name → entries 的表（约 2.3 M 个 id，加载时一次构建 ~30–50 ms），并且要把 filter / insideFirst / tally / skipMode 的语义逐条搬到新路径上——500 行量级的重写，不是加个开关。
+- 本轮不做的理由不是难，而是**验收标准是“前十与全量打分逐条一致”**：排名一旦被改，宽查询的“体感快”换来的是结果不对，比慢更糟。设计写在这里，下一轮按这个做。
+
+### 14.4 两次必须记住的事故
+
+1. **同树第三次被抢**：我给自己的隔离工作树 `WinShunLite-early`（分支 `feat/early-exit`）被另一路 AI 直接 `merge feat/v12-mapped` 进去，并把我的改动 `git stash` 掉了。教训升级：**不是“一人一树”就够，还要“一人一分支 + 树名与分支名对齐”**，否则对方会把你的树当成他的。本轮改为 `WinShunLite-fgp` / `feat/fields-priority`，从 `8dac9836` 起。
+2. **v12 零拷贝版启动后崩溃**：`fe4372d4`（v12 明文定宽快照 + 只读映射）在本机稳定复现 `0xC0000005`（访问违例），时间点在 `ready` 之后约 2 s，trace 走到 `ready` 就断。同一台机器、同一份数据目录，`8dac9836`（v12 之前）不崩。**这条要由做 v12 的那一路修**；修好之前不要把 v12 合进主线，也不要拿它的数字当基线。
+
+### 14.5 还没做（下一轮的顺序）
+
+1. 名字级打分 + 早停（14.3 的方案），验收：`a` 引擎 ≤15 ms、前十逐条一致、`SAMPAN_NO_EARLY_EXIT` 对照。
+2. UI `total` 接上 `setCountsApproximate`（等早停真正开启再用“约”）。
+3. 非 NTFS 收口（边扫边出、首扫进度、网络盘限速）。
+4. fzs 提权代跑 + skill 两处同步。
+5. 零运行时依赖收口（删兜底文案与分支、对标脚本挪 `tests/bench/`）。
+
+### 14.6 追加：Release 构建在本机会崩（与本次改动无关）
+
+- 现象：`cmake --preset release`（Ninja + `/O2 /Ob2 /DNDEBUG`）构建的 `Sampan.exe`，在本机 `--hide` 启动后 trace 走到 `ready`，随后 2–6 s 内退出，退出码 `0xC0000005`（访问违例）。同一份数据目录、同一台机器，`D:\Wu\WinShunLite-phase4\build\local\Sampan.exe`（14:22 构建，同样是 Ninja + Release + 同样 flags）连续跑 40 s 无异常。
+- 用 `git stash` 去掉本轮全部改动、只留 `8dac9836` 重编 release，**同样崩**。所以不是条目字段／脚本让路／计数格式化引入的。
+- 已知配置差异只有一处：`WINSHUN_BUILD_TESTS`（stable 那份是 OFF，preset release 是 ON）。这条**只是嫌疑，未证实**：关掉它重配时，`cmake -S . -B build\release -DWINSHUN_BUILD_TESTS=OFF` 在本机报缺 SDK 组件、配置失败，没有走到构建，所以没有结论。
+- 另一处已复现的坑：**冷建索引时会被自己的看门狗杀掉重启**（`startHangWatchdog`：UI 线程 10 s 不应答就 `restartSelf`），冷建期间表现为"entries 涨到 2.1 M 又回到 30 万"的死循环，永远 ready 不了。热索引下不会。
+- 因此本轮部署**没有换掉**用户那份能用的产物：`D:\Wu\Sampan\Sampan.exe` 仍是 14:22 的 stable 构建；本轮构建留在同目录 `Sampan.mine-3ea0b175.exe`，等崩溃查清再换。
+- 下一步（按顺序）：① 给 `Sampan.exe` 打开 WER LocalDumps 抓 AV 的 dump，或直接跑 `--preset asan` 出一份；② 用 8dac9836 在 clean 目录按 `WINSHUN_BUILD_TESTS=OFF` 重编对照；③ 查清看门狗在冷建时的误杀（阈值或暂停条件）；三条都清楚了再谈把 v12 与早停往主线合。
+
+### 14.7 冷建索引被看门狗杀成活锁（已修）
+
+- 现象：把索引目录挪走后冷启，`entries` 从 0 涨到 30–80 万就被打断，进程重启后再从 0 数起，永远到不了 `ready`；偶发一次退出码 `0xC0000005`（被杀在写盘中间）。
+- 根因：`LiteApp::startHangWatchdog()` 只看"UI 线程 10 s 没应答"就 `restartSelf()`。冷建 221 万条目要 80 s 左右，UI 线程本来就被占着，于是每 10 s 自杀一次。
+- 修法（`src/lite/LiteApp.cpp`，+15 行）：看门狗每轮先读 `m_index->state()`（`std::atomic`，跨线程安全），不是 `Ready` 就当"在建索引"处理——清空计时、不写 dump、不隐藏窗口、不重启。
+- 验证：`index` 目录改名后冷启，单 PID 一路建到 `ready`，用时 **82 s**（此前无限重启）；建完后 `a/blog/…` 四组查询 136 / 27 / 25 / 13 ms，`priv` 134 MB。
+- 结论：之前那份"Release 构建 2–6 s 崩"的复现，很可能就是这个自杀循环（schema 变更触发全量重建 → 被自己杀）。修掉之后同二进制连跑 15 min+ 无异常。
+
+### 14.8 环境事故：Qt 被第三方工具搬走
+
+- 构建中途 `D:\Qt\6.10.3` 被改名成 `D:\Qt\.6.10.3.dustless-moving\`（进程 `omnisweep-native.exe --bench-copy … E:\Dust` 正在跑），CMake 立刻 `Qt6_DIR-NOTFOUND`；几分钟后目录又被搬回原名，缓存里记的还是旧路径，于是 `cmake --build` 反复在"重新生成 build.ninja"这一步失败。
+- 处置：以 `-DCMAKE_PREFIX_PATH=<当前 Qt 路径>` 重配（70 s 配置 + 28 s 生成），再增量构建。**教训：构建失败先 `Test-Path $QTDIR\lib\cmake\Qt6\Qt6Config.cmake`，别先怀疑代码。**

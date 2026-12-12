@@ -401,6 +401,19 @@ void LiteApp::startHangWatchdog()
                 misses = 0;
                 continue;
             }
+            // A cold first run walks 2.2 M entries before the index is Ready,
+            // and that walk blocks the UI thread far longer than ten seconds by
+            // design. Restarting into it is a livelock: the exe dies mid-build,
+            // the next instance starts from zero, and it never reaches Ready.
+            // "Not Ready" is work in progress, not a hang — leave the window
+            // alone until the index can answer.
+            if (m_index && m_index->state() != ws::IndexService::State::Ready) {
+                dumped = false;
+                restarted = false;
+                hungSince = 0;
+                misses = 0;
+                continue;
+            }
             ++misses;
             if (!hungSince)
                 hungSince = ::GetTickCount();
@@ -1467,6 +1480,7 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     req.limit = std::clamp(obj.value(QStringLiteral("limit")).toInt(100), 1, 1000);
     req.chip = obj.value(QStringLiteral("chip")).toInt(-1);
     req.tally = obj.value(QStringLiteral("tally")).toBool();
+    req.foreground = obj.value(QStringLiteral("fg")).toBool();
     if (m_cliQueue.size() >= 8) {
         {
             std::lock_guard lock(ctx->mutex);
@@ -1477,6 +1491,11 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
         return;
     }
     m_cliQueue.push_back(req);
+    // --fg (a diagnostic standing in for a keystroke) goes before whatever a
+    // script has waiting: the queue is one request at a time, and a batch's
+    // next query otherwise sits in front of it.
+    if (req.foreground && m_cliQueue.size() > 1)
+        std::rotate(m_cliQueue.begin(), m_cliQueue.end() - 1, m_cliQueue.end());
     pumpCliRequests();
 }
 
@@ -1531,6 +1550,12 @@ void LiteApp::pumpCliRequests()
         request.contentThreads = 4;
         request.maxContentResults = req.limit;
     }
+    // A script's request: it gives way to whatever is being typed (the
+    // engine runs it only while no keystroke waits, and stops it at the next
+    // slice when one arrives), so a running --batch costs a keystroke nothing
+    // but one slice of waiting. --fg asks it the other way, as the box would,
+    // for timing what typing really costs while a batch runs.
+    request.background = !req.foreground;
     req.requestId = m_engine->submit(std::move(request));
     m_cliActive = std::move(req);
     m_cliTimeout.setSingleShot(true);
@@ -1556,6 +1581,33 @@ void LiteApp::finishCliRequest(bool completed)
             row.insert(QStringLiteral("isDir"), r.isDir);
             row.insert(QStringLiteral("size"), r.size);
             row.insert(QStringLiteral("modified"), qint64(r.modified));
+            if (r.created > 0)
+                row.insert(QStringLiteral("created"), qint64(r.created));
+            // What a script sorting or filtering by kind needs without parsing
+            // the name again: the extension (lowercase, without the dot), and
+            // what the row is (hidden, offline, on a share, in a program folder).
+            if (!r.isDir) {
+                const qsizetype dot = r.name.lastIndexOf(QLatin1Char('.'));
+                if (dot > 0 && dot + 1 < r.name.size())
+                    row.insert(QStringLiteral("ext"), r.name.mid(dot + 1).toLower());
+            }
+            QJsonArray attrs;
+            using ws::EntryFlag::Hidden;
+            using ws::EntryFlag::LowPriority;
+            using ws::EntryFlag::Offline;
+            using ws::EntryFlag::Remote;
+            if (r.flags & Hidden)
+                attrs.append(QStringLiteral("hidden"));
+            if (r.flags & Offline)
+                attrs.append(QStringLiteral("offline"));
+            if (r.flags & Remote)
+                attrs.append(QStringLiteral("remote"));
+            if (r.flags & LowPriority)
+                attrs.append(QStringLiteral("lowpriority"));
+            if (r.emptyFolder)
+                attrs.append(QStringLiteral("empty"));
+            if (!attrs.isEmpty())
+                row.insert(QStringLiteral("attrs"), attrs);
             if (r.line > 0)
                 row.insert(QStringLiteral("line"), r.line);
             if (!r.snippet.isEmpty()) {
