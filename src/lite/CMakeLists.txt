@@ -22,3 +22,12 @@ add_executable(liteprobe probe.cpp LiteQuery.h LiteQuery.cpp)
 target_link_libraries(liteprobe PRIVATE wscore Qt6::Core)
 target_include_directories(liteprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(liteprobe PROPERTIES AUTOMOC OFF)
+
+# wsab: the search regression gate — loads a snapshot with no crawler and no
+# volumes, runs a fixed list of queries, writes the totals, the engine's time
+# and the ranked paths. The same snapshot twice, diffed: what a change to the
+# search moved, and what it bought.
+add_executable(wsab abbench.cpp)
+target_link_libraries(wsab PRIVATE wscore Qt6::Core)
+target_include_directories(wsab PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(wsab PROPERTIES AUTOMOC OFF)

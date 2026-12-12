@@ -176,6 +176,11 @@ public:
         std::optional<std::vector<std::wstring>> selectedDrives; // unset: all; empty: no local disks
         bool rescanOnStartup = true; // walked volumes only: NTFS always catches up
         int rescanDelayMs = 15000;
+        // How many folders a walk reads at once. 0: one per processor (2 to 8),
+        // which is what a machine rebuilding its index at once can take; a box
+        // that is being typed into while it rebuilds asks for fewer, so the
+        // keystroke still gets a processor.
+        int walkThreads = 0;
         ContentIndexer::Options content;
         ContentIndexer::Timing contentTiming; // tests may shorten start / settle / gather / cooldown
         // The user's 暂停 of the content index (ContentIndexer::setUserPaused),

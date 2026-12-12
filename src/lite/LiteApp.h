@@ -121,6 +121,7 @@ private:
         int limit = 100;
         quint64 requestId = 0;
         QList<ws::SearchResult> rows;
+        qint64 totalMatches = -1; // what the engine counted; rows may be cut by limit
         bool finished = false;
         qint64 elapsedUs = 0; // the engine's own time, echoed as "ms" so a script
                               // can time a query without the pipe and spawn noise

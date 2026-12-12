@@ -244,6 +244,10 @@ bool LiteApp::start()
     }
     options.includeRemovable = false;
     options.rescanOnStartup = true;
+    // A box that is typed into while it rebuilds: two folders at a time, so a
+    // keystroke still finds a processor. The rebuild takes longer; nobody sees
+    // it, and the machine stays usable meanwhile.
+    options.walkThreads = 2;
     options.indexPrivateBudget = m_settings.indexPrivateBudget();
     options.volumeAccess = pickVolumeAccess();
     // The content index reads the listed types once, in the background, and
@@ -722,11 +726,13 @@ void LiteApp::doSubmitSearch(const QString& text)
 void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs)
 {
     lprobe::Scope probe("onResultsReady", static_cast<int>(results.size()));
-    Q_UNUSED(total);
     if (m_cliActive && id == m_cliActive->requestId && !m_cliActive->content) {
         m_cliActive->rows = results;
         m_cliActive->finished = true;
         m_cliActive->elapsedUs = elapsedUs;
+        // The engine's own count, not the rows it handed over: `total` is what
+        // matched, `results` is what fits in --limit.
+        m_cliActive->totalMatches = total;
         // A --tally request gets its numbers in a pass of their own, which the
         // engine runs after this one (typeCounts, then). Holding the answer
         // here is what lets the JSON carry them; the timeout still closes it
@@ -754,7 +760,9 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
     if (kSortModes[m_sortMode].byOpenCount)
         reorderByOpenCount(rows);
     m_window->setNameResults(rows);
-    m_statusCount = rows.size();
+    // What matched, not what the box holds: the status line says the number a
+    // reader would count in Explorer, however many rows the list keeps.
+    m_statusCount = total >= 0 ? static_cast<int>(std::min<qint64>(total, INT_MAX)) : static_cast<int>(rows.size());
     m_statusElapsedUs = elapsedUs;
     refreshNameStatus();
 }
@@ -1638,7 +1646,8 @@ void LiteApp::finishCliRequest(bool completed)
         QJsonObject root;
         root.insert(QStringLiteral("ok"), true);
         root.insert(QStringLiteral("completed"), completed && req.finished);
-        root.insert(QStringLiteral("total"), qint64(req.rows.size()));
+        root.insert(QStringLiteral("total"),
+            req.totalMatches >= 0 ? req.totalMatches : qint64(req.rows.size()));
         if (req.elapsedUs > 0)
             root.insert(QStringLiteral("ms"), double(req.elapsedUs) / 1000.0);
         // The engine's own split of that time (NameSearch): the distinct-name

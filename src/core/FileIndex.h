@@ -573,6 +573,12 @@ public:
     // f(offset, name) for every name stored in chunk `chunk` in order, also
     // those no entry has any more. Caller holds a read lock.
     std::size_t nameChunkCount() const noexcept { return m_names.size(); }
+    // Where every name in `chunk` starts (its offset inside the chunk), with
+    // the top bit saying whether it has Chinese characters. Built once and kept
+    // until a name is added: a pass over a chunk's names then reads one word per
+    // name instead of a length byte, a header and a string_view, which is what
+    // lets a scan of the chunk's bytes decide the rest. Caller holds a read lock.
+    const std::vector<std::uint32_t>& nameStarts(std::size_t chunk) const;
 
     // The bytes of one chunk, for a pass that scans the whole run of names at
     // once instead of visiting them one at a time (padded as the storage is:
@@ -738,6 +744,12 @@ private:
     std::vector<std::shared_ptr<FileTime[]>> m_created;
     std::vector<std::shared_ptr<std::uint8_t[]>> m_prior; // one class byte per entry (v12 snapshots)
     std::vector<std::shared_ptr<char[]>> m_names;
+    // nameStarts(): one word per stored name, built from m_names and dropped
+    // when a name is added (m_nameVersion).
+    mutable std::mutex m_nameStartsMutex;
+    mutable std::vector<std::vector<std::uint32_t>> m_nameStarts;
+    mutable std::size_t m_nameStartsVersion = static_cast<std::size_t>(-1);
+    std::size_t m_nameVersion = 0;
     std::size_t m_count = 0;
     std::size_t m_nameUsed = kNameChunkSize; // forces allocation on first use
     std::atomic<std::size_t> m_live {0};

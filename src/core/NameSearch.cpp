@@ -37,15 +37,15 @@ bool tallyMaskOn()
     return on;
 }
 
-// SAMPAN_NAME_SCAN=name: match one name at a time (a folded search per name,
-// the pass as it was), for A/B and for going back. Otherwise the whole chunk
-// is scanned once and every hit is mapped back to the name it falls in — the
-// per-name setup is what costs on names of twenty bytes. Read once.
+// SAMPAN_NAME_SCAN=region: scan a whole chunk of names once and map every hit
+// back to the name it falls in. Off by default: measured on the 2.2M-name index
+// it was slower (build 37.9 against 27.6 for a, 18.4 against 13.8 for png) and
+// it lost matches at the edges, so the per-name pass stays the one that runs.
 bool nameScanRegionOn()
 {
     static const bool region = [] {
         const char* value = std::getenv("SAMPAN_NAME_SCAN");
-        return !(value != nullptr && std::string_view(value) == "name");
+        return value != nullptr && std::string_view(value) == "region";
     }();
     return region;
 }
@@ -309,38 +309,48 @@ public:
             if (scanRegion) {
                 hits.clear();
                 text::collectFoldedHits(index.nameChunk(chunk), term, hits);
-                std::size_t next = 0;
+                // One word per name: where it starts, and whether it has Chinese
+                // characters. The names the scan found nothing in are then two
+                // integer compares, not a header read and a folded search.
+                const std::vector<std::uint32_t>& starts = index.nameStarts(chunk);
                 const auto chunkBase = static_cast<std::uint32_t>(chunk << FileIndex::kNameChunkBits);
-                const auto termLength = static_cast<std::uint32_t>(term.size());
-                index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
-                    const std::size_t extLength = index.nameExtLength(offset);
+                const std::uint32_t termLength = static_cast<std::uint32_t>(term.size());
+                std::size_t next = 0;
+                for (const std::uint32_t start : starts) {
+                    const std::uint32_t offset = start & 0x7FFFFFFFu;
+                    const std::uint32_t absolute = chunkBase + offset;
+                    const std::size_t extLength = index.nameExtLength(absolute);
+                    std::string_view name {};
                     std::uint8_t score = kNoScore;
-                    if (index.nameHasHan(offset)) {
+                    if (start & 0x80000000u) {
                         // A name with Chinese characters is matched by the matcher
                         // whatever its bytes hold (pinyin and initials readings).
+                        name = index.nameAt(absolute);
                         if (matcher.classifyName(name, extLength, true) != NameMatcher::NameCandidate::None)
                             score = kSlowName;
                     } else {
-                        // The hits that start inside this name and end inside it.
-                        const std::uint32_t start = offset - chunkBase;
-                        const std::uint32_t end = start + static_cast<std::uint32_t>(name.size());
-                        while (next < hits.size() && hits[next] < start)
+                        while (next < hits.size() && hits[next] < offset)
                             ++next;
+                        if (next == hits.size())
+                            continue; // nothing left to find in this chunk's names
+                        // The hits that start inside this name and end inside it.
+                        name = index.nameAt(absolute);
+                        const std::uint32_t end = offset + static_cast<std::uint32_t>(name.size());
                         const std::size_t first = next;
                         std::size_t last = next;
                         while (last < hits.size() && hits[last] + termLength <= end)
                             ++last;
                         next = last;
                         if (first == last)
-                            return;
+                            continue;
                         // plainNameScore()'s literal branch, off the positions the
                         // scan already found instead of searching the name again.
                         score = 4; // inside a word
-                        if (hits[first] == start) {
+                        if (hits[first] == offset) {
                             score = 30; // the name starts with it
                         } else {
                             for (std::size_t k = first; k < last && k < first + 4; ++k) {
-                                if (text::isWordStart(name, hits[k] - start)) {
+                                if (text::isWordStart(name, hits[k] - offset)) {
                                     score = 18;
                                     break;
                                 }
@@ -358,15 +368,15 @@ public:
                             score = kScoreMost;
                     }
                     if (score == kNoScore)
-                        return;
-                    const std::size_t bit = bitOf(offset);
+                        continue;
+                    const std::size_t bit = bitOf(absolute);
                     m_score[bit] = score;
                     m_words[bit >> 6] |= std::uint64_t {1} << (bit & 63);
                     if (trackKinds)
                         m_kindMask[bit] = kindOf(name, extLength);
                     if (m_hasPreferred && extLength > 0 && preferred.has(name.substr(name.size() - extLength)))
                         m_preferred[bit >> 6] |= std::uint64_t {1} << (bit & 63);
-                });
+                }
                 return;
             }
             index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {

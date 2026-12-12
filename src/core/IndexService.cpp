@@ -281,6 +281,13 @@ int crawlThreads()
     return std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 2, 8);
 }
 
+// What this pass walks with: the walk's own setting when it has one, else one
+// folder per processor.
+int walkThreadsFor(const IndexService::Options& options)
+{
+    return options.walkThreads > 0 ? options.walkThreads : crawlThreads();
+}
+
 bool contains(const std::vector<std::wstring>& list, std::wstring_view s)
 {
     return std::any_of(list.begin(), list.end(), [&](const std::wstring& x) { return win32::equalsIgnoreCase(x, s); });
@@ -2326,7 +2333,7 @@ IndexService::RuleChange IndexService::applyRuleChanges(
             }
         }
         if (!walks.empty()
-            && !crawler.sync(*index, std::move(walks), crawlThreads(), true, stop, {}, nullptr, &ruleStats))
+            && !crawler.sync(*index, std::move(walks), walkThreadsFor(m_options), true, stop, {}, nullptr, &ruleStats))
             return RuleChange::Stopped;
         m_rulesBefore.reset();
         m_dirty = true;
@@ -2505,12 +2512,12 @@ bool IndexService::walkFolders(std::stop_token stop, FileIndex& index, const Cra
     std::vector<std::pair<std::wstring, int>> threadsOn;
     const auto threadsFor = [&](std::wstring_view root) {
         if (firstBuild)
-            return crawlThreads();
+            return walkThreadsFor(m_options);
         for (const auto& [r, n] : threadsOn) {
             if (r == root)
                 return n;
         }
-        const int n = placementOf(root).seeks ? 2 : crawlThreads();
+        const int n = placementOf(root).seeks ? 2 : walkThreadsFor(m_options);
         threadsOn.emplace_back(std::wstring(root), n);
         return n;
     };
@@ -2783,7 +2790,7 @@ bool IndexService::syncWithDisk(std::stop_token stop, const std::vector<std::siz
         // The directory links the walk passes by, as the MFT's (GitHub #364).
         Crawler::SyncStats walkStats;
         walkStats.trackContent = m_watchWrites.load() && !firstBuild;
-        completed = crawler->sync(*index, std::move(walks), crawlThreads(), !firstBuild, stop, {}, nullptr, &walkStats);
+        completed = crawler->sync(*index, std::move(walks), walkThreadsFor(m_options), !firstBuild, stop, {}, nullptr, &walkStats);
         for (const std::wstring& root : walked)
             setReading(root, false);
         if (!walkStats.changedFiles.empty() || !walkStats.addedFiles.empty()) {

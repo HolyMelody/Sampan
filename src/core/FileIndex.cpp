@@ -786,6 +786,29 @@ void FileIndex::internInsert(std::uint64_t slot, std::size_t hash) noexcept
     ++m_internCount;
 }
 
+const std::vector<std::uint32_t>& FileIndex::nameStarts(std::size_t chunk) const
+{
+    std::lock_guard lock(m_nameStartsMutex);
+    if (m_nameStartsVersion != m_nameVersion) {
+        m_nameStarts.clear();
+        m_nameStarts.resize(m_names.size());
+        for (std::size_t c = 0; c < m_names.size(); ++c) {
+            const char* const base = m_names[c].get();
+            const auto chunkBase = static_cast<std::uint32_t>(c << kNameChunkBits);
+            std::vector<std::uint32_t>& starts = m_nameStarts[c];
+            std::size_t at = 0;
+            while (at < kNameChunkSize && base[at] != 0) {
+                const std::string_view name = storedName(base + at);
+                starts.push_back(static_cast<std::uint32_t>(at)
+                    | (nameTraits(chunkBase + static_cast<std::uint32_t>(at)) & 0x80 ? 0x80000000u : 0u));
+                at = static_cast<std::size_t>(name.data() + name.size() - base);
+            }
+        }
+        m_nameStartsVersion = m_nameVersion;
+    }
+    return m_nameStarts[chunk];
+}
+
 std::uint32_t FileIndex::storeName(std::string_view name)
 {
     name = name.substr(0, kMaxName);
@@ -828,6 +851,7 @@ std::uint32_t FileIndex::appendName(std::string_view name)
     *p++ = static_cast<unsigned char>((ext < 0x80 ? ext : 0) | (pinyin::hasHan(name) ? 0x80 : 0));
     std::memcpy(p, name.data(), name.size());
     m_nameUsed += head + name.size();
+    ++m_nameVersion; // nameStarts() is out of date now
     return offset;
 }
 
