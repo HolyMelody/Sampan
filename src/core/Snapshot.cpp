@@ -1,6 +1,8 @@
 #include "Snapshot.h"
 
 #include "DiagnosticLog.h"
+#include "TextUtil.h"
+#include "Win32Util.h"
 
 #include <QDir>
 #include <QFile>
@@ -13,14 +15,17 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <future>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace ws::snapshot {
 
@@ -439,9 +444,149 @@ template <typename Rules, typename F> void forEachList(Rules& rules, std::uint32
         f(rules.keptPaths);
 }
 
-} // namespace
+// ---- version 12: the index's own blocks, plain, mapped on load ------------
+//
+// Layout (little endian; every part starts on an 8-byte boundary):
+//   magic[8] "QFINDX12" version:u32 headerBytes:u32 epoch:u64
+//   volumeCount:u32 rootCount:u32
+//   slotCount:u64 liveCount:u64 nameChunks:u64 nameUsed:u64
+//   namesOffset:u64 scanOffset:u64 linksOffset:u64 timesOffset:u64 createdOffset:u64
+//   priorOffset:u64 tableCount:u64 tablesOffset:u64 attachmentOffset:u64 attachmentBytes:u64 endOffset:u64
+//   endMarker:u32 pad:u32
+//   volumes: { len:u32 pad:u32 root:wchar[len] serial:u32 pad:u32 journalId:u64 usn:i64 }*
+//   roots: EntryId[rootCount]
+//   rules: 5 x { count:u32 { len:u16 text:wchar[len] }* }, then padded to headerBytes
+//   names:   nameChunks x (kNameChunkSize + text::kReadPastEnd); the last one has nameUsed bytes in use
+//   scan:    EntryScan[slotCount]  (nameOffset:u32, parent:EntryId, flags:u8: nine bytes)
+//   links:   EntryLinks[slotCount] (childOrSize:u32, nextSibling:EntryId: eight bytes)
+//   times:   FileTime[slotCount]
+//   created: FileTime[slotCount]
+//   prior:   u8[slotCount], the entry's prior class (see ws::PriorClass), written once here
+//   tables:  { root:u32 count:u32 slots:u32 pad:u32 { record:u32 id:u32 }[slots] }*
+//   attachment: attachmentBytes     end: endMarker:u32
+//
+// Unlike v11 this is not a packed stream of pre-order entries but the blocks
+// the index keeps, as fixed-width arrays: what a load does is a
+// CreateFileMapping and a MapViewOfFile, then FileIndex::adopt points the
+// index at the columns and the name chunks. Nothing is parsed, decoded or
+// copied, and ids are the file's own: an entry removed since keeps its slot
+// (flagged) until a save writes the file again.
+constexpr char kBlocksMagic[8] = {'Q', 'F', 'I', 'N', 'D', 'X', '1', '2'};
+constexpr std::uint32_t kBlocksVersion = 12;
+constexpr std::size_t kNameStride = FileIndex::kNameChunkSize + text::kReadPastEnd;
 
-bool save(const FileIndex& index, const std::vector<VolumeInfo>& volumes,
+constexpr std::size_t align8(std::size_t bytes) noexcept
+{
+    return (bytes + 7) & ~std::size_t {7};
+}
+
+struct BlocksHeader {
+    char magic[8];
+    std::uint32_t version;
+    std::uint32_t headerBytes;
+    std::uint64_t epoch;
+    std::uint32_t volumeCount;
+    std::uint32_t rootCount;
+    std::uint64_t slotCount;
+    std::uint64_t liveCount;
+    std::uint64_t nameChunks;
+    std::uint64_t nameUsed;
+    std::uint64_t namesOffset;
+    std::uint64_t scanOffset;
+    std::uint64_t linksOffset;
+    std::uint64_t timesOffset;
+    std::uint64_t createdOffset;
+    std::uint64_t priorOffset;
+    std::uint64_t tableCount;
+    std::uint64_t tablesOffset;
+    std::uint64_t attachmentOffset;
+    std::uint64_t attachmentBytes;
+    std::uint64_t endOffset;
+    std::uint32_t endMarker;
+    std::uint32_t pad;
+};
+static_assert(sizeof(BlocksHeader) % 8 == 0, "the parts after the header start on an 8-byte boundary");
+static_assert(offsetof(BlocksHeader, slotCount) % 8 == 0 && offsetof(BlocksHeader, namesOffset) % 8 == 0
+    && offsetof(BlocksHeader, tableCount) % 8 == 0,
+    "the 64-bit fields stay aligned");
+// The columns are the index's own arrays: a layout change here is a new version.
+static_assert(sizeof(EntryScan) == 9 && sizeof(EntryLinks) == 8 && sizeof(FileTime) == 4,
+    "the entry columns are the structures the index reads");
+// The prior class byte's bits are the format: a change is version 13.
+static_assert(PriorClass::DepthMask == 0x03 && PriorClass::Directory == 0x04 && PriorClass::ExtMask == 0x18
+        && PriorClass::ExtShift == 3 && PriorClass::Opened == 0x20,
+    "the prior class byte keeps bits 0-1 depth, bit 2 folder, bits 3-4 extension, bit 5 opened");
+
+// What the prior class of each slot is, computed once here from the entry as
+// the index holds it. An entry removed since is zero: it has no class.
+// The opened-files bit has no supplier in the index yet (that list belongs to
+// the shell side), so it is written as zero — the field is reserved, and a
+// later save fills it without a new version.
+std::vector<std::uint8_t> priorClasses(const FileIndex& index)
+{
+    const std::size_t count = index.slotCount();
+    std::vector<std::uint8_t> prior(count, 0);
+    if (count == 0)
+        return prior;
+    std::vector<std::uint8_t> depth(count, 0xFF);
+    std::vector<EntryId> chain;
+    for (std::size_t i = 0; i < count; ++i) {
+        const EntryId id = static_cast<EntryId>(i);
+        const EntryScan& e = index.scan(id);
+        if (e.isDeleted())
+            continue;
+        if (depth[id] == 0xFF) {
+            chain.clear();
+            EntryId at = id;
+            while (at != kNoEntry && at < count && depth[at] == 0xFF && chain.size() <= count) {
+                chain.push_back(at);
+                at = index.scan(at).parent;
+            }
+            std::uint8_t level = at == kNoEntry || at >= count ? 0 : static_cast<std::uint8_t>(depth[at] + 1);
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                depth[*it] = level;
+                if (level < 0xFF)
+                    ++level;
+            }
+        }
+        const std::uint8_t ext = priorExtensionBand(index.name(e), e.isDir());
+        prior[i] = static_cast<std::uint8_t>(priorDepthBand(depth[id])
+            | (e.isDir() ? PriorClass::Directory : 0) | (ext << PriorClass::ExtShift));
+    }
+    return prior;
+}
+
+
+// A mapped snapshot: the file, its section and the view the index's blocks
+// point into. Let go of once the last block goes; the index holds it.
+struct Region {
+    win32::UniqueHandle file;
+    win32::UniqueHandle mapping;
+    const char* base = nullptr;
+    std::size_t bytes = 0;
+
+    ~Region()
+    {
+        if (base)
+            ::UnmapViewOfFile(base);
+    }
+};
+
+// The epoch of the file already there (0: none, or one written before v12).
+std::uint64_t epochOf(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    BlocksHeader header {};
+    if (file.read(reinterpret_cast<char*>(&header), static_cast<qint64>(sizeof header)) != static_cast<qint64>(sizeof header))
+        return 0;
+    if (std::memcmp(header.magic, kBlocksMagic, sizeof kBlocksMagic) != 0 || header.version != kBlocksVersion)
+        return 0;
+    return header.epoch;
+}
+
+bool savePacked(const FileIndex& index, const std::vector<VolumeInfo>& volumes,
     const std::vector<JournalPosition>& journals, const CrawlRules& rules, const QString& filePath,
     const Attachment& attachment)
 {
@@ -623,8 +768,352 @@ bool save(const FileIndex& index, const std::vector<VolumeInfo>& volumes,
     return file.commit();
 }
 
+// Writes the index's blocks as they are (version 12): the columns are copied
+// chunk by chunk, the names chunk by chunk, and nothing is compressed, so a
+// load maps them straight. Written to the same file atomically, one epoch on.
+bool saveBlocks(const FileIndex& index, const std::vector<VolumeInfo>& volumes,
+    const std::vector<JournalPosition>& journals, const CrawlRules& rules, const QString& filePath,
+    const Attachment& attachment)
+{
+    // The header's variable part (volumes, roots, rules) comes first, so that
+    // where each column goes is known before a byte is written.
+    std::string variable;
+    const auto putValue = [&variable](const auto& v) { variable.append(reinterpret_cast<const char*>(&v), sizeof v); };
+    for (std::size_t i = 0; i < volumes.size(); ++i) {
+        const auto& v = volumes[i];
+        const JournalPosition journal = i < journals.size() ? journals[i] : JournalPosition {};
+        const auto rootBytes = static_cast<std::uint32_t>(v.root.size() * sizeof(wchar_t));
+        putValue(rootBytes);
+        putValue(std::uint32_t {0});
+        variable.append(reinterpret_cast<const char*>(v.root.data()), rootBytes);
+        putValue(v.serial);
+        putValue(std::uint32_t {0});
+        putValue(journal.journalId);
+        putValue(journal.usn);
+    }
+    for (const EntryId root : index.roots())
+        putValue(root);
+    forEachList(rules, kBlocksVersion, [&](const std::vector<std::wstring>& list) {
+        putValue(static_cast<std::uint32_t>(list.size()));
+        for (const std::wstring& s : list) {
+            const auto len = static_cast<std::uint16_t>(std::min<std::size_t>(s.size(), 0xFFFF));
+            putValue(len);
+            variable.append(reinterpret_cast<const char*>(s.data()), len * sizeof(wchar_t));
+        }
+    });
+
+    // One class byte per slot, computed here and never again: a loader takes
+    // it back as it was (see priorClasses).
+    const std::vector<std::uint8_t> prior = priorClasses(index);
+
+    BlocksHeader header;
+    std::memset(&header, 0, sizeof header);
+    std::memcpy(header.magic, kBlocksMagic, sizeof kBlocksMagic);
+    header.version = kBlocksVersion;
+    header.epoch = epochOf(filePath) + 1;
+    header.volumeCount = static_cast<std::uint32_t>(volumes.size());
+    header.rootCount = static_cast<std::uint32_t>(index.roots().size());
+    header.slotCount = index.slotCount();
+    header.liveCount = index.liveCount();
+    header.nameChunks = index.nameChunkCount();
+    header.nameUsed = index.nameChunkCount() == 0 ? 0 : index.nameUsed();
+    header.tableCount = 0;
+    header.endMarker = kEndMarker;
+    header.headerBytes = static_cast<std::uint32_t>(align8(sizeof header + variable.size()));
+
+    const auto offsetAfter = [](std::size_t at, std::size_t bytes) { return align8(at + bytes); };
+    header.namesOffset = header.headerBytes;
+    header.scanOffset = offsetAfter(header.namesOffset, static_cast<std::size_t>(header.nameChunks) * kNameStride);
+    header.linksOffset = offsetAfter(header.scanOffset, static_cast<std::size_t>(header.slotCount) * sizeof(EntryScan));
+    header.timesOffset = offsetAfter(header.linksOffset, static_cast<std::size_t>(header.slotCount) * sizeof(EntryLinks));
+    header.createdOffset = offsetAfter(header.timesOffset, static_cast<std::size_t>(header.slotCount) * sizeof(FileTime));
+    header.priorOffset = offsetAfter(header.createdOffset, static_cast<std::size_t>(header.slotCount) * sizeof(FileTime));
+    header.tablesOffset = offsetAfter(header.priorOffset, static_cast<std::size_t>(header.slotCount));
+
+    struct TableOut {
+        EntryId root;
+        std::uint32_t count;
+        std::uint32_t slotCount;
+        std::vector<std::uint32_t> pairs;
+    };
+    std::vector<TableOut> tables;
+    std::size_t tablesBytes = 0;
+    for (const EntryId root : index.roots()) {
+        const RecordTable* table = index.folderRecords(root);
+        if (!table || table->storedSlots() == 0)
+            continue;
+        const std::size_t stored = table->storedSlots();
+        TableOut out {root, static_cast<std::uint32_t>(table->size()), static_cast<std::uint32_t>(stored),
+            std::vector<std::uint32_t>(stored * 2)};
+        table->exportSlots(out.pairs.data());
+        tablesBytes += 16 + out.pairs.size() * sizeof(std::uint32_t);
+        tables.push_back(std::move(out));
+    }
+    header.tableCount = tables.size();
+    header.attachmentOffset = offsetAfter(header.tablesOffset, tablesBytes);
+
+    const std::vector<char> attached = attachment ? attachment([&] {
+        // Ids are the file's own: only removed slots have none.
+        std::vector<EntryId> ids(index.slotCount(), kNoEntry);
+        for (std::size_t i = 0; i < ids.size(); ++i)
+            if (!index.scan(static_cast<EntryId>(i)).isDeleted())
+                ids[i] = static_cast<EntryId>(i);
+        return ids;
+    }()) : std::vector<char>();
+    header.attachmentBytes = attached.size();
+    header.endOffset = header.attachmentOffset + header.attachmentBytes;
+
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    QSaveFile file(filePath); // atomic replace: a crash never leaves half a snapshot
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    std::size_t at = 0;
+    const auto put = [&](const void* p, std::size_t n) {
+        if (n > 0 && file.write(static_cast<const char*>(p), static_cast<qint64>(n)) != static_cast<qint64>(n))
+            return false;
+        at += n;
+        return true;
+    };
+    const auto padTo = [&](std::size_t to) {
+        static const char zeros[4096] {};
+        while (at < to) {
+            const std::size_t n = std::min<std::size_t>(to - at, sizeof zeros);
+            if (!put(zeros, n))
+                return false;
+        }
+        return true;
+    };
+    bool ok = put(&header, sizeof header) && put(variable.data(), variable.size());
+    ok = ok && padTo(header.namesOffset);
+    for (std::size_t c = 0; ok && c < header.nameChunks; ++c) {
+        const std::size_t used = c + 1 == header.nameChunks ? header.nameUsed : FileIndex::kNameChunkSize;
+        ok = put(index.nameChunkData(c), used) && padTo(header.namesOffset + (c + 1) * kNameStride);
+    }
+    const std::size_t chunks = (header.slotCount + FileIndex::kChunkSize - 1) >> FileIndex::kChunkBits;
+    const auto chunkEntries = [&](std::size_t c) {
+        const std::size_t first = c << FileIndex::kChunkBits;
+        return std::min<std::size_t>(FileIndex::kChunkSize, header.slotCount - first);
+    };
+    ok = ok && padTo(header.scanOffset);
+    for (std::size_t c = 0; ok && c < chunks; ++c)
+        ok = put(index.scanBlock(c), chunkEntries(c) * sizeof(EntryScan));
+    ok = ok && padTo(header.linksOffset);
+    for (std::size_t c = 0; ok && c < chunks; ++c)
+        ok = put(index.linksBlock(c), chunkEntries(c) * sizeof(EntryLinks));
+    ok = ok && padTo(header.timesOffset);
+    for (std::size_t c = 0; ok && c < chunks; ++c)
+        ok = put(index.timesBlock(c), chunkEntries(c) * sizeof(FileTime));
+    ok = ok && padTo(header.createdOffset);
+    for (std::size_t c = 0; ok && c < chunks; ++c)
+        ok = put(index.createdBlock(c), chunkEntries(c) * sizeof(FileTime));
+    ok = ok && padTo(header.priorOffset);
+    ok = ok && put(prior.data(), prior.size());
+    ok = ok && padTo(header.tablesOffset);
+    for (const TableOut& table : tables) {
+        if (!ok)
+            break;
+        std::string record;
+        record.append(reinterpret_cast<const char*>(&table.root), sizeof table.root);
+        record.append(reinterpret_cast<const char*>(&table.count), sizeof table.count);
+        record.append(reinterpret_cast<const char*>(&table.slotCount), sizeof table.slotCount);
+        record.append(sizeof(std::uint32_t), '\0');
+        ok = put(record.data(), record.size())
+            && put(table.pairs.data(), table.pairs.size() * sizeof(std::uint32_t));
+    }
+    ok = ok && padTo(header.attachmentOffset)
+        && (attached.empty() || put(attached.data(), attached.size())) && put(&header.endMarker, sizeof header.endMarker);
+    if (!ok || at != header.endOffset + sizeof header.endMarker) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
+// Maps a version 12 snapshot: the file, the section, the view, then the
+// header read in place and FileIndex::adopt on top. What a cold start then
+// costs is the file's first page faults, not its parse.
+std::optional<Contents> loadBlocks(const QString& filePath, std::size_t privateBudget)
+{
+    const std::wstring native = win32::longPath(QDir::toNativeSeparators(filePath).toStdWString());
+    auto region = std::make_shared<Region>();
+    region->file = win32::UniqueHandle(::CreateFileW(native.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!region->file.valid())
+        return std::nullopt;
+    LARGE_INTEGER size {};
+    if (!::GetFileSizeEx(region->file.get(), &size) || size.QuadPart < static_cast<LONGLONG>(sizeof(BlocksHeader)))
+        return std::nullopt;
+    region->bytes = static_cast<std::size_t>(size.QuadPart);
+    region->mapping = win32::UniqueHandle(::CreateFileMappingW(region->file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+    if (!region->mapping.valid())
+        return std::nullopt;
+    region->base = static_cast<const char*>(::MapViewOfFile(region->mapping.get(), FILE_MAP_READ, 0, 0, 0));
+    if (!region->base)
+        return std::nullopt;
+
+    BlocksHeader header;
+    std::memcpy(&header, region->base, sizeof header);
+    if (std::memcmp(header.magic, kBlocksMagic, sizeof kBlocksMagic) != 0 || header.version != kBlocksVersion)
+        return std::nullopt;
+    const auto fits = [&](std::uint64_t offset, std::uint64_t bytes) {
+        return offset >= header.headerBytes && offset <= region->bytes && bytes <= region->bytes - offset;
+    };
+    const auto nameBytes = header.nameChunks * kNameStride;
+    if (header.headerBytes < sizeof header || header.headerBytes > region->bytes || header.slotCount == 0
+        || header.liveCount > header.slotCount || header.nameUsed > FileIndex::kNameChunkSize
+        || !fits(header.namesOffset, nameBytes)
+        || !fits(header.scanOffset, header.slotCount * sizeof(EntryScan))
+        || !fits(header.linksOffset, header.slotCount * sizeof(EntryLinks))
+        || !fits(header.timesOffset, header.slotCount * sizeof(FileTime))
+        || !fits(header.createdOffset, header.slotCount * sizeof(FileTime))
+        || !fits(header.priorOffset, header.slotCount)
+        || !fits(header.tablesOffset, 0) || !fits(header.attachmentOffset, header.attachmentBytes)
+        || !fits(header.endOffset, sizeof header.endMarker))
+        return std::nullopt;
+    std::uint32_t marker = 0;
+    std::memcpy(&marker, region->base + header.endOffset, sizeof marker);
+    if (marker != kEndMarker)
+        return std::nullopt;
+
+    Contents contents;
+    // The header's variable part, in the order saveBlocks wrote it. A read
+    // past it, or a short one, leaves `ok` false.
+    std::size_t at = sizeof header;
+    const auto take = [&](std::size_t n) -> const char* {
+        if (at > header.headerBytes || n > header.headerBytes - at) {
+            at = header.headerBytes;
+            return nullptr;
+        }
+        const char* p = region->base + at;
+        at += n;
+        return p;
+    };
+    const auto readValue = [&](auto& v) {
+        const char* p = take(sizeof v);
+        if (p)
+            std::memcpy(&v, p, sizeof v);
+        return p != nullptr;
+    };
+    std::uint32_t rootBytes = 0;
+    std::uint32_t padding = 0;
+    for (std::uint32_t i = 0; i < header.volumeCount; ++i) {
+        VolumeInfo volume;
+        JournalPosition journal;
+        if (!readValue(rootBytes) || !readValue(padding) || rootBytes > 0xFFFF * sizeof(wchar_t))
+            return std::nullopt;
+        const char* root = take(rootBytes);
+        if (!root)
+            return std::nullopt;
+        volume.root.assign(reinterpret_cast<const wchar_t*>(root), rootBytes / sizeof(wchar_t));
+        if (!readValue(volume.serial) || !readValue(padding) || !readValue(journal.journalId) || !readValue(journal.usn))
+            return std::nullopt;
+        contents.volumes.push_back(std::move(volume));
+        contents.journals.push_back(journal);
+    }
+    FileIndex::SnapshotBlock block;
+    for (std::uint32_t i = 0; i < header.rootCount; ++i) {
+        EntryId root = kNoEntry;
+        if (!readValue(root))
+            return std::nullopt;
+        block.roots.push_back(root);
+    }
+    CrawlRules rules;
+    bool parsed = true;
+    forEachList(rules, kBlocksVersion, [&](std::vector<std::wstring>& list) {
+        if (!parsed)
+            return;
+        std::uint32_t n = 0;
+        if (!readValue(n)) {
+            parsed = false;
+            return;
+        }
+        for (std::uint32_t k = 0; k < n; ++k) {
+            std::uint16_t len = 0;
+            if (!readValue(len)) {
+                parsed = false;
+                return;
+            }
+            const char* text = take(len * sizeof(wchar_t));
+            if (!text) {
+                parsed = false;
+                return;
+            }
+            list.emplace_back(reinterpret_cast<const wchar_t*>(text), len);
+        }
+    });
+    if (!parsed || at > header.headerBytes)
+        return std::nullopt;
+    contents.rules = std::move(rules);
+
+    block.scan = reinterpret_cast<const EntryScan*>(region->base + header.scanOffset);
+    block.links = reinterpret_cast<const EntryLinks*>(region->base + header.linksOffset);
+    block.times = reinterpret_cast<const FileTime*>(region->base + header.timesOffset);
+    block.created = reinterpret_cast<const FileTime*>(region->base + header.createdOffset);
+    block.prior = reinterpret_cast<const std::uint8_t*>(region->base + header.priorOffset);
+    block.names = header.nameChunks > 0 ? region->base + header.namesOffset : nullptr;
+    block.nameChunks = static_cast<std::size_t>(header.nameChunks);
+    block.nameUsed = static_cast<std::size_t>(header.nameUsed);
+    block.count = static_cast<std::size_t>(header.slotCount);
+    block.live = static_cast<std::size_t>(header.liveCount);
+
+    std::vector<FileIndex::SnapshotTable> tables;
+    std::size_t tableAt = static_cast<std::size_t>(header.tablesOffset);
+    for (std::uint64_t t = 0; t < header.tableCount; ++t) {
+        FileIndex::SnapshotTable table;
+        std::uint32_t count = 0;
+        std::uint32_t capacity = 0;
+        std::uint32_t pad = 0;
+        if (tableAt + 16 > region->bytes)
+            return std::nullopt;
+        std::memcpy(&table.root, region->base + tableAt, 4);
+        std::memcpy(&count, region->base + tableAt + 4, 4);
+        std::memcpy(&capacity, region->base + tableAt + 8, 4);
+        std::memcpy(&pad, region->base + tableAt + 12, 4);
+        tableAt += 16;
+        if (capacity > (1u << 26) || count > capacity || tableAt + static_cast<std::size_t>(capacity) * 8 > region->bytes)
+            return std::nullopt;
+        table.capacity = capacity;
+        table.count = count;
+        table.pairs = reinterpret_cast<const std::uint32_t*>(region->base + tableAt);
+        tableAt += static_cast<std::size_t>(capacity) * 8;
+        tables.push_back(table);
+    }
+
+    auto index = std::make_unique<FileIndex>(privateBudget ? privateBudget : FileIndex::defaultPrivateBudget());
+    if (!index->adopt(block, tables, std::shared_ptr<void>(region, region.get()))) {
+        return std::nullopt;
+    }
+    contents.attachment.assign(region->base + header.attachmentOffset,
+        region->base + header.attachmentOffset + header.attachmentBytes);
+    index->setEpoch(header.epoch);
+    index->setInterning(false);
+    contents.times = true;
+    contents.created = true;
+    contents.linkFlags = true;
+    contents.index = std::move(index);
+    return contents;
+}
+
+} // namespace
+
+bool save(const FileIndex& index, const std::vector<VolumeInfo>& volumes,
+    const std::vector<JournalPosition>& journals, const CrawlRules& rules, const QString& filePath,
+    const Attachment& attachment)
+{
+    // SAMPAN_SNAPSHOT_V11=1 writes the packed format instead: what an older
+    // build reads, for comparing the two and for the upgrade test (v11 read
+    // into v12 here).
+    if (qEnvironmentVariableIsSet("SAMPAN_SNAPSHOT_V11"))
+        return savePacked(index, volumes, journals, rules, filePath, attachment);
+    return saveBlocks(index, volumes, journals, rules, filePath, attachment);
+}
+
 std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
 {
+    // Version 12 first: mapping it is all that is needed. A file of an older
+    // version is not one (its magic differs) and is read below as before.
+    if (std::optional<Contents> mapped = loadBlocks(filePath, privateBudget))
+        return mapped;
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly))
         return std::nullopt;
