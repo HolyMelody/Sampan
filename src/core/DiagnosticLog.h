@@ -43,4 +43,10 @@ std::shared_ptr<Log> current();
 bool enabled();
 void record(const QString& event, QJsonObject details = {});
 
+// SAMPAN_TRACE=1 stamps a launch's stages into %TEMP%\sampan-start.log, in
+// milliseconds since boot. A slow launch has to be told apart from a slow
+// index before either can be fixed: the snapshot's load, its parse and the
+// content index all happen before the first query is answered.
+void traceStart(const char* stage);
+
 } // namespace ws::diagnostics

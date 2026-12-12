@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 
+#include <windows.h>
+
 #include <algorithm>
 #include <atomic>
 
@@ -125,5 +127,18 @@ void record(const QString& event, QJsonObject details)
 {
     if (const auto log = current())
         log->append(event, std::move(details));
+}
+
+void traceStart(const char* stage)
+{
+    static const bool on = qEnvironmentVariableIsSet("SAMPAN_TRACE");
+    if (!on)
+        return;
+    static std::mutex mutex; // a launch stamps from more than one thread
+    const std::lock_guard lock(mutex);
+    QFile file(QDir::tempPath() + u"/sampan-start.log"_s);
+    if (!file.open(QIODevice::Append | QIODevice::Text))
+        return;
+    file.write(QStringLiteral("%1 ms  %2\n").arg(::GetTickCount64()).arg(QLatin1String(stage)).toUtf8());
 }
 } // namespace ws::diagnostics

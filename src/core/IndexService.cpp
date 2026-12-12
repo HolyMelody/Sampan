@@ -1769,9 +1769,11 @@ void IndexService::run(std::stop_token stop, Pass pass)
     bool scopeKnown = false; // ... with its scope.json (GitHub #52)
     bool scopeStale = false; // ... with one that does not go with it
     if (pass == Pass::Startup) {
+        diagnostics::traceStart("startup-begin");
         setState(State::Loading);
         const std::lock_guard files(m_filesMutex); // a move waits until they are read
         if (auto contents = snapshot::load(indexfolder::snapshotPath(m_folder), m_options.indexPrivateBudget)) {
+            diagnostics::traceStart("snapshot-loaded");
             for (std::size_t i = 0; i < volumes.size(); ++i) {
                 for (std::size_t j = 0; j < contents->volumes.size(); ++j) {
                     if (sameVolume(volumes[i], contents->volumes[j])) {
@@ -1845,7 +1847,9 @@ void IndexService::run(std::stop_token stop, Pass pass)
                 }
             }
             noteFoldersChanged();
+            diagnostics::traceStart("scope-and-content-restored");
             setState(State::Ready);
+            diagnostics::traceStart("ready");
             // The volumes and their journal positions are known from here
             // on. A pass launched before this one is through (a drive
             // plugged in, the settings edited, the index service

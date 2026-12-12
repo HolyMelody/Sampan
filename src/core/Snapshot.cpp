@@ -1,5 +1,7 @@
 #include "Snapshot.h"
 
+#include "DiagnosticLog.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -632,6 +634,7 @@ std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
     uchar* data = file.map(0, size);
     if (!data)
         return std::nullopt;
+    diagnostics::traceStart("snap-mapped");
 
     struct Unmap {
         QFile& f;
@@ -677,6 +680,7 @@ std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
             return std::nullopt;
         contents.rules = std::move(rules);
     }
+    diagnostics::traceStart("snap-rules");
 
     auto index = std::make_unique<FileIndex>(privateBudget ? privateBudget : FileIndex::defaultPrivateBudget());
     // Version 5 on: the names once each, stored as they come.
@@ -717,6 +721,7 @@ std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
     const auto count = r.get<std::uint32_t>();
     if (!r.ok())
         return std::nullopt;
+    diagnostics::traceStart("snap-names");
     // Entry i, its parent `back` entries before it (0: a root).
     const auto add = [&](std::uint32_t i, std::uint64_t back, std::uint8_t flags, std::uint32_t offset) {
         if (back == 0) {
@@ -822,6 +827,7 @@ std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
         if (!r.ok() || !add(i, back, flags, offset))
             return std::nullopt;
     }
+    diagnostics::traceStart("snap-entries");
 
     const auto tables = r.get<std::uint32_t>();
     for (std::uint32_t t = 0; t < tables && r.ok(); ++t) {
@@ -859,9 +865,9 @@ std::optional<Contents> load(const QString& filePath, std::size_t privateBudget)
             index->setFolderRecord(root, record, folder);
         }
     }
+    diagnostics::traceStart("snap-tables");
     if (version >= 4) {
-        const auto attachedSize = static_cast<std::size_t>(r.get<std::uint64_t>());
-        const char* attached = r.ok() ? r.bytes(attachedSize) : nullptr;
+        const auto attachedSize = static_cast<std::size_t>(r.get<std::uint64_t>());        const char* attached = r.ok() ? r.bytes(attachedSize) : nullptr;
         if (!attached)
             return std::nullopt;
         contents.attachment.assign(attached, attached + attachedSize);
