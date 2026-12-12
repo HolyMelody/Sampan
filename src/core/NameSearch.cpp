@@ -6,9 +6,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 
 namespace ws {
@@ -22,6 +24,18 @@ constexpr std::size_t kSliceSize = 16384; // divides FileIndex::kChunkSize
 static_assert(FileIndex::kChunkSize % kSliceSize == 0);
 
 constexpr int kLowPriorityCost = 35; // under system, program and tool folders
+
+// SAMPAN_TALLY_MASK=0: count the kinds of a match by looking its extension up
+// (the pass as it was), for A/B and for going back. On otherwise: the name pass
+// leaves a mask per name, and a match is counted by a bit test. Read once.
+bool tallyMaskOn()
+{
+    static const bool on = [] {
+        const char* value = std::getenv("SAMPAN_TALLY_MASK");
+        return value == nullptr || std::string_view(value) != "0";
+    }();
+    return on;
+}
 
 // Ranking signals that do not depend on the query.
 int staticBonus(const EntryScan& e) noexcept
@@ -235,6 +249,19 @@ public:
     bool buildPlain(const FileIndex& index, WorkerPool& pool, const std::function<bool()>& isCancelled,
         const NameMatcher& matcher, const std::string& term, const PreferredTypes& preferred)
     {
+        return buildPlain(index, pool, isCancelled, matcher, term, preferred, false,
+            [](std::string_view, std::size_t) { return std::uint16_t {0}; });
+    }
+
+    // The same, with each matching name's kinds (TallyMap::maskOf) kept beside
+    // its score: the entry pass then counts a match by a bit test instead of
+    // looking its extension up again, for every one of the million matches a
+    // letter like "a" has. `kindOf(name, extLength)`: no allocation.
+    template <typename KindOf>
+    bool buildPlain(const FileIndex& index, WorkerPool& pool, const std::function<bool()>& isCancelled,
+        const NameMatcher& matcher, const std::string& term, const PreferredTypes& preferred, bool trackKinds,
+        KindOf&& kindOf)
+    {
         const std::size_t chunks = index.nameChunkCount();
         m_words.resize(chunks * kWordsPerChunk);
         m_hasFuzzy = false;
@@ -242,6 +269,8 @@ public:
         const std::size_t bitsHere = kWordsPerChunk * 64;
         if (m_score.size() < chunks * bitsHere)
             m_score.resize(chunks * bitsHere);
+        if (trackKinds && m_kindMask.size() < chunks * bitsHere)
+            m_kindMask.resize(chunks * bitsHere);
         m_hasPreferred = !preferred.empty();
         if (m_hasPreferred)
             m_preferred.resize(chunks * kWordsPerChunk);
@@ -253,6 +282,8 @@ public:
             }
             std::fill_n(m_words.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
             std::fill_n(m_score.data() + chunk * bitsHere, bitsHere, kNoScore);
+            if (trackKinds)
+                std::fill_n(m_kindMask.data() + chunk * bitsHere, bitsHere, std::uint16_t {0});
             if (m_hasPreferred)
                 std::fill_n(m_preferred.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
             index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
@@ -269,6 +300,8 @@ public:
                 const std::size_t bit = bitOf(offset);
                 m_score[bit] = score;
                 m_words[bit >> 6] |= std::uint64_t {1} << (bit & 63);
+                if (trackKinds)
+                    m_kindMask[bit] = kindOf(name, extLength);
                 if (m_hasPreferred && extLength > 0 && preferred.has(name.substr(name.size() - extLength)))
                     m_preferred[bit >> 6] |= std::uint64_t {1} << (bit & 63);
             });
@@ -278,6 +311,9 @@ public:
 
     // The name's own score (with buildPlain), or kNoScore/kSlowName.
     std::uint8_t scoreAt(std::uint32_t nameOffset) const noexcept { return m_score[bitOf(nameOffset)]; }
+
+    // The kinds that name is of (buildPlain with trackKinds, TallyMap::maskOf).
+    std::uint16_t kindMaskAt(std::uint32_t nameOffset) const noexcept { return m_kindMask[bitOf(nameOffset)]; }
 
     // Whether the name's extension is one of PreferredTypes.
     bool preferredName(std::uint32_t nameOffset) const noexcept
@@ -327,6 +363,7 @@ private:
     std::vector<std::uint64_t> m_words;
     std::vector<std::uint64_t> m_fuzzyOnly;
     std::vector<std::uint8_t> m_score; // with buildPlain: a byte per bit position (scores, kSlowName)
+    std::vector<std::uint16_t> m_kindMask; // with buildPlain and trackKinds: TallyMap::maskOf per bit
     std::vector<std::uint64_t> m_preferred; // a bit per name whose extension is of PreferredTypes
 };
 
@@ -667,6 +704,24 @@ public:
     // The kinds every file is of, whatever its extension.
     const std::vector<std::uint16_t>& everyFile() const noexcept { return m_everyFile; }
 
+    // One mask for the name pass (buildPlain): the kinds this extension is of,
+    // so the entry pass adds a bit test and a counter instead of folding,
+    // hashing and comparing an extension for every match. Types 0..14 use their
+    // own bit; kEveryFileBit stands for the kinds every file is of.
+    std::uint16_t maskOf(std::string_view extension) const noexcept
+    {
+        std::uint16_t mask = 0;
+        if (const std::vector<std::uint16_t>* kinds = kindsOf(extension)) {
+            for (const std::uint16_t kind : *kinds)
+                mask |= static_cast<std::uint16_t>(std::uint16_t {1} << kind);
+        }
+        if (!m_everyFile.empty())
+            mask |= kEveryFileBit;
+        return mask;
+    }
+    static constexpr std::size_t kMaxMaskTypes = 15; // 15 is the every-file bit
+    static constexpr std::uint16_t kEveryFileBit = std::uint16_t {1} << 15;
+
 private:
     static constexpr std::size_t kLongest = 32;
     static constexpr std::size_t kMemoSize = 1024;
@@ -727,7 +782,15 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
 
     NameBits& bits = NameBits::forThisThread();
     const auto started = std::chrono::steady_clock::now();
-    if (!bits.buildPlain(index, pool, isCancelled, matcher, options.fastTerm, options.preferred)) {
+    // With the kinds of a name kept in the name pass, a match is counted by a
+    // bit test: the extension is folded and looked up once per distinct name,
+    // not once per match ("a" has 1.5 million). Left to the old lookup for a
+    // tally of more kinds than a mask holds.
+    const bool maskKinds = tallyMap.has_value() && tallied <= TallyMap::kMaxMaskTypes && tallyMaskOn();
+    if (!bits.buildPlain(index, pool, isCancelled, matcher, options.fastTerm, options.preferred, maskKinds,
+            [&](std::string_view name, std::size_t extLength) {
+                return maskKinds ? tallyMap->maskOf(name.substr(name.size() - extLength)) : std::uint16_t {0};
+            })) {
         output.cancelled = true;
         return output;
     }
@@ -860,13 +923,25 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
                 }
                 ++matches;
                 if (tallyMap) {
+                    const auto tallyKind = [&](std::uint16_t type) {
+                        if (!typeUnder[type] || (*typeUnder[type])(e))
+                            ++typeMatches[type];
+                    };
                     if (e.isDir()) {
                         ++folderMatches;
+                    } else if (maskKinds) {
+                        // Read off the name pass: no extension folded per match.
+                        std::uint16_t mask = bits.kindMaskAt(e.nameOffset);
+                        if (mask & TallyMap::kEveryFileBit) {
+                            for (const std::uint16_t type : tallyMap->everyFile())
+                                tallyKind(type);
+                            mask = static_cast<std::uint16_t>(mask & ~TallyMap::kEveryFileBit);
+                        }
+                        for (std::size_t type = 0; mask; ++type, mask = static_cast<std::uint16_t>(mask >> 1)) {
+                            if (mask & 1)
+                                tallyKind(static_cast<std::uint16_t>(type));
+                        }
                     } else {
-                        const auto tallyKind = [&](std::uint16_t type) {
-                            if (!typeUnder[type] || (*typeUnder[type])(e))
-                                ++typeMatches[type];
-                        };
                         std::size_t extLength = 0;
                         const std::string_view name = index.fileName(e, extLength);
                         if (const auto* kinds = tallyMap->kindsOf(name.substr(name.size() - extLength)))
