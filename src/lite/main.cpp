@@ -6,11 +6,13 @@
 #include "LiteSettings.h"
 
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QString>
 #include <QStringList>
+#include <QTextStream>
 #include <QThread>
 
 #include <windows.h>
@@ -228,61 +230,180 @@ bool askShow()
     return sent;
 }
 
-int runCli(const QStringList& args)
-{
+// The flags both --cli and --batch take, parsed once. --fields is served here
+// rather than by the instance: the answer is already JSON, and a caller that
+// wants three columns should not pay for the rest of the bytes.
+struct CliOptions {
     QString query;
     bool content = false;
     bool regex = false;
     bool tally = false; // count the type chips too, as the box does while typing
     int chip = -1; // the type strip: -1 不限, -2 文件夹, 0.. kinds
     int limit = 100;
+    QStringList fields; // empty: everything the instance sends
+};
+
+CliOptions parseCli(const QStringList& args)
+{
+    CliOptions options;
     for (int i = 0; i < args.size(); ++i) {
         const QString& a = args.at(i);
         if (a == QLatin1String("--content")) {
-            content = true;
+            options.content = true;
         } else if (a == QLatin1String("--tally")) {
-            tally = true;
+            options.tally = true;
         } else if (a == QLatin1String("--regex")) {
-            regex = true; // every word is a regular expression, as Ctrl+R
+            options.regex = true; // every word is a regular expression, as Ctrl+R
         } else if (a == QLatin1String("--chip") && i + 1 < args.size()) {
-            chip = args.at(++i).toInt(); // what a click on the type strip does
+            options.chip = args.at(++i).toInt(); // what a click on the type strip does
         } else if (a == QLatin1String("--limit") && i + 1 < args.size()) {
-            limit = args.at(++i).toInt();
+            options.limit = args.at(++i).toInt();
+        } else if (a == QLatin1String("--fields") && i + 1 < args.size()) {
+            options.fields = args.at(++i).split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (QString& f : options.fields)
+                f = f.trimmed();
         } else if (!a.startsWith(QLatin1Char('-'))) {
-            if (!query.isEmpty())
-                query += u' ';
-            query += a;
+            if (!options.query.isEmpty())
+                options.query += u' ';
+            options.query += a;
         }
     }
-    limit = std::clamp(limit, 1, 1000);
+    options.limit = std::clamp(options.limit, 1, 1000);
+    return options;
+}
 
+QByteArray requestOf(const CliOptions& options, const QString& text)
+{
     QJsonObject request;
-    request.insert(QStringLiteral("text"), query);
-    request.insert(QStringLiteral("content"), content);
-    request.insert(QStringLiteral("regex"), regex);
-    request.insert(QStringLiteral("tally"), tally);
-    request.insert(QStringLiteral("chip"), chip);
-    request.insert(QStringLiteral("limit"), limit);
-    const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
+    request.insert(QStringLiteral("text"), text);
+    request.insert(QStringLiteral("content"), options.content);
+    request.insert(QStringLiteral("regex"), options.regex);
+    request.insert(QStringLiteral("tally"), options.tally);
+    request.insert(QStringLiteral("chip"), options.chip);
+    request.insert(QStringLiteral("limit"), options.limit);
+    return QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
+}
 
-    QByteArray response;
-    const int timeoutMs = content ? 310000 : 100000;
-    if (cliExchange(payload, response, timeoutMs)) {
-        cliOut(response);
-        return 0;
+// --fields: keep only the named keys. `results` is a list, so each of its
+// objects is trimmed the same way; the envelope keys a caller needs to know
+// what it got (ok, completed, total, ms, build_ms, scan_ms, error) stay.
+void pruneFields(QByteArray& line, const QStringList& fields)
+{
+    if (fields.isEmpty())
+        return;
+    while (!line.isEmpty() && (line.endsWith('\n') || line.endsWith('\r')))
+        line.chop(1);
+    const QJsonDocument document = QJsonDocument::fromJson(line);
+    if (!document.isObject())
+        return;
+    static const QStringList keep {QStringLiteral("ok"), QStringLiteral("completed"), QStringLiteral("total"),
+        QStringLiteral("ms"), QStringLiteral("build_ms"), QStringLiteral("scan_ms"), QStringLiteral("error")};
+    QJsonObject out;
+    const QJsonObject in = document.object();
+    for (const QString& key : keep) {
+        if (in.contains(key))
+            out.insert(key, in.value(key));
     }
-    // No resident instance: start one hidden and give its pipe time to come
-    // up; the index may still be building — the server queues the request.
+    for (const QString& field : fields) {
+        if (in.contains(field))
+            out.insert(field, in.value(field));
+    }
+    if (in.value(QStringLiteral("results")).isArray()) {
+        QJsonArray trimmed;
+        for (const QJsonValue& value : in.value(QStringLiteral("results")).toArray()) {
+            if (!value.isObject())
+                continue;
+            const QJsonObject row = value.toObject();
+            QJsonObject kept;
+            for (const QString& field : fields) {
+                if (row.contains(field))
+                    kept.insert(field, row.value(field));
+            }
+            trimmed.append(kept);
+        }
+        out.insert(QStringLiteral("results"), trimmed);
+    }
+    line = QJsonDocument(out).toJson(QJsonDocument::Compact);
+}
+
+// Starts a resident instance and waits for its pipe: used by --cli and --batch
+// when nothing answers, the index may still be building (the server queues).
+bool spawnAndWait(const QByteArray& payload, QByteArray& response, int timeoutMs)
+{
     QProcess::startDetached(QCoreApplication::applicationFilePath(), {QStringLiteral("--hide")});
     for (int i = 0; i < 90; ++i) {
         QThread::msleep(500);
-        if (cliExchange(payload, response, timeoutMs)) {
-            cliOut(response);
-            return 0;
+        if (cliExchange(payload, response, timeoutMs))
+            return true;
+    }
+    return false;
+}
+
+int runCli(const QStringList& args)
+{
+    const CliOptions options = parseCli(args);
+    const QByteArray payload = requestOf(options, options.query);
+
+    QByteArray response;
+    const int timeoutMs = options.content ? 310000 : 100000;
+    if (!cliExchange(payload, response, timeoutMs)) {
+        // No resident instance: start one hidden and give its pipe time to come
+        // up; the index may still be building — the server queues the request.
+        if (!spawnAndWait(payload, response, timeoutMs)) {
+            cliErr(QStringLiteral("Sampan: no resident instance answered\n"));
+            return 2;
         }
     }
-    cliErr(QStringLiteral("Sampan: no resident instance answered\n"));
-    return 2;
+    pruneFields(response, options.fields);
+    cliOut(response);
+    return 0;
+}
+
+// --batch: one process answers many queries, one JSON line each, in order.
+// The process start (~100 ms) and the pipe handshake are what make a loop of
+// twenty --cli calls feel slow; here both are paid once. Requests are handed
+// over one at a time on purpose: the instance answers queries from one thread,
+// so pipelining them would only queue in the pipe.
+int runBatch(const QStringList& args)
+{
+    const CliOptions options = parseCli(args);
+    QTextStream in(stdin);
+    in.setEncoding(QStringConverter::Utf8);
+    const int timeoutMs = options.content ? 310000 : 100000;
+    bool spawned = false;
+    std::size_t done = 0;
+    std::size_t failed = 0;
+    while (!in.atEnd()) {
+        QString line = in.readLine();
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const QByteArray payload = requestOf(options, line);
+        QByteArray response;
+        if (!cliExchange(payload, response, timeoutMs)) {
+            // The instance may have been quit between lines, or may not exist
+            // yet: spawn once, and only once, for the whole batch.
+            if (!spawned && spawnAndWait(payload, response, timeoutMs)) {
+                spawned = true;
+            } else {
+                response = QByteArrayLiteral("{\"ok\":false,\"error\":\"no instance\"}");
+            }
+        }
+        if (response.contains("\"ok\":true"))
+            ++done;
+        else
+            ++failed;
+        pruneFields(response, options.fields);
+        while (!response.isEmpty() && (response.endsWith('\n') || response.endsWith('\r')))
+            response.chop(1);
+        response += '\n';
+        cliOut(response);
+    }
+    if (done + failed > 0)
+        cliErr(QStringLiteral("Sampan: batch %1 answered, %2 failed\n")
+                   .arg(static_cast<qulonglong>(done))
+                   .arg(static_cast<qulonglong>(failed)));
+    return failed > 0 && done == 0 ? 2 : 0;
 }
 
 // --status / --quit: the two things a tray icon with a broken context menu
@@ -331,6 +452,12 @@ int main(int argc, char** argv)
                 rest << QString::fromLocal8Bit(argv[j]);
             return runCli(rest);
         }
+        if (QByteArray(argv[i]) == "--batch") {
+            QStringList rest;
+            for (int j = i + 1; j < argc; ++j)
+                rest << QString::fromLocal8Bit(argv[j]);
+            return runBatch(rest);
+        }
     }
 
     // --status / --quit: answered before anything else, and before the single
@@ -367,6 +494,10 @@ int main(int argc, char** argv)
                        "  --hide     stay resident without showing\n"
                        "  --cli      query the resident index, JSON on stdout:\n"
                        "               Sampan --cli <words...> [--content] [--limit N]\n"
+                       "               [--regex] [--tally] [--chip N] [--fields a,b]\n"
+                       "  --batch    many queries in one process: one query per line on\n"
+                       "             stdin, one JSON line each on stdout (same flags as\n"
+                       "             --cli). The pipe and process start are paid once.\n"
                        "  --status   is it running? JSON: running, version, entries, ready\n"
                        "  --quit     end the resident instance\n"
                        "  --version  print the version\n", stdout);
