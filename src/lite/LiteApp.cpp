@@ -406,8 +406,11 @@ void LiteApp::startHangWatchdog()
             // design. Restarting into it is a livelock: the exe dies mid-build,
             // the next instance starts from zero, and it never reaches Ready.
             // "Not Ready" is work in progress, not a hang — leave the window
-            // alone until the index can answer.
-            if (m_index && m_index->state() != ws::IndexService::State::Ready) {
+            // alone until the index can answer. A script's request (--cli /
+            // --batch) is the same kind of work: the box is answering it, not
+            // stuck, and a batch of twenty lines used to get the box restarted
+            // out from under the very client it was answering.
+            if ((m_index && m_index->state() != ws::IndexService::State::Ready) || m_cliBusy.load()) {
                 dumped = false;
                 restarted = false;
                 hungSince = 0;
@@ -441,13 +444,14 @@ void LiteApp::startHangWatchdog()
                 dumped = true;
                 writeHangDump();
             }
-            // Dead for ten seconds: the process is a zombie — hotkey, tray and
+            // Dead for a minute: the process is a zombie — hotkey, tray and
             // pipe all ride the dead UI thread, so nothing the user does can
-            // reach it. Ten is well past a legitimate long block (a cold scan
-            // answering a 1.5 s ping twice), and short enough that the box
-            // comes back while the user is still waiting, not after they have
-            // given up and opened the exe again by hand.
-            if (!restarted && ::GetTickCount() - hungSince > 10000) {
+            // reach it. Ten seconds was too eager on a 2.2 M-entry index: a
+            // snapshot write or a compaction blocks the thread that long on a
+            // loaded machine, and the box restarted itself out from under a
+            // script that was still being answered. PITFALLS.md has said sixty
+            // all along; the code had drifted to ten.
+            if (!restarted && ::GetTickCount() - hungSince > 60000) {
                 restarted = true;
                 restartSelf();
             }
@@ -727,8 +731,18 @@ void LiteApp::onResultsReady(quint64 id, const ws::SearchResults& results, qint6
         // engine runs after this one (typeCounts, then). Holding the answer
         // here is what lets the JSON carry them; the timeout still closes it
         // if the counting is cancelled.
-        if (m_cliActive->tally && m_cliActive->countsRequested) {
+        if (m_cliActive->tally && m_cliActive->countsRequested && !m_cliActive->countsSeen) {
             m_cliActive->countsPending = true;
+            // Never hold longer than it takes to count: a pass cancelled by the
+            // next line answers with an empty set, which may already have been
+            // seen — and a batch must not lose 90 s a line to a missing signal.
+            const quint64 heldId = m_cliActive->requestId;
+            QTimer::singleShot(1500, this, [this, heldId] {
+                if (m_cliActive && m_cliActive->requestId == heldId && m_cliActive->countsPending) {
+                    m_cliActive->countsPending = false;
+                    finishCliRequest(true);
+                }
+            });
             return;
         }
         finishCliRequest(true);
@@ -831,6 +845,7 @@ void LiteApp::onTypeCounts(quint64 id, const ws::NameTypeCounts& counts)
     // the strip is not on screen for a script, and "same query, same counts" is
     // something an A/B has to be able to read, not guess.
     if (m_cliActive && id == m_cliActive->requestId) {
+        m_cliActive->countsSeen = true;
         if (m_cliActive->tally)
             m_cliActive->counts = counts;
         if (m_cliActive->countsPending) {
@@ -1511,6 +1526,7 @@ void LiteApp::pumpCliRequests()
         pumpCliRequests();
         return;
     }
+    m_cliBusy.store(true); // the watchdog's "busy on purpose", until finishCliRequest
     // The same request the box builds, minus its window state; the type word
     // ("报告 docx") and the type strip's chip work here too.
     const std::optional<TypeSuffix> typed = splitTypeWords(req.text);
@@ -1564,6 +1580,7 @@ void LiteApp::pumpCliRequests()
 
 void LiteApp::finishCliRequest(bool completed)
 {
+    m_cliBusy.store(false);
     if (!m_cliActive)
         return;
     CliRequest req = std::move(*m_cliActive);

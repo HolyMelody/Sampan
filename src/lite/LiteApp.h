@@ -113,6 +113,7 @@ private:
         ws::NameTypeCounts counts; // with tally: the numbers the chips would show
         bool countsRequested = false; // the engine was asked to count (text typed)
         bool countsPending = false; // results are in; the counting pass is not
+        bool countsSeen = false; // this request's numbers already arrived (empty or not)
         // A diagnostic: ask as the box does, as a keystroke that outranks
         // whatever else is running (--fg). Default: a script's request, which
         // gives way to typing (SearchEngine::Request::background).
@@ -158,5 +159,8 @@ private:
     std::optional<CliRequest> m_cliActive;
     QTimer m_cliTimeout;
     std::atomic<bool> m_cliAlive {true};
+    // A script's request is being served: the UI thread is busy on purpose, not
+    // hung, and the hang watchdog must not restart the box under it.
+    std::atomic<bool> m_cliBusy {false};
     std::thread m_watchdog;
 };
