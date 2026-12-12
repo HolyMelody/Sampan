@@ -205,6 +205,10 @@ struct SearchResult {
     // as not to be gone into for nothing. Never one that is hidden, on a
     // share, or a link to another folder (emptyInIndex; GitHub #460).
     bool emptyFolder = false;
+    // The index's own flags (EntryFlag: hidden, offline, on a share, in a
+    // system or program folder): the bits, for a caller that asks what a row
+    // is rather than where it lies. 0 when not known (an app, a place).
+    std::uint8_t flags = 0;
     bool offline = false; // on a network share that cannot be reached now (ShareIndexer::offline)
     // Found by how its name reads (年度报告 for 年度报高; homophoneQueries),
     // or by automatic FZF fuzzy fallback when fuzzy is also true: listed under

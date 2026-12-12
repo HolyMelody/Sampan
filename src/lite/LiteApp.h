@@ -110,6 +110,10 @@ private:
         bool regex = false;
         int chip = -1; // the type strip's chip: -1 不限, -2 文件夹, 0.. kinds
         bool tally = false; // count the type chips too (what typing asks for)
+        // A diagnostic: ask as the box does, as a keystroke that outranks
+        // whatever else is running (--fg). Default: a script's request, which
+        // gives way to typing (SearchEngine::Request::background).
+        bool foreground = false;
         int limit = 100;
         quint64 requestId = 0;
         QList<ws::SearchResult> rows;

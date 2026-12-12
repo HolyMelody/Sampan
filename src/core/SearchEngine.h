@@ -16,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -312,6 +313,12 @@ public:
         // Every term of `text` is a regex (parseQuery's regexTerms for names,
         // contentPattern's regexMode for a content search).
         bool regex = false;
+        // A script's request (--cli, --batch, MCP): it must never cost the
+        // person typing anything. It waits until no keystroke is waiting,
+        // and stops at its next slice if one arrives, to run again from the
+        // start once that is served — a batch query may run twice, but the
+        // list somebody is typing into never comes late for it.
+        bool background = false;
         // Independent FZF subsequence matching policy (Settings::fuzzyMode).
         // Off by default so CLI/MCP/tests stay strictly deterministic; Launcher
         // and DialogBar pass the user's setting. Explicit fz:/fuzzy: terms still
@@ -384,6 +391,16 @@ private:
     void runDriveWalk(const Job& job);
     LeftOutDrives unindexedDrives(); // the drives thread: as of a moment ago (m_leftOutDrives)
     bool isStale(quint64 id) const noexcept { return m_latest.load(std::memory_order_relaxed) != id; }
+    // Whether a job should stop now: a keystroke's, when a newer one has come;
+    // a script's, when a keystroke is waiting for the engine (it is then
+    // queued again, never answered with half a list). `id` of 0: a job that
+    // was never given one, stale whenever another has.
+    bool abandoned(quint64 id) const noexcept
+    {
+        if (id != 0 && m_backgroundRunning.load(std::memory_order_relaxed) == id)
+            return m_yield.load(std::memory_order_relaxed);
+        return isStale(id);
+    }
 
     IndexService* m_index;
     std::unique_ptr<DocExtractor> m_documents; // made lazily on first document read
@@ -418,6 +435,15 @@ private:
     std::mutex m_mutex;
     std::condition_variable_any m_cv; // both lanes and the drives thread
     std::array<std::optional<Job>, 2> m_pending; // by Lane
+    // Scripts' requests, in a queue of their own: taken only while no
+    // keystroke waits (m_pending empty), one at a time per lane. A
+    // keystroke does not cancel them, it yields them: the script's job goes
+    // back to the front of this queue and runs again after it.
+    std::deque<Job> m_background;
+    // The script's job now running (0: none), and whether a keystroke has
+    // come for it to give way to (see abandoned()).
+    std::atomic<quint64> m_backgroundRunning {0};
+    std::atomic<bool> m_yield {false};
     // The name search whose rows ask which removable drives there are, on a
     // thread of their own: Windows may take its time to say, and the index's
     // list of volumes waits for its journal work.

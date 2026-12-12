@@ -38,6 +38,22 @@
 
 namespace {
 
+// A count as a person reads it: thousands apart (1,500,000), none for the
+// small ones. Built by hand rather than with the locale's own grouping so
+// the same string is measured and drawn whatever the machine's settings.
+QString groupedCount(qint64 n)
+{
+    const QString digits = QString::number(n < 0 ? -n : n);
+    QString out;
+    out.reserve(digits.size() + digits.size() / 3 + 1);
+    for (qsizetype i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0)
+            out.append(QLatin1Char(','));
+        out.append(digits.at(i));
+    }
+    return n < 0 ? QStringLiteral("-") + out : out;
+}
+
 constexpr wchar_t kFrameClass[] = L"SampanFrame";
 constexpr wchar_t kShadowClass[] = L"SampanShadow";
 constexpr wchar_t kMenuOwnerClass[] = L"SampanMenuOwner";
@@ -2764,7 +2780,13 @@ void LiteWindow::layoutTypeChips()
             // 0 — a chip that silently dropped its number would read as "still
             // counting" and its width would jump when the numbers arrived.
             if (withCounts && count >= 0 && m_fontSub) {
-                chip.count = count >= 10000 ? QStringLiteral("9999+") : QString::number(count);
+                // Grouped, not "9999+": a wide query really has a million and
+                // a half of matches, and a number that big is read in thousands
+                // (1,500,000) rather than truncated to a placeholder that says
+                // nothing about how much was left.
+                chip.count = groupedCount(count);
+                if (m_countsApproximate)
+                    chip.count.prepend(QStringLiteral("约 "));
                 HGDIOBJ sub = ::SelectObject(dc, m_fontSub);
                 SIZE cs {};
                 ::GetTextExtentPoint32W(dc, u16(chip.count), static_cast<int>(chip.count.size()), &cs);
@@ -2805,6 +2827,15 @@ void LiteWindow::setTypeCounts(qint64 all, qint64 folders, const QList<qint64>& 
     m_countAll = all;
     m_countFolders = folders;
     m_typeCounts = types;
+    layoutTypeChips();
+    invalidateTypeStrip();
+}
+
+void LiteWindow::setCountsApproximate(bool approximate)
+{
+    if (m_countsApproximate == approximate)
+        return;
+    m_countsApproximate = approximate;
     layoutTypeChips();
     invalidateTypeStrip();
 }
