@@ -401,6 +401,19 @@ void LiteApp::startHangWatchdog()
                 misses = 0;
                 continue;
             }
+            // A cold first run walks 2.2 M entries before the index is Ready,
+            // and that walk blocks the UI thread far longer than ten seconds by
+            // design. Restarting into it is a livelock: the exe dies mid-build,
+            // the next instance starts from zero, and it never reaches Ready.
+            // "Not Ready" is work in progress, not a hang — leave the window
+            // alone until the index can answer.
+            if (m_index && m_index->state() != ws::IndexService::State::Ready) {
+                dumped = false;
+                restarted = false;
+                hungSince = 0;
+                misses = 0;
+                continue;
+            }
             ++misses;
             if (!hungSince)
                 hungSince = ::GetTickCount();

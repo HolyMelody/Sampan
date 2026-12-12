@@ -318,3 +318,16 @@ A 的分段实测（热缓存，`SAMPAN_TRACE=1`）：映射 0–15 ms、规则 
 - 另一处已复现的坑：**冷建索引时会被自己的看门狗杀掉重启**（`startHangWatchdog`：UI 线程 10 s 不应答就 `restartSelf`），冷建期间表现为"entries 涨到 2.1 M 又回到 30 万"的死循环，永远 ready 不了。热索引下不会。
 - 因此本轮部署**没有换掉**用户那份能用的产物：`D:\Wu\Sampan\Sampan.exe` 仍是 14:22 的 stable 构建；本轮构建留在同目录 `Sampan.mine-3ea0b175.exe`，等崩溃查清再换。
 - 下一步（按顺序）：① 给 `Sampan.exe` 打开 WER LocalDumps 抓 AV 的 dump，或直接跑 `--preset asan` 出一份；② 用 8dac9836 在 clean 目录按 `WINSHUN_BUILD_TESTS=OFF` 重编对照；③ 查清看门狗在冷建时的误杀（阈值或暂停条件）；三条都清楚了再谈把 v12 与早停往主线合。
+
+### 14.7 冷建索引被看门狗杀成活锁（已修）
+
+- 现象：把索引目录挪走后冷启，`entries` 从 0 涨到 30–80 万就被打断，进程重启后再从 0 数起，永远到不了 `ready`；偶发一次退出码 `0xC0000005`（被杀在写盘中间）。
+- 根因：`LiteApp::startHangWatchdog()` 只看"UI 线程 10 s 没应答"就 `restartSelf()`。冷建 221 万条目要 80 s 左右，UI 线程本来就被占着，于是每 10 s 自杀一次。
+- 修法（`src/lite/LiteApp.cpp`，+15 行）：看门狗每轮先读 `m_index->state()`（`std::atomic`，跨线程安全），不是 `Ready` 就当"在建索引"处理——清空计时、不写 dump、不隐藏窗口、不重启。
+- 验证：`index` 目录改名后冷启，单 PID 一路建到 `ready`，用时 **82 s**（此前无限重启）；建完后 `a/blog/…` 四组查询 136 / 27 / 25 / 13 ms，`priv` 134 MB。
+- 结论：之前那份"Release 构建 2–6 s 崩"的复现，很可能就是这个自杀循环（schema 变更触发全量重建 → 被自己杀）。修掉之后同二进制连跑 15 min+ 无异常。
+
+### 14.8 环境事故：Qt 被第三方工具搬走
+
+- 构建中途 `D:\Qt\6.10.3` 被改名成 `D:\Qt\.6.10.3.dustless-moving\`（进程 `omnisweep-native.exe --bench-copy … E:\Dust` 正在跑），CMake 立刻 `Qt6_DIR-NOTFOUND`；几分钟后目录又被搬回原名，缓存里记的还是旧路径，于是 `cmake --build` 反复在"重新生成 build.ninja"这一步失败。
+- 处置：以 `-DCMAKE_PREFIX_PATH=<当前 Qt 路径>` 重配（70 s 配置 + 28 s 生成），再增量构建。**教训：构建失败先 `Test-Path $QTDIR\lib\cmake\Qt6\Qt6Config.cmake`，别先怀疑代码。**
