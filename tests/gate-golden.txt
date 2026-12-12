@@ -1,0 +1,378 @@
+== a
+total 1249105
+#ms 34.54 build 37.58 scan 31.57
+C:\Users\xyh\dustless-test\a
+E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\test\java\com\mysql\cj\protocol\a
+E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\main\protocol-impl\java\com\mysql\cj\protocol\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\testdata\lsp\primarymod\rename\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\testdata\lsp\primarymod\workspacesymbol\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\asmdecl\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\assign\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\atomic\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\atomicalign\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\bools\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\buildssa\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\buildtag\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\cgocall\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\composite\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\copylock\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\ctrlflow\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\deepequalerrors\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\errorsas\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\findcall\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\httpresponse\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\ifaceassert\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\loopclosure\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\lostcancel\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\nilfunc\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\nilness\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\pkgfact\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\printf\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\shadow\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\shift\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\sortslice\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\stdmethods\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\stringintconv\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\structtag\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\testinggoroutine\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\tests\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\unmarshal\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\unreachable\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\unsafeptr\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\go\analysis\passes\unusedresult\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\fillreturns\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\nonewvars\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\noresultvalues\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\simplifycompositelit\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\simplifyrange\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\simplifyslice\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\undeclaredname\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\analysis\unusedparams\testdata\src\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\testdata\lsp\primarymod\circular\triple\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\testdata\lsp\primarymod\godef\a
+C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.12.1-0.20230825192346-2191a27a6dc5\go\analysis\passes\asmdecl\testdata\src\a
+== ab
+total 85208
+#ms 26.97 build 26.96 scan 8.03
+D:\Wu\_tmp\ab
+C:\Users\xyh\dustless-test\ab
+E:\app\Node\node_cache\_cacache\index-v5\ab
+E:\app\Node\node_cache\_cacache\content-v2\sha512\ab
+E:\app\Node\node_cache\_cacache\index-v5\41\ab
+E:\app\Node\node_cache\_cacache\index-v5\33\ab
+E:\app\Node\node_cache\_cacache\index-v5\bf\ab
+E:\app\Node\node_cache\_cacache\index-v5\f3\ab
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\business\emoticon\Persist\ab
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\business\emoticon\Thumb\ab
+E:\app\xwechat_files\wxid_c1wwa5jqayr822_8c35\business\favorite\mid\ab
+E:\app\xwechat_files\wxid_c1wwa5jqayr822_8c35\business\emoticon\Thumb\ab
+E:\app\xwechat_files\wxid_c1wwa5jqayr822_8c35\business\emoticon\Persist\ab
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\business\favorite\thumb\ab
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\business\favorite\data\ab
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\business\favorite\mid\ab
+E:\app\BaiduNetdisk\module\BrowserEngine\users\2ec599e542867726752962938d44a859\imageCache\thumb\ab
+D:\Wu\_tmp\ab.ps1
+E:\app\Ely Office\Kernel\share\fingerprint\ab.lm
+D:\Wu\WinShunLite-early\build\early\ab.ps1
+D:\.pnpm-store\v11\files\ab
+E:\AppData\.workbuddy\blobs\ab
+C:\Users\xyh\AppData\Local\staticcheck\ab
+E:\app\Telegram Desktop\tdata\user_data\cache\0\AB
+E:\AppData\Doubao\User Data\Default\IndexedDB\chrome_doubao-launcher_0.indexeddb.blob\2\ab
+E:\AppData\Doubao\User Data\Default\IndexedDB\chrome_doubao-chat_0.indexeddb.blob\2\ab
+C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\ab
+C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\ab
+C:\Users\xyh\AppData\Roaming\.minecraft\cache\SHA-1\ab
+C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\vt\ab
+C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\vt\ab
+C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\st\ab
+C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\sl\ab
+C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\st\ab
+C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\sl\ab
+E:\AppData\Doubao\User Data\sandbox_runtime\.cache\node\npm-cache\_cacache\index-v5\ab
+D:\Melody\untamed\.git\objects\ab
+D:\Wu\OmniSweep\.git\objects\ab
+E:\Book\MarrBuffete\.git\objects\ab
+E:\Book\logic&&talk\.git\objects\ab
+D:\Wu\WinShun\.git\objects\ab
+D:\Melody\refs\Sincerus\.git\objects\ab
+C:\Users\xyh\AppData\Roaming\Trae\ModularData\ai-agent\snapshot\69886aff465738f977d13f30\v2\.git\objects\ab
+E:\AppData\.trae\extensions\yzane.markdown-pdf-1.5.0\node_modules\emoji-images\pngs\ab.png
+E:\AppData\.vscode\extensions\yzane.markdown-pdf-1.5.0\node_modules\emoji-images\pngs\ab.png
+E:\MovedApps\app-43a6751d12313f18\resources\app.asar.unpacked\dsh\node_modules\@deepseek-ai\libreoffice-kit-win32-x64\program\share\fingerprint\ab.lm
+E:\AppData\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\site-packages\numpy\f2py\tests\src\regression\AB.inc
+E:\AppData\DoubaoWork\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\site-packages\numpy\f2py\tests\src\regression\AB.inc
+E:\AppData\Tools\venvs\rapidocr\Lib\site-packages\numpy\f2py\tests\src\regression\AB.inc
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\numpy\f2py\tests\src\regression\AB.inc
+== abc
+total 4264
+#ms 23.32 build 20.28 scan 3.50
+C:\Users\xyh\dustless-test\abc
+C:\Python27\Lib\abc.py
+C:\Python27\Lib\abc.pyc
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\importlib\abc.py
+E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\importlib\resources\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\test_importlib\abc.py
+E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\collections\abc.py
+E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\importlib\abc.py
+E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.py
+E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\importlib\resources\abc.py
+E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\abc.py
+E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\pip\_vendor\rich\abc.py
+E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\collections\abc.py
+E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\importlib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Doc\html\library\abc.html
+E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyo
+E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyc
+E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\importlib\resources\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\site-packages\anyio\abc
+E:\app\WorkBuddyManager\.runtime\python\Lib\site-packages\anyio\abc
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\anyio\abc
+E:\AppData\Tools\venvs\paddleocr\Lib\site-packages\anyio\abc
+E:\AppData\.vscode\extensions\ritwickdey.liveserver-5.7.10\node_modules\resolve\test\dotdot\abc
+E:\AppData\.trae\extensions\ritwickdey.liveserver-5.7.9\node_modules\resolve\test\dotdot\abc
+E:\AppData\.vscode\extensions\ritwickdey.liveserver-5.7.9\node_modules\resolve\test\dotdot\abc
+E:\app\QwenWorkCN\2.4.3-26120204\resources\openyida\node_modules\resolve\test\dotdot\abc
+E:\app\WorkBuddyManager\.runtime\python\Lib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\site-packages\sympy\abc.py
+E:\app\WorkBuddyManager\.runtime\python\Lib\collections\abc.py
+E:\app\WorkBuddyManager\.runtime\python\Lib\importlib\abc.py
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\rich\abc.py
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\sympy\abc.py
+E:\AppData\Tools\venvs\paddleocr\Lib\site-packages\aiohttp\abc.py
+E:\app\WorkBuddyManager\.runtime\python\Lib\site-packages\psycopg\abc.py
+E:\AppData\.vscode\extensions\pkief.material-icon-theme-5.40.0\icons\abc.svg
+E:\AppData\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\Lib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\site-packages\openpyxl\compat\abc.py
+E:\AppData\.vscode\extensions\pkief.material-icon-theme-5.28.0\icons\abc.svg
+E:\app\WorkBuddyManager\.runtime\python\Lib\importlib\resources\abc.py
+E:\app\WorkBuddy\versions\5.13.1\resources\vendor\python\Lib\abc.py
+E:\app\WorkBuddy\versions\5.13.0\resources\vendor\python\Lib\abc.py
+E:\AppData\DoubaoWork\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\abc.py
+E:\AppData\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\abc.py
+E:\AppData\Doubao\User Data\sandbox_runtime\bases\fa694f517e5995233c80a9a8db5212c2\python\Lib\abc.py
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\mammoth\writers\abc.py
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\openpyxl\compat\abc.py
+E:\app\WorkBuddyManager\.runtime\python\Lib\site-packages\psycopg\pq\abc.py
+E:\AppData\DoubaoWork\User Data\sandbox_runtime\bases\fa694f517e5995233c80a9a8db5212c2\python\Lib\abc.py
+== png
+total 58682
+#ms 29.66 build 31.36 scan 6.77
+D:\Wu\_ref\tgt-rel-eng\release\build\png
+D:\Wu\_ref\tgt-dbg-eng\debug\build\png
+D:\Wu\_ref\tgt-dbg\debug\build\png
+D:\Wu\_ref\slint-probe-2\target\debug\build\png
+D:\Wu\_ref\slint-probe\target\release\build\png
+D:\Wu\_ref\slint-probe\target\debug\build\png
+D:\Wu\_ref\rproc-main\target\debug\build\png
+D:\Wu\OmniSweep\src-tauri\target\release\build\png
+D:\Wu\OmniSweep\src-tauri\target\debug\build\png
+E:\app\MinGW\include\boost\gil\extension\io\png
+E:\app\MinGW\include\png.h
+D:\Qt\6.10.3\msvc2022_64\include\QtPng\png.h
+E:\app\MinGW\include\boost\gil\extension\io\png.hpp
+C:\Users\xyh\AppData\Local\fastsh\ui-profile\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\png
+C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\3\p\png
+C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\3\p\png
+C:\Users\xyh\AppData\Local\fastsh\ui-profile\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\startpage\png
+C:\Users\xyh\AppData\Local\Microsoft\Edge\User Data\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\png
+C:\Users\xyh\AppData\Local\Microsoft\Edge\User Data\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\startpage\png
+C:\Users\xyh\AppData\Local\Microsoft\Edge Internal\User Data\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\png
+C:\Users\xyh\AppData\Local\Microsoft\Edge Internal\User Data\Default\Extensions\elicpjhcidhpjomhibiffojpinpmmpil\2.1.7_0\startpage\png
+C:\ProgramData\YunGameBox\png
+E:\app\potprovider\source\bgutil-ytdlp-pot-provider-2.0.2\server\node_modules\canvas\src\PNG.h
+E:\AppData\.dsh\profiles\desktop\node_modules\pngjs\lib\png.js
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\site-packages\docx\image\png.py
+E:\AppData\Tools\venvs\mineru\Lib\site-packages\docx\image\png.py
+E:\AppData\.workbuddy\binaries\node\versions\22.23.4-6\node_modules\@tencent\slidep\node_modules\canvas\src\PNG.h
+C:\Users\xyh\.workbuddy-ai\binaries\node\versions\22.22.2-6\node_modules\@tencent\slidep\node_modules\canvas\src\PNG.h
+C:\Program Files\Calibre2\app\resources\images\mimetypes\png.png
+E:\app\LobsterAI\resources\SKILLs\pptx\node_modules\image-size\dist\types\png.js
+C:\Program Files (x86)\Common Files\Adobe\Creative Cloud Libraries\js\node_modules\image-size\lib\types\png.js
+C:\Users\xyh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\image-0.25.10\src\codecs\png.rs
+C:\Users\xyh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\imagesize-0.14.0\src\formats\png.rs
+C:\Users\xyh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\tiny-skia-0.12.0\tests\integration\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\image-0.25.10\src\codecs\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\imagesize-0.14.0\src\formats\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\imagesize-0.15.0\src\formats\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\tiny-skia-0.12.0\tests\integration\png.rs
+E:\AppData\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\Lib\site-packages\docx\image\png.py
+E:\AppData\.dsh\profiles\desktop\node_modules\@jimp\js-png\node_modules\pngjs\lib\png.js
+C:\Users\xyh\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\swash-0.2.10\src\scale\bitmap\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\swash-0.2.10\src\scale\bitmap\png.rs
+C:\Users\xyh\.cargo\registry\src\rsproxy.cn-e3de039b2554c837\swash-0.2.7\src\scale\bitmap\png.rs
+E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\site-packages\docx\image\png.py
+C:\Users\xyh\AppData\Local\OpenAI\Codex\runtimes\cua_node\5649c8f9b0cb6b03\bin\node_modules\pngjs\lib\png.js
+C:\Program Files\ONLYOFFICE\DesktopEditors\editors\web-apps\apps\common\main\resources\img\doc-formats\large\png.svg
+C:\Program Files\ONLYOFFICE\DesktopEditors\editors\web-apps\apps\common\main\resources\img\doc-formats\png.svg
+E:\app\MinGW\include\pngconf.h
+D:\Qt\6.10.3\msvc2022_64\include\QtPng\pngconf.h
+E:\app\MinGW\scripts-18.0\pngcheck.sh
+== 报告
+total 720
+#ms 15.52 build 8.98 scan 7.18
+C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三上\大数据挖掘\课设\答辩\报告
+E:\AppData\Tools\disk-scan\_dummy\17e8642\大三上\大数据挖掘\课设\答辩\报告
+E:\Book\_tmp\dy\netease\报告称中国竞争力整体略强于印度 与日本相差远.md
+C:\Users\xyh\WPSDrive\454895640\WPS云盘\计通网实验3报告_吴佳红_2021010904023.doc
+C:\Users\xyh\WPSDrive\454895640_1\WPS云盘\计通网实验3报告_吴佳红_2021010904023.doc
+C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三上\数据库\实验\第五次实验\实验截图\3. 生成 AWR 报告.png
+C:\Users\xyh\WPSDrive\864615890\WPS云盘\应用\输出为PDF\实验一 通信协议原理实验1报告_20230505173638.pdf
+C:\Users\xyh\WPSDrive\864615890_1\WPS云盘\应用\输出为PDF\实验一 通信协议原理实验1报告_20230505173638.pdf
+E:\Book\nihaixia\文库\质检报告.md
+E:\Book\resolution\文库\_质检报告.md
+D:\M\Mao\工具\断链报告.json
+E:\Book\nihaixia\文库\质检报告.html
+D:\M\Mao\文库\专题\年谱报告.html
+D:\M\Mao\备份\位移_20261208_0112\年谱报告.html
+E:\DustlessTarget\下载\实验报告模板.docx
+E:\Book\money\_一手\招商局港口·主席报告\2025 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2024 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2023 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2022 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2021 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2020 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2019 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2018 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2017 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2016 主席报告.md
+E:\Book\money\_一手\招商局港口·主席报告\2015 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2025 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2024 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2023 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2022 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2021 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2020 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2019 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2018 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2017 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2016 主席报告.md
+E:\Book\money\_一手\中国太平·主席报告\2015 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2025 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2024 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2023 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2022 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2021 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2020 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2019 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2018 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2016 主席报告.md
+E:\Book\money\_一手\新秀丽·主席报告\2015 主席报告.md
+E:\Book\money\_一手\中国联塑·主席报告\2024 主席报告.md
+E:\Book\money\_一手\中国联塑·主席报告\2023 主席报告.md
+E:\Book\money\_一手\中国联塑·主席报告\2022 主席报告.md
+== docx 采购
+total 1
+#ms 44.95 build 47.44 scan 3.11
+E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\file\2024-10\全国中药饮片采购联盟集中采购品种目录.docx
+== windows/system32
+total 472
+#ms 40.08 build 27.21 scan 18.49
+C:\Windows\System32
+C:\Windows\WinSxS\FileMaps\$$_system32_21f9a9c4a2f8b514.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_boot_06654401df2fc50e.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ddfs_06654947df2fbc31.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_dism_066548addf2fbd4b.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_lxss_066555c1df2fab48.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_oobe_06655c95df2fa06f.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_wbem_06656d9fdf2f8577.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_f12_06654f97d047d6b1.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_unp_06656839d047b419.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_com_066545e3d047e7c7.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ias_0665534bd047d20d.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_nui_066559e5d047ca7e.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ras_06656461d047b86c.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_smi_06656483d047b9b9.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_sru_066563e7d047bae2.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_0409_06652563df2ff0c1.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_dsc_06654725d047e68c.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_en_9da4492827ac64e5.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_wcn_06656d8dd047aafe.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ipmi_06655123df2fb177.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ndf_06655c43d047c538.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_wdi_06656d5fd047ab7c.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_en-us_429cd25484dc6f94.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_drivers_dc1b782427b5ee1b.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_en-us_licenses_205e682c4ad0fe50.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_migration_927a21df1acd7c18.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_zh-cn_6a8499504900c466.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_catroot_dcafaffa24ca18cc.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_codeintegrity_e9af9308cfc26dc2.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_compatrel_387f970322416abb.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_drivers_zh-cn_73a0daf822ddc0a1.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_lxss_tools_74d567c39048f17f.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_recovery_f87e94e0816fb86b.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_setup_5d3758a05cf4a445.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_spp_store_2.0_774a618ff1521716.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_appraiser_59bebec9f06db09b.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_migwiz_2650d8d30fee1fe9.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_winevt_39519e6af36cf6a7.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ime_shared_5a5b3a5824d8fee4.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_config_1277fa612e559336.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_drivers_umdf_a531b5dc588477d3.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_icsxml_1f8f393b196e65ae.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_ime_imejp_e3d40370a148c91a.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_spool_drivers_f1780fdbb7b569a2.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_spool_printers_420476df024372d2.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_spool_servers_02b04ba79d79f697.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_tasks_5f1dd67a5a1ae70e.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_winbiodatabase_8ca29eba075c22c3.cdf-ms
+C:\Windows\WinSxS\FileMaps\$$_system32_winbioplugins_071a28c5b510fb6a.cdf-ms
+== zzqqxxnomatch
+total 0
+#ms 11.56 build 11.18 scan 3.88
+== .ini
+total 1522
+#ms 11.32 build 10.33 scan 3.40
+C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.end.rst
+C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.begin.rst
+C:\Users\Public\QiYi\QTP.ini
+E:\app\WeGame\log\wxlog_wegame\host\ip.ini
+C:\Users\Public\QiYi\QiyiHCDN\Config\PD.ini
+E:\app\Ely Office\Kernel\program\uno.ini
+E:\app\FeiShu\lark.ini
+E:\app\TOOLS.INI
+E:\app\WeGame\data.ini
+C:\Users\xyh\inst.ini
+C:\Users\Public\QiYi\QiyiHCDN\Config\QTP.ini
+E:\app\WeGame\Tenio.ini
+C:\Users\xyh\nuuid.ini
+E:\app\Doubao\Doubao.ini
+E:\app\xwechat_files\all_users\sqlite\lock.ini
+E:\app\WeGame\tcls\Tenio.ini
+C:\Users\xyh\inittk.ini
+E:\app\BaiduNetdisk\AutoUpdate\config.ini
+E:\app\Ely Office\Kernel\program\louno.ini
+E:\app\Ely Office\Kernel\program\setup.ini
+E:\app\xwechat_files\all_users\config\sqlite\lock.ini
+E:\app\WeGame\tcls\tinydl.ini
+E:\app\WeGame\tcls\perfix.ini
+E:\app\WeGame\qbblinktrial\config.ini
+E:\app\WeGame\apps\DNF\Tenio.ini
+E:\app\WeGame\apps\Pallas\Tenio.ini
+E:\app\WeGame\apps\Rail\Tenio.ini
+E:\app\WeGame\tcls\Tenio\Tenio.ini
+E:\app\WeGame\version.ini
+C:\Users\xyh\useruid.ini
+E:\app\C51\Examples\Benchmarks\DHRY\Dhry.ini
+D:\Wu\NotchMon\NotchMon.ini
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\libregrtest\mypy.ini
+C:\Users\xyh\quartus2.ini
+E:\app\NVRCONFIG.ini
+E:\Everything\Everything.ini
+C:\Users\Public\QiYi\QiyiHCDN\Config\wfcfg.ini
+E:\app\WeGame\apps\CF\helper_base\Tenio.ini
+E:\app\WeGame\apps\DNF\Config\Tenio.ini
+E:\app\WeGame\cfg_data.ini
+E:\app\C51\Examples\Benchmarks\WHETS\whets.ini
+D:\Wu\OmniSweep-engine\src-tauri\resources\Winapp2.ini
+D:\Wu\OmniSweep-engine\native\resources\Winapp2.ini
+E:\app\BaiduNetdisk\AppConfig.ini
+D:\Wu\OmniSweep-health\src-tauri\resources\Winapp2.ini
+D:\Wu\OmniSweep-health\native\resources\Winapp2.ini
+D:\Wu\OmniSweep\native\resources\Winapp2.ini
+D:\Wu\OmniSweep\src-tauri\resources\Winapp2.ini
+E:\app\DoubaoWork\DoubaoWork.ini
+E:\app\Ely Office\Kernel\program\soffice.ini

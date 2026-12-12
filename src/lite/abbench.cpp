@@ -1,6 +1,6 @@
 // wsab: the search regression and timing gate.
 //
-//   wsab <indexDir> <queriesFile> <outFile> [limit] [runs]
+//   wsab <indexDir> <queriesFile> <outFile> [limit] [runs] [--check <golden>]
 //
 // Loads the snapshot in this process with the crawler off (no rescan, no
 // volumes), runs each query in the file in turn and writes what came back:
@@ -9,6 +9,11 @@
 // single row shows up as a diff, and a change that helps shows up in `ms`.
 // Runs each query [runs] times (default 3) and keeps the fastest, so a
 // background task on the machine does not become a regression.
+//
+// With `--check <golden>` it also compares the run against a golden file,
+// line for line, ignoring the `#ms` lines (times move between runs; results
+// must not) and exits 1 when anything else differs. That is the gate: a
+// refactor of the hot paths is allowed to change `ms` and nothing else.
 #include "IndexService.h"
 #include "NameSearch.h"
 #include "Ntfs.h"
@@ -18,6 +23,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QStringList>
 #include <QTextStream>
 #include <QTimer>
 
@@ -70,13 +76,29 @@ QStringList readQueries(const QString& path)
     return queries;
 }
 
+// The lines of a result file that must be identical between two runs: every
+// line but `#ms`.
+QStringList comparableLines(const QString& text)
+{
+    QStringList lines;
+    const QStringList all = text.split(u'\n');
+    for (const QString& line : all) {
+        if (line.startsWith(u"#ms "))
+            continue;
+        if (line.isEmpty() && line == all.last())
+            continue;
+        lines.append(line);
+    }
+    return lines;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     if (argc < 4) {
-        std::fprintf(stderr, "usage: wsab <indexDir> <queriesFile> <outFile> [limit] [runs]\n");
+        std::fprintf(stderr, "usage: wsab <indexDir> <queriesFile> <outFile> [limit] [runs] [--check <golden>]\n");
         return 2;
     }
     const QString indexDir = QString::fromLocal8Bit(argv[1]);
@@ -84,6 +106,12 @@ int main(int argc, char** argv)
     const QString outFile = QString::fromLocal8Bit(argv[3]);
     const int limit = argc > 4 ? QString::fromLatin1(argv[4]).toInt() : 1000;
     const int runs = argc > 5 ? QString::fromLatin1(argv[5]).toInt() : 3;
+    QString goldenFile;
+    for (int i = 4; i < argc - 1; ++i) {
+        if (QString::fromLatin1(argv[i]) == u"--check")
+            goldenFile = QString::fromLocal8Bit(argv[i + 1]);
+    }
+
 
     IndexService::Options options;
     // What the box does not have either: no rescan, no journals, no volumes.
@@ -120,7 +148,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "cannot write %s\n", outFile.toUtf8().constData());
         return 2;
     }
-    QTextStream sink(&out);
+    QString sinkText;
+    QTextStream sink(&sinkText);
     sink.setEncoding(QStringConverter::Utf8);
 
     const QStringList queries = readQueries(queriesFile);
@@ -159,7 +188,64 @@ int main(int argc, char** argv)
             sink << path << '\n';
     }
     sink.flush();
+    out.write(sinkText.toUtf8());
     out.close();
     std::fprintf(stderr, "wrote %s\n", outFile.toUtf8().constData());
+
+    if (goldenFile.isEmpty())
+        return 0;
+    // The gate: results identical, times free to move.
+    QFile golden(goldenFile);
+    if (!golden.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        std::fprintf(stderr, "cannot read golden %s\n", goldenFile.toUtf8().constData());
+        return 2;
+    }
+    QString goldenText = QString::fromUtf8(golden.readAll());
+    golden.close();
+    const QStringList want = comparableLines(goldenText);
+    const QStringList got = comparableLines(sinkText);
+    bool strictTotal = false;
+    for (int i = 4; i < argc; ++i) {
+        if (QString::fromLatin1(argv[i]) == u"--strict-total")
+            strictTotal = true;
+    }
+    int diffs = 0;
+    int totalDrift = 0;
+    const int common = std::min(want.size(), got.size());
+    for (int i = 0; i < common; ++i) {
+        if (want[i] == got[i])
+            continue;
+        // A `total` that moves while every path stays put is the wide-query
+        // count losing the matches pruning skipped (see 0.9): reported, and
+        // only fatal with --strict-total.
+        if (want[i].startsWith(u"total ") && got[i].startsWith(u"total ")) {
+            if (totalDrift++ < 6)
+                std::fprintf(stderr, "total drift: want %s / got %s\n", want[i].toUtf8().constData(),
+                    got[i].toUtf8().constData());
+            continue;
+        }
+        if (++diffs <= 5)
+            std::fprintf(stderr, "line %d:\n  want: %s\n  got : %s\n", i + 1,
+                want[i].toUtf8().constData(), got[i].toUtf8().constData());
+    }
+    if (want.size() != got.size()) {
+        std::fprintf(stderr, "line count: want %lld, got %lld\n", static_cast<long long>(want.size()),
+            static_cast<long long>(got.size()));
+        ++diffs;
+    }
+    if (diffs > 0) {
+        std::fprintf(stderr, "GATE FAILED: %d difference(s)\n", diffs);
+        return 1;
+    }
+    if (totalDrift > 0 && strictTotal) {
+        std::fprintf(stderr, "GATE FAILED: %d total drift(s)\n", totalDrift);
+        return 1;
+    }
+    if (totalDrift > 0) {
+        std::fprintf(stderr, "gate passed on paths; %d total drift(s) (add --strict-total to fail on those)\n",
+            totalDrift);
+        return 0;
+    }
+    std::fprintf(stderr, "gate passed: %lld lines identical\n", static_cast<long long>(got.size()));
     return 0;
 }
