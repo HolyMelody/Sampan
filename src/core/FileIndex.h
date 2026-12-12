@@ -573,6 +573,14 @@ public:
     // f(offset, name) for every name stored in chunk `chunk` in order, also
     // those no entry has any more. Caller holds a read lock.
     std::size_t nameChunkCount() const noexcept { return m_names.size(); }
+
+    // The bytes of one chunk, for a pass that scans the whole run of names at
+    // once instead of visiting them one at a time (padded as the storage is:
+    // a scan may read kReadPastEnd bytes past the end).
+    std::string_view nameChunk(std::size_t chunk) const noexcept
+    {
+        return {m_names[chunk].get(), kNameChunkSize};
+    }
     template <typename F> void forEachName(std::size_t chunk, F&& f) const
     {
         const char* const base = m_names[chunk].get();

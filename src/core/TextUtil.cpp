@@ -109,6 +109,48 @@ std::size_t findFoldedPadded(std::string_view hay, std::string_view needle) noex
     return npos;
 }
 
+void collectFoldedHits(std::string_view hay, std::string_view needle, std::vector<std::uint32_t>& out)
+{
+    const std::size_t n = hay.size();
+    const std::size_t m = needle.size();
+    if (m == 0 || n < m)
+        return;
+
+    const auto first = static_cast<unsigned char>(needle[0]);
+    const auto last = static_cast<unsigned char>(needle[m - 1]);
+    const auto upper
+        = [](unsigned char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : static_cast<char>(c); };
+    const __m128i f1 = _mm_set1_epi8(static_cast<char>(first));
+    const __m128i f2 = _mm_set1_epi8(upper(first));
+    const __m128i l1 = _mm_set1_epi8(static_cast<char>(last));
+    const __m128i l2 = _mm_set1_epi8(upper(last));
+    const char* p = hay.data();
+    const std::size_t lastStart = n - m;
+
+    for (std::size_t i = 0; i <= lastStart; i += 16) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + m - 1));
+        const __m128i hit = _mm_and_si128(_mm_or_si128(_mm_cmpeq_epi8(a, f1), _mm_cmpeq_epi8(a, f2)),
+            _mm_or_si128(_mm_cmpeq_epi8(b, l1), _mm_cmpeq_epi8(b, l2)));
+        auto mask = static_cast<unsigned>(_mm_movemask_epi8(hit));
+        while (mask) {
+            const std::size_t pos = i + static_cast<std::size_t>(std::countr_zero(mask));
+            mask &= mask - 1;
+            if (pos > lastStart)
+                return; // past the end: padding bytes
+            bool middle = true;
+            for (std::size_t j = 1; j + 1 < m; ++j) {
+                if (fold(p[pos + j]) != static_cast<unsigned char>(needle[j])) {
+                    middle = false;
+                    break;
+                }
+            }
+            if (middle)
+                out.push_back(static_cast<std::uint32_t>(pos));
+        }
+    }
+}
+
 namespace {
 
 bool isUpper(unsigned char c) noexcept
