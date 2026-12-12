@@ -54,14 +54,79 @@ std::uint8_t extensionLength(std::string_view name, bool isDir) noexcept
     return len > 255 ? 0 : static_cast<std::uint8_t>(len);
 }
 
+std::uint8_t priorDepthBand(std::size_t depth) noexcept
+{
+    return depth <= 2 ? 0 : depth <= 5 ? 1 : 2;
+}
+
+// The extensions a person's library is mostly made of: a document, a picture,
+// a video, an audio file, an archive, code, an installer. Everything else that
+// still looks like an extension is "usual"; a long or punctuated tail is rare.
+std::uint8_t priorExtensionBand(std::string_view name, bool isDir) noexcept
+{
+    constexpr std::uint8_t kNone = 3;
+    if (isDir)
+        return kNone;
+    const std::size_t dot = name.rfind('.');
+    if (dot == std::string_view::npos || dot == 0 || dot + 1 >= name.size())
+        return kNone;
+    const std::size_t len = name.size() - dot - 1;
+    if (len > 8)
+        return 2;
+    char lower[9] {};
+    for (std::size_t i = 0; i < len; ++i) {
+        const char c = name[dot + 1 + i];
+        if (c >= 'A' && c <= 'Z')
+            lower[i] = static_cast<char>(c + 32);
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            lower[i] = c;
+        else
+            return 2; // a version's tail, a sentence's last word: not an extension
+    }
+    static constexpr std::string_view kCommon[] = {
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "csv", "epub", "mobi", "azw3",
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "tif", "tiff", "raw", "psd",
+        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", // "ts" is also TypeScript: common either way
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "wma", "ape",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "cab",
+        "exe", "dll", "msi", "apk", "appx", "msix",
+        "json", "xml", "html", "htm", "css", "js", "jsx", "tsx", "py", "cpp", "hpp", "h", "c", "java", "go", "rs",
+        "cs", "sh", "bat", "cmd", "ps1", "ini", "log", "db", "sqlite", "ttf", "otf", "lnk",
+    };
+    for (const std::string_view known : kCommon) {
+        if (known.size() == len && known == std::string_view(lower, len))
+            return 0;
+    }
+    return 1;
+}
+
 std::size_t RecordTable::home(std::uint32_t record) const noexcept
 {
     // Record numbers are dense: scatter them (Fibonacci hashing).
     return static_cast<std::size_t>((std::uint64_t {record} * 0x9E3779B97F4A7C15ull) >> 32) & (m_slots.size() - 1);
 }
 
-EntryId RecordTable::find(std::uint32_t record) const noexcept
+void RecordTable::exportSlots(std::uint32_t* out) const noexcept
 {
+    static_assert(sizeof(Slot) == 8, "a snapshot copies the slots as they are");
+    for (std::size_t i = 0; i < m_slots.size(); ++i) {
+        out[i * 2] = m_slots[i].record;
+        out[i * 2 + 1] = m_slots[i].id;
+    }
+}
+
+// The slots a snapshot kept: the same layout set() makes, so nothing rehashes
+// (a memcpy and the count of the filled ones).
+void RecordTable::adoptSlots(const std::uint32_t* pairs, std::size_t capacity, std::size_t count)
+{
+    static_assert(sizeof(Slot) == 8, "a snapshot copies the slots as they are");
+    m_slots.assign(capacity, Slot {});
+    if (capacity > 0)
+        std::memcpy(m_slots.data(), pairs, capacity * sizeof(Slot));
+    m_count = std::min(count, capacity);
+}
+
+EntryId RecordTable::find(std::uint32_t record) const noexcept{
     if (m_slots.empty() || record == 0)
         return kNoEntry;
     const std::size_t mask = m_slots.size() - 1;
@@ -147,8 +212,19 @@ struct FileIndex::Storage {
     std::shared_ptr<Usage> usage = std::make_shared<Usage>();
     std::weak_ptr<Segment> current;
     const std::size_t budget;
+    // The mapped snapshot the index borrowed its blocks from (see
+    // FileIndex::adopt): where it lies, so a write can tell a borrowed chunk.
+    const char* borrowedBase = nullptr;
+    std::size_t borrowedBytes = 0;
+    std::shared_ptr<void> borrowedOwner;
 
     explicit Storage(std::size_t privateBudget) : budget(privateBudget) {}
+
+    bool borrowed(const void* p) const noexcept
+    {
+        return borrowedBase && reinterpret_cast<std::uintptr_t>(p) - reinterpret_cast<std::uintptr_t>(borrowedBase)
+            < borrowedBytes;
+    }
 
     std::shared_ptr<Segment> segment()
     {
@@ -252,14 +328,15 @@ std::vector<std::pair<const void*, std::size_t>> FileIndex::memoryBlocks() const
 {
     std::vector<std::pair<const void*, std::size_t>> blocks;
     blocks.reserve(m_scan.size() * 4 + m_names.size());
-    for (const auto& c : m_scan)
-        blocks.emplace_back(c.get(), kChunkSize * sizeof(EntryScan));
-    for (const auto& c : m_links)
-        blocks.emplace_back(c.get(), kChunkSize * sizeof(EntryLinks));
-    for (const auto& t : m_times)
-        blocks.emplace_back(t.get(), kChunkSize * sizeof(FileTime));
-    for (const auto& t : m_created)
-        blocks.emplace_back(t.get(), kChunkSize * sizeof(FileTime));
+    const auto held = [&](std::size_t chunk, std::size_t stride) { return heldIn(chunk) * stride; };
+    for (std::size_t c = 0; c < m_scan.size(); ++c)
+        blocks.emplace_back(m_scan[c].get(), held(c, sizeof(EntryScan)));
+    for (std::size_t c = 0; c < m_links.size(); ++c)
+        blocks.emplace_back(m_links[c].get(), held(c, sizeof(EntryLinks)));
+    for (std::size_t c = 0; c < m_times.size(); ++c)
+        blocks.emplace_back(m_times[c].get(), held(c, sizeof(FileTime)));
+    for (std::size_t c = 0; c < m_created.size(); ++c)
+        blocks.emplace_back(m_created[c].get(), held(c, sizeof(FileTime)));
     for (const auto& n : m_names)
         blocks.emplace_back(n.get(), kNameChunkSize + text::kReadPastEnd);
     return blocks;
@@ -269,8 +346,8 @@ std::vector<std::pair<const void*, std::size_t>> FileIndex::searchBlocks() const
 {
     std::vector<std::pair<const void*, std::size_t>> blocks;
     blocks.reserve(m_scan.size() + m_names.size());
-    for (const auto& chunk : m_scan)
-        blocks.emplace_back(chunk.get(), kChunkSize * sizeof(EntryScan));
+    for (std::size_t c = 0; c < m_scan.size(); ++c)
+        blocks.emplace_back(m_scan[c].get(), heldIn(c) * sizeof(EntryScan));
     for (const auto& chunk : m_names)
         blocks.emplace_back(chunk.get(), kNameChunkSize);
     return blocks;
@@ -327,9 +404,142 @@ EntryId FileIndex::allocate()
         m_links.push_back(m_storage->allocate<EntryLinks>(kChunkSize));
         m_times.push_back(m_storage->allocate<FileTime>(kChunkSize));
         m_created.push_back(m_storage->allocate<FileTime>(kChunkSize));
+        m_prior.push_back(m_storage->allocate<std::uint8_t>(kChunkSize));
     }
     assert(m_count < kNoEntry);
     return static_cast<EntryId>(m_count++);
+}
+
+namespace {
+
+// A snapshot's column as the index keeps it: chunks of kChunkSize entries,
+// pointing into the mapped file. Nothing is copied; the blocks let go of
+// nothing when they are dropped (the mapping outlives them).
+template <typename T>
+void borrowColumn(std::vector<std::shared_ptr<T[]>>& chunks, const T* data, std::size_t count)
+{
+    chunks.clear();
+    chunks.reserve((count + FileIndex::kChunkSize - 1) >> FileIndex::kChunkBits);
+    for (std::size_t first = 0; first < count; first += FileIndex::kChunkSize)
+        chunks.emplace_back(std::shared_ptr<T[]>(const_cast<T*>(data) + first, [](T*) {}));
+}
+
+} // namespace
+
+bool FileIndex::mapped() const noexcept
+{
+    return m_adopted;
+}
+
+// The entries of a chunk that exist: the last one may be short.
+std::size_t FileIndex::heldIn(std::size_t chunk) const noexcept
+{
+    const std::size_t first = chunk << kChunkBits;
+    return first >= m_count ? 0 : std::min(kChunkSize, m_count - first);
+}
+
+// A chunk to write into: one borrowed from a mapped snapshot is copied into
+// storage of its own first, so the mapping is never written through. At most
+// a chunk per changed chunk, never the whole index.
+template <typename T>
+T& FileIndex::writableBlock(std::vector<std::shared_ptr<T[]>>& chunks, EntryId id) noexcept
+{
+    const std::size_t chunk = id >> kChunkBits;
+    if (m_storage->borrowed(chunks[chunk].get())) {
+        std::shared_ptr<T[]> own = m_storage->allocate<T>(kChunkSize);
+        std::memcpy(own.get(), chunks[chunk].get(), sizeof(T) * heldIn(chunk));
+        chunks[chunk] = std::move(own);
+    }
+    return chunks[chunk][id & (kChunkSize - 1)];
+}
+
+EntryScan& FileIndex::scanMut(EntryId id) noexcept
+{
+    return writableBlock(m_scan, id);
+}
+
+EntryLinks& FileIndex::linksMut(EntryId id) noexcept
+{
+    return writableBlock(m_links, id);
+}
+
+FileTime& FileIndex::timesMut(EntryId id) noexcept
+{
+    return writableBlock(m_times, id);
+}
+
+FileTime& FileIndex::createdMut(EntryId id) noexcept
+{
+    return writableBlock(m_created, id);
+}
+
+bool FileIndex::adopt(const SnapshotBlock& block, const std::vector<SnapshotTable>& tables, std::shared_ptr<void> owner)
+{
+    if (!owner || m_count != 0 || m_scan.size() != 0 || m_names.size() != 0 || m_folderRecords.size() != 0)
+        return false;
+    if (block.count == 0 || !block.scan || !block.links || !block.times || !block.created || !block.prior)
+        return false;
+    if (block.live > block.count)
+        return false;
+    if (block.nameChunks > 0 && (!block.names || block.nameUsed > kNameChunkSize))
+        return false;
+
+    m_storage->borrowedBase = reinterpret_cast<const char*>(block.scan);
+    m_storage->borrowedBytes = block.count * sizeof(EntryScan) + block.count * sizeof(EntryLinks)
+        + block.count * sizeof(FileTime) * 2; // a lower bound does: only the columns are asked about
+    m_storage->borrowedOwner = std::move(owner);
+    // Counted as mapped, not as private: what a search faults in comes from
+    // the file, and warm() must leave it to demand paging (see Storage).
+    m_storage->usage->mappedBytes += m_storage->borrowedBytes;
+
+    borrowColumn(m_scan, block.scan, block.count);
+    borrowColumn(m_links, block.links, block.count);
+    borrowColumn(m_times, block.times, block.count);
+    borrowColumn(m_created, block.created, block.count);
+    borrowColumn(m_prior, block.prior, block.count);
+
+    // A new entry lands in the last chunk while it has room: that chunk must
+    // not be the mapping's, or appending would write into the file's view.
+    // One chunk of each column is copied here, four on the first change.
+    const auto ownLast = [this](auto& chunks) {
+        if (chunks.empty())
+            return;
+        const std::size_t last = chunks.size() - 1;
+        using Chunk = std::decay_t<decltype(chunks[last])>;
+        using Elem = typename Chunk::element_type;
+        std::shared_ptr<Elem[]> own = m_storage->allocate<Elem>(kChunkSize);
+        std::memcpy(own.get(), chunks[last].get(), sizeof(Elem) * heldIn(last));
+        chunks[last] = std::move(own);
+    };
+    ownLast(m_scan);
+    ownLast(m_links);
+    ownLast(m_times);
+    ownLast(m_created);
+
+    m_names.clear();
+    m_names.reserve(block.nameChunks);
+    const char* const names = block.names;
+    for (std::size_t c = 0; c < block.nameChunks; ++c)
+        m_names.emplace_back(std::shared_ptr<char[]>(
+            const_cast<char*>(names) + c * (kNameChunkSize + text::kReadPastEnd), [](char*) {}));
+    // The last chunk counts as full: the next name opens a chunk of its own,
+    // and no mapped byte is ever written.
+    m_nameUsed = kNameChunkSize;
+
+    m_count = block.count;
+    m_live.store(block.live, std::memory_order_relaxed);
+    m_roots = block.roots;
+    for (const auto root : m_roots) {
+        if (root >= m_count || !m_scan[root >> kChunkBits][root & (kChunkSize - 1)].isDir())
+            return false;
+    }
+    for (const SnapshotTable& t : tables) {
+        if (t.root == kNoEntry || t.root >= m_count || t.capacity == 0 || !t.pairs)
+            continue;
+        m_folderRecords.emplace_back(t.root, RecordTable {}).second.adoptSlots(t.pairs, t.capacity, t.count);
+    }
+    m_adopted = true;
+    return true;
 }
 
 namespace {
@@ -431,6 +641,51 @@ std::size_t FileIndex::compact(bool always, const std::function<void(const Renum
 
     // Each name still in use moves to a fresh pool once, so entries that
     // shared a name keep sharing it. Open addressing: (old + 1) << 32 | new.
+    // A mapped snapshot's blocks are read, not written: the live entries move
+    // into storage of their own (file-backed, so nothing private grows), read
+    // through the old ones up to the last of them.
+    const bool wasMapped = m_adopted;
+    std::vector<std::shared_ptr<EntryScan[]>> oldScan;
+    std::vector<std::shared_ptr<EntryLinks[]>> oldLinks;
+    std::vector<std::shared_ptr<FileTime[]>> oldTimes;
+    std::vector<std::shared_ptr<FileTime[]>> oldCreated;
+    std::vector<std::shared_ptr<std::uint8_t[]>> oldPrior;
+    if (wasMapped) {
+        oldScan = std::move(m_scan);
+        oldLinks = std::move(m_links);
+        oldTimes = std::move(m_times);
+        oldCreated = std::move(m_created);
+        oldPrior = std::move(m_prior);
+        m_scan.clear();
+        m_links.clear();
+        m_times.clear();
+        m_created.clear();
+        m_prior.clear();
+        m_count = live;
+        for (std::size_t c = 0; c < (live + kChunkSize - 1) >> kChunkBits; ++c) {
+            m_scan.push_back(m_storage->allocate<EntryScan>(kChunkSize));
+            m_links.push_back(m_storage->allocate<EntryLinks>(kChunkSize));
+            m_times.push_back(m_storage->allocate<FileTime>(kChunkSize));
+            m_created.push_back(m_storage->allocate<FileTime>(kChunkSize));
+            m_prior.push_back(m_storage->allocate<std::uint8_t>(kChunkSize));
+        }
+    }
+    const auto priorAt = [&](EntryId id) -> std::uint8_t {
+        return wasMapped ? oldPrior[id >> kChunkBits][id & (kChunkSize - 1)] : prior(id);
+    };
+    const auto scanAt = [&](EntryId id) -> const EntryScan& {
+        return wasMapped ? oldScan[id >> kChunkBits][id & (kChunkSize - 1)] : scan(id);
+    };
+    const auto linksAt = [&](EntryId id) -> const EntryLinks& {
+        return wasMapped ? oldLinks[id >> kChunkBits][id & (kChunkSize - 1)] : links(id);
+    };
+    const auto timeAt = [&](EntryId id) -> FileTime {
+        return wasMapped ? oldTimes[id >> kChunkBits][id & (kChunkSize - 1)] : modified(id);
+    };
+    const auto createdAt = [&](EntryId id) -> FileTime {
+        return wasMapped ? oldCreated[id >> kChunkBits][id & (kChunkSize - 1)] : created(id);
+    };
+
     std::vector<std::shared_ptr<char[]>> oldNames;
     oldNames.swap(m_names);
 
@@ -467,10 +722,10 @@ std::size_t FileIndex::compact(bool always, const std::function<void(const Renum
     // Ascending, every live entry moves down or stays, onto a slot already read.
     for (std::size_t i = 0; i < oldCount; ++i) {
         const auto id = static_cast<EntryId>(i);
-        if (scan(id).isDeleted())
+        if (scanAt(id).isDeleted())
             continue;
-        EntryScan e = scan(id);
-        EntryLinks l = links(id);
+        EntryScan e = scanAt(id);
+        EntryLinks l = linksAt(id);
         e.parent = renumber(e.parent);
         if (e.isDir())
             l.childOrSize = renumber(l.childOrSize);
@@ -479,8 +734,9 @@ std::size_t FileIndex::compact(bool always, const std::function<void(const Renum
         const EntryId to = renumber(id);
         scanMut(to) = e;
         linksMut(to) = l;
-        setModified(to, modified(id));
-        setCreated(to, created(id));
+        setModified(to, timeAt(id));
+        setCreated(to, createdAt(id));
+        setPrior(to, priorAt(id));
     }
     for (EntryId& r : m_roots)
         r = renumber(r);
@@ -499,6 +755,9 @@ std::size_t FileIndex::compact(bool always, const std::function<void(const Renum
     m_times.shrink_to_fit();
     m_created.resize(m_scan.size());
     m_created.shrink_to_fit();
+    m_prior.resize(m_scan.size());
+    m_prior.shrink_to_fit();
+    m_adopted = false; // every live entry is the index's own now
     m_childTables = decltype(m_childTables)(); // by old ids; rebuilt on demand
     if (m_tracking)
         loseChanges(); // by old ids too

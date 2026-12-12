@@ -40,6 +40,26 @@ inline constexpr std::uint8_t Persistent = Directory | Root | LowPriority | Hidd
 inline constexpr std::uint8_t Inherited = LowPriority | Hidden | Remote;
 } // namespace EntryFlag
 
+// The prior class a v12 snapshot keeps, one byte per entry. It is written once,
+// at save, from what the entry is (its depth, whether it is a folder, how usual
+// its extension is) and read back as it was: a loader never recomputes it.
+// 0x40 and 0x80 are kept at zero.
+namespace PriorClass {
+inline constexpr std::uint8_t DepthMask = 0x03; // 0: <=2, 1: 3..5, 2: >5
+inline constexpr std::uint8_t Directory = 0x04;
+inline constexpr std::uint8_t ExtMask = 0x18; // in bits 3-4, ExtShift down
+inline constexpr std::uint8_t ExtShift = 3;
+inline constexpr std::uint8_t Opened = 0x20; // in the user's opened-files list
+inline constexpr std::uint8_t Known = DepthMask | Directory | ExtMask | Opened;
+} // namespace PriorClass
+
+// The bands PriorClass keeps: depth 0..2, 3..5, above; an extension that is
+// common (a document, a picture, a video, an archive, code), usual (a short
+// lowercase one), rare (long or with punctuation), or none.
+std::uint8_t priorDepthBand(std::size_t depth) noexcept;
+std::uint8_t priorExtensionBand(std::string_view name, bool isDir) noexcept;
+
+
 // One file or folder. Children form a sibling list, newest first. Taking a
 // child out of it needs the one before: found by walking a small folder;
 // a big one has a table of its children that knows (see ChildTable).
@@ -211,8 +231,16 @@ public:
     EntryId find(std::uint32_t record) const noexcept;
     void set(std::uint32_t record, EntryId id);
     void erase(std::uint32_t record) noexcept;
+    // The same table as a snapshot keeps it: `pairs` is capacity slots, each
+    // { record, id } (record 0: empty), in the layout set() makes. Nothing
+    // rehashes, so a mapped snapshot's copy is a memcpy.
+    void adoptSlots(const std::uint32_t* pairs, std::size_t capacity, std::size_t count);
     std::size_t size() const noexcept { return m_count; }
     std::size_t capacity() const noexcept { return m_slots.capacity(); }
+    std::size_t storedSlots() const noexcept { return m_slots.size(); } // how many exportSlots writes
+    // The table as a snapshot copies it: capacity() slots of { record, id },
+    // record 0 for an empty one (adoptSlots takes them back as they are).
+    void exportSlots(std::uint32_t* out) const noexcept;
     template <typename F> void forEach(F&& f) const
     {
         for (const Slot& s : m_slots) {
@@ -446,8 +474,8 @@ public:
     std::size_t remove(EntryId id); // removes the whole subtree; returns entries removed
     bool move(EntryId id, EntryId newParent, std::string_view newName);
     void setFlags(EntryId id, std::uint8_t flags);
-    void setModified(EntryId id, FileTime time) noexcept { m_times[id >> kChunkBits][id & (kChunkSize - 1)] = time; }
-    void setCreated(EntryId id, FileTime time) noexcept { m_created[id >> kChunkBits][id & (kChunkSize - 1)] = time; }
+    void setModified(EntryId id, FileTime time) noexcept { timesMut(id) = time; }
+    void setCreated(EntryId id, FileTime time) noexcept { createdMut(id) = time; }
     void setSize(EntryId id, FileSize size) noexcept
     {
         if (!scan(id).isDir())
@@ -557,6 +585,67 @@ public:
         }
     }
 
+    // ---- a snapshot's layout, taken as the index's own blocks -------------
+    // A v12 snapshot keeps what the index keeps, as the blocks it keeps it in:
+    // the four columns as fixed-width arrays of the very structs above, the
+    // names in chunks of kNameChunkSize + text::kReadPastEnd. Mapping the file
+    // is all that is needed: adopt() points the index at those blocks instead
+    // of parsing anything into copies of them. The mapping outlives the
+    // blocks: `owner` is what unmaps it once the last block is let go.
+    //
+    // Blocks mapped read-only are borrowed, not owned: the first write to
+    // an entry in one copies that chunk into storage of its own (a chunk is
+    // 64 KiB of entries, so a change costs one chunk, not the index). Names
+    // are appended into a chunk of their own, never into a mapped one.
+    struct SnapshotBlock {
+        const EntryScan* scan = nullptr; // count slots, 9 bytes each
+        const EntryLinks* links = nullptr; // count slots, 8 bytes each
+        const FileTime* times = nullptr; // count
+        const FileTime* created = nullptr; // count
+        const std::uint8_t* prior = nullptr; // count: one class byte each (see PriorClass)
+        const char* names = nullptr; // nameChunks chunks, each kNameChunkSize + kReadPastEnd
+        std::size_t nameChunks = 0;
+        std::size_t nameUsed = 0; // bytes used in the last chunk
+        std::size_t count = 0; // slots (deleted ones too: ids are the file's)
+        std::size_t live = 0;
+        std::vector<EntryId> roots;
+    };
+    // A volume's folders by MFT record number, as the RecordTable keeps them.
+    struct SnapshotTable {
+        EntryId root = kNoEntry;
+        std::size_t count = 0; // folders in it
+        std::size_t capacity = 0;
+        const std::uint32_t* pairs = nullptr; // capacity pairs: { record, id }
+    };
+    // False when the blocks do not add up; the index is then as it was (empty).
+    bool adopt(const SnapshotBlock& block, const std::vector<SnapshotTable>& tables, std::shared_ptr<void> owner);
+
+    // The blocks as they are now, for a snapshot to copy them out (save()):
+    // the pointer is null past the last chunk. Caller holds a read lock.
+    const EntryScan* scanBlock(std::size_t chunk) const noexcept { return chunk < m_scan.size() ? m_scan[chunk].get() : nullptr; }
+    const EntryLinks* linksBlock(std::size_t chunk) const noexcept { return chunk < m_links.size() ? m_links[chunk].get() : nullptr; }
+    const FileTime* timesBlock(std::size_t chunk) const noexcept { return chunk < m_times.size() ? m_times[chunk].get() : nullptr; }
+    const FileTime* createdBlock(std::size_t chunk) const noexcept { return chunk < m_created.size() ? m_created[chunk].get() : nullptr; }
+    const char* nameChunkData(std::size_t chunk) const noexcept { return m_names[chunk].get(); }
+    std::size_t nameUsed() const noexcept { return m_nameUsed; }
+    // Whether the blocks are a mapped snapshot's (read-only) rather than the
+    // index's own memory.
+    bool mapped() const noexcept;
+    std::uint64_t epoch() const noexcept { return m_epoch; }
+    void setEpoch(std::uint64_t epoch) noexcept { m_epoch = epoch; }
+
+    // ---- the prior class a snapshot keeps ---------------------------------
+    // One byte per entry: how promising it is for a scan that stops early.
+    // Snapshot save computes it, load takes it back as it was, and nothing
+    // reads it yet — the layout is frozen so a later version can, without
+    // rewriting every snapshot. See PriorClass for the bits.
+    std::uint8_t prior(EntryId id) const noexcept { return m_prior[id >> kChunkBits][id & (kChunkSize - 1)]; }
+    void setPrior(EntryId id, std::uint8_t value) noexcept { writableBlock(m_prior, id) = value; }
+    const std::uint8_t* priorBlock(std::size_t chunk) const noexcept
+    {
+        return chunk < m_prior.size() ? m_prior[chunk].get() : nullptr;
+    }
+
     // ---- NTFS folder record numbers --------------------------------------
     // The change journal names a file's folder only by its record number in
     // the MFT, so folders on journaled volumes are registered here, one table
@@ -595,8 +684,12 @@ private:
     static constexpr std::size_t kNoSlot = ~std::size_t {0};
 
     const EntryLinks& links(EntryId id) const noexcept { return m_links[id >> kChunkBits][id & (kChunkSize - 1)]; }
-    EntryScan& scanMut(EntryId id) noexcept { return m_scan[id >> kChunkBits][id & (kChunkSize - 1)]; }
-    EntryLinks& linksMut(EntryId id) noexcept { return m_links[id >> kChunkBits][id & (kChunkSize - 1)]; }
+    // Writes go through these: a chunk that is a mapped snapshot's is copied
+    // into storage of its own first (see SnapshotBlock).
+    EntryScan& scanMut(EntryId id) noexcept;
+    EntryLinks& linksMut(EntryId id) noexcept;
+    FileTime& timesMut(EntryId id) noexcept;
+    FileTime& createdMut(EntryId id) noexcept;
     template <typename Lookup> EntryId walkPath(std::wstring_view path, Lookup&& lookup) const;
     std::pair<EntryId, std::size_t> shareRootOf(std::wstring_view path) const;
     EntryId tableFind(const ChildTable& table, std::string_view name, bool exactCase) const noexcept;
@@ -605,6 +698,8 @@ private:
     void tableErase(ChildTable& table, EntryId child) noexcept;
     ChildTable& buildTable(EntryId parent);
     EntryId allocate();
+    std::size_t heldIn(std::size_t chunk) const noexcept;
+    template <typename T> T& writableBlock(std::vector<std::shared_ptr<T[]>>& chunks, EntryId id) noexcept;
     std::uint32_t appendName(std::string_view name);
     void internInsert(std::uint64_t slot, std::size_t hash) noexcept;
     void link(EntryId parent, EntryId child);
@@ -633,6 +728,7 @@ private:
     std::vector<std::shared_ptr<EntryLinks[]>> m_links;
     std::vector<std::shared_ptr<FileTime[]>> m_times; // parallel to m_scan
     std::vector<std::shared_ptr<FileTime[]>> m_created;
+    std::vector<std::shared_ptr<std::uint8_t[]>> m_prior; // one class byte per entry (v12 snapshots)
     std::vector<std::shared_ptr<char[]>> m_names;
     std::size_t m_count = 0;
     std::size_t m_nameUsed = kNameChunkSize; // forces allocation on first use
@@ -644,6 +740,14 @@ private:
     std::size_t m_internCount = 0;
     std::vector<std::pair<EntryId, RecordTable>> m_folderRecords; // by volume root
     std::unordered_map<EntryId, ChildTable> m_childTables; // by folder; compact() drops them all
+    // The snapshot this index was adopted from (0: none): what a save writes
+    // over, and what a crash's recovery tells from it.
+    std::uint64_t m_epoch = 0;
+    // True from adopt() until compact() has moved every live entry into storage
+    // of its own: writes then copy a chunk before touching it, and a save reads
+    // through the marker rather than through a block that may already be the
+    // index's own.
+    bool m_adopted = false;
     // takeChanges(): written under the write lock, taken under a read lock.
     std::vector<EntryId> m_changes;
     bool m_tracking = false; // since the first takeChanges()
