@@ -3512,6 +3512,10 @@ void IndexService::followJournals(
 
 void IndexService::ensureWatcher()
 {
+    // A snapshot kept as it was loaded (Options::followChanges false): no watch,
+    // so nothing is applied to it while a run of queries is measured.
+    if (!m_options.followChanges)
+        return;
     const auto chosen = scope();
     const auto crawler = this->crawler();
     const bool foldersOnly = this->foldersOnly(*chosen);

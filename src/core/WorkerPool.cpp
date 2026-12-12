@@ -1,6 +1,7 @@
 #include "WorkerPool.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace ws {
 
@@ -18,6 +19,13 @@ WorkerPool::Waits WorkerPool::waits() noexcept
 // with 16 (24: 8); the threads sleep between searches.
 int WorkerPool::defaultThreadCount()
 {
+    // SAMPAN_THREADS: the count fixed for an A/B (a search's own threads), so
+    // that "how much of a query is thread-bound" can be asked on one machine.
+    if (const char* const fixed = std::getenv("SAMPAN_THREADS")) {
+        const int n = std::atoi(fixed);
+        if (n > 0)
+            return std::clamp(n, 1, 16);
+    }
     return std::clamp(static_cast<int>(std::thread::hardware_concurrency()), 1, 16);
 }
 

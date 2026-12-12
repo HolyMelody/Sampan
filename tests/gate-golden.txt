@@ -1,6 +1,7 @@
 == a
 total 1249105
-#ms 34.54 build 37.58 scan 31.57
+#ms 44.70 build 34.81 scan 49.06
+#scan seen 1249105 counted 1249105 slices 136
 C:\Users\xyh\dustless-test\a
 E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\test\java\com\mysql\cj\protocol\a
 E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\main\protocol-impl\java\com\mysql\cj\protocol\a
@@ -53,7 +54,8 @@ C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\in
 C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.12.1-0.20230825192346-2191a27a6dc5\go\analysis\passes\asmdecl\testdata\src\a
 == ab
 total 85208
-#ms 26.97 build 26.96 scan 8.03
+#ms 25.10 build 16.27 scan 13.97
+#scan seen 1249105 counted 1249105 slices 136
 D:\Wu\_tmp\ab
 C:\Users\xyh\dustless-test\ab
 E:\app\Node\node_cache\_cacache\index-v5\ab
@@ -106,7 +108,8 @@ E:\AppData\Tools\venvs\rapidocr\Lib\site-packages\numpy\f2py\tests\src\regressio
 E:\AppData\Tools\venvs\mineru\Lib\site-packages\numpy\f2py\tests\src\regression\AB.inc
 == abc
 total 4264
-#ms 23.32 build 20.28 scan 3.50
+#ms 25.75 build 27.35 scan 5.59
+#scan seen 1249105 counted 1249105 slices 136
 C:\Users\xyh\dustless-test\abc
 C:\Python27\Lib\abc.py
 C:\Python27\Lib\abc.pyc
@@ -159,7 +162,8 @@ E:\app\WorkBuddyManager\.runtime\python\Lib\site-packages\psycopg\pq\abc.py
 E:\AppData\DoubaoWork\User Data\sandbox_runtime\bases\fa694f517e5995233c80a9a8db5212c2\python\Lib\abc.py
 == png
 total 58682
-#ms 29.66 build 31.36 scan 6.77
+#ms 27.38 build 21.71 scan 6.18
+#scan seen 1249105 counted 1249105 slices 136
 D:\Wu\_ref\tgt-rel-eng\release\build\png
 D:\Wu\_ref\tgt-dbg-eng\debug\build\png
 D:\Wu\_ref\tgt-dbg\debug\build\png
@@ -212,7 +216,8 @@ D:\Qt\6.10.3\msvc2022_64\include\QtPng\pngconf.h
 E:\app\MinGW\scripts-18.0\pngcheck.sh
 == 报告
 total 720
-#ms 15.52 build 8.98 scan 7.18
+#ms 25.70 build 16.33 scan 5.13
+#scan seen 1249105 counted 1249105 slices 136
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三上\大数据挖掘\课设\答辩\报告
 E:\AppData\Tools\disk-scan\_dummy\17e8642\大三上\大数据挖掘\课设\答辩\报告
 E:\Book\_tmp\dy\netease\报告称中国竞争力整体略强于印度 与日本相差远.md
@@ -265,11 +270,13 @@ E:\Book\money\_一手\中国联塑·主席报告\2023 主席报告.md
 E:\Book\money\_一手\中国联塑·主席报告\2022 主席报告.md
 == docx 采购
 total 1
-#ms 44.95 build 47.44 scan 3.11
+#ms 39.03 build 49.55 scan 7.36
+#scan seen 1249105 counted 1249105 slices 136
 E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\file\2024-10\全国中药饮片采购联盟集中采购品种目录.docx
 == windows/system32
 total 472
-#ms 40.08 build 27.21 scan 18.49
+#ms 25.36 build 16.78 scan 2.66
+#scan seen 1249105 counted 1249105 slices 136
 C:\Windows\System32
 C:\Windows\WinSxS\FileMaps\$$_system32_21f9a9c4a2f8b514.cdf-ms
 C:\Windows\WinSxS\FileMaps\$$_system32_boot_06654401df2fc50e.cdf-ms
@@ -322,10 +329,12 @@ C:\Windows\WinSxS\FileMaps\$$_system32_winbiodatabase_8ca29eba075c22c3.cdf-ms
 C:\Windows\WinSxS\FileMaps\$$_system32_winbioplugins_071a28c5b510fb6a.cdf-ms
 == zzqqxxnomatch
 total 0
-#ms 11.56 build 11.18 scan 3.88
+#ms 16.01 build 14.95 scan 4.01
+#scan seen 1249105 counted 1249105 slices 136
 == .ini
 total 1522
-#ms 11.32 build 10.33 scan 3.40
+#ms 12.98 build 9.81 scan 8.76
+#scan seen 1249105 counted 1249105 slices 136
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.end.rst
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.begin.rst
 C:\Users\Public\QiYi\QTP.ini

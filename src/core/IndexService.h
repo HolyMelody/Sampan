@@ -175,6 +175,12 @@ public:
         bool includeRemovable = false;
         std::optional<std::vector<std::wstring>> selectedDrives; // unset: all; empty: no local disks
         bool rescanOnStartup = true; // walked volumes only: NTFS always catches up
+        // Whether the disks are followed while the service runs (a watch on the
+        // walked volumes, or their journals): changes found that way are applied
+        // to the index at once. False keeps the snapshot as it was loaded — what
+        // the search gate needs, since a `total` over a growing index cannot be
+        // compared with the run before (§4.5).
+        bool followChanges = true;
         int rescanDelayMs = 15000;
         // How many folders a walk reads at once. 0: one per processor (2 to 8),
         // which is what a machine rebuilding its index at once can take; a box

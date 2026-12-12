@@ -17,8 +17,34 @@ namespace ws {
 
 std::atomic<double> g_lastBuildMs {0};
 std::atomic<double> g_lastScanMs {0};
+std::atomic<long long> g_lastSeenEntries {0};
+std::atomic<long long> g_lastCountedEntries {0};
+std::atomic<long long> g_lastSlices {0};
+std::atomic<long long> g_lastNamesScanned {0};
+std::atomic<long long> g_lastBitsSet {0};
+std::atomic<long long> g_lastHiddenMatches {0};
+std::atomic<long long> g_lastExcludedMatches {0};
 
 namespace {
+
+// SAMPAN_BITS_HASH=1: a fingerprint of the name bits after a pass, printed to
+// stderr. Two runs of one query over one snapshot must agree on it; when they
+// do not, the pass itself is the thing that moves, not the entry pass after.
+bool bitsHashOn()
+{
+    static const bool on = std::getenv("SAMPAN_BITS_HASH") != nullptr;
+    return on;
+}
+
+std::uint64_t bitsHash(const std::vector<std::uint64_t>& words)
+{
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const std::uint64_t word : words) {
+        hash ^= word;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
 
 constexpr std::size_t kSliceSize = 16384; // divides FileIndex::kChunkSize
 static_assert(FileIndex::kChunkSize % kSliceSize == 0);
@@ -225,30 +251,53 @@ public:
         Classify&& classify)
     {
         const std::size_t chunks = index.nameChunkCount();
-        m_words.resize(chunks * kWordsPerChunk); // kept from search to search: no zeroing, no page faults
+        // Zeroed for this query, every time: the buffer is this query's, not
+        // something to be cleared chunk by chunk inside the pool, where a chunk
+        // never reached keeps the bits of the query before it. 1.5 MB memset is
+        // a fifth of a millisecond, and a bit from another query is a wrong row.
+        m_words.assign(chunks * kWordsPerChunk, 0);
         m_hasFuzzy = trackFuzzy;
         if (trackFuzzy)
-            m_fuzzyOnly.resize(chunks * kWordsPerChunk);
+            m_fuzzyOnly.assign(chunks * kWordsPerChunk, 0);
         std::atomic<bool> cancelled {false};
+        // SAMPAN_AUDIT=1: count the names seen and the bits left set, so that a
+        // repeat of one query over one snapshot can be shown to agree.
+        static const bool audit = std::getenv("SAMPAN_AUDIT") != nullptr;
+        std::atomic<long long> namesHere {0};
+        std::atomic<long long> bitsHere {0};
         pool.parallelFor(chunks, [&](std::size_t chunk) {
             if (cancelled.load(std::memory_order_relaxed) || (isCancelled && isCancelled())) {
                 cancelled.store(true, std::memory_order_relaxed);
                 return;
             }
-            std::fill_n(m_words.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
-            if (trackFuzzy)
-                std::fill_n(m_fuzzyOnly.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
+            long long names = 0;
+            long long bits = 0;
             index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
+                if (audit)
+                    ++names;
                 const auto kind = classify(name, index.nameExtLength(offset), index.nameHasHan(offset));
                 if (kind != NameMatcher::NameCandidate::None) {
                     const std::size_t bit = bitOf(offset);
                     const std::uint64_t mask = std::uint64_t {1} << (bit & 63);
                     m_words[bit >> 6] |= mask;
+                    if (audit)
+                        ++bits;
                     if (trackFuzzy && kind == NameMatcher::NameCandidate::FuzzyOnly)
                         m_fuzzyOnly[bit >> 6] |= mask;
                 }
             });
+            if (audit) {
+                namesHere.fetch_add(names, std::memory_order_relaxed);
+                bitsHere.fetch_add(bits, std::memory_order_relaxed);
+            }
         });
+        if (audit) {
+            g_lastNamesScanned.store(namesHere.load(), std::memory_order_relaxed);
+            g_lastBitsSet.store(bitsHere.load(), std::memory_order_relaxed);
+        }
+        if (bitsHashOn())
+            std::fprintf(stderr, "bitshash build %016llx\n",
+                static_cast<unsigned long long>(bitsHash(m_words)));
         return !cancelled.load();
     }
 
@@ -276,7 +325,11 @@ public:
         KindOf&& kindOf)
     {
         const std::size_t chunks = index.nameChunkCount();
-        m_words.resize(chunks * kWordsPerChunk);
+        // Owned per query, always zero: see build() above. m_score and
+        // m_kindMask are still reused — both are read only for a bit m_words
+        // says is set, and a bit is set only after its score is written, and
+        // that holds only because m_words starts empty every query.
+        m_words.assign(chunks * kWordsPerChunk, 0);
         m_hasFuzzy = false;
         m_fast = true;
         const std::size_t bitsHere = kWordsPerChunk * 64;
@@ -295,15 +348,19 @@ public:
         const bool scanRegion = nameScanRegionOn() && !term.empty();
         // Thread-local: one chunk's hits at a time, reused.
         thread_local std::vector<std::uint32_t> hits;
+        // SAMPAN_AUDIT=1: count what this pass saw and set, so that repeating a
+        // query over one snapshot can be shown to give the same numbers.
+        static const bool audit = std::getenv("SAMPAN_AUDIT") != nullptr;
+        std::atomic<long long> namesHere {0};
+        std::atomic<long long> bitsSetHere {0};
         pool.parallelFor(chunks, [&](std::size_t chunk) {
             if (cancelled.load(std::memory_order_relaxed) || (isCancelled && isCancelled())) {
                 cancelled.store(true, std::memory_order_relaxed);
                 return;
             }
-            std::fill_n(m_words.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
-            // m_score and m_kindMask are not cleared: both are read only for a
-            // bit m_words says is set, and a bit is set only after both are
-            // written. Clearing them was 18 MB (50 MB with a tally) per query.
+            // m_words is already empty here (assigned above); m_score and
+            // m_kindMask are not cleared: both are read only for a bit m_words
+            // says is set, and a bit is set only after both are written.
             if (m_hasPreferred)
                 std::fill_n(m_preferred.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
             if (scanRegion) {
@@ -380,6 +437,8 @@ public:
                 return;
             }
             index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
+                if (audit)
+                    namesHere.fetch_add(1, std::memory_order_relaxed);
                 const std::size_t extLength = index.nameExtLength(offset);
                 std::uint8_t score = kNoScore;
                 if (index.nameHasHan(offset)) {
@@ -393,12 +452,21 @@ public:
                 const std::size_t bit = bitOf(offset);
                 m_score[bit] = score;
                 m_words[bit >> 6] |= std::uint64_t {1} << (bit & 63);
+                if (audit)
+                    bitsSetHere.fetch_add(1, std::memory_order_relaxed);
                 if (trackKinds)
                     m_kindMask[bit] = kindOf(name, extLength);
                 if (m_hasPreferred && extLength > 0 && preferred.has(name.substr(name.size() - extLength)))
                     m_preferred[bit >> 6] |= std::uint64_t {1} << (bit & 63);
             });
         });
+        if (audit) {
+            g_lastNamesScanned.store(namesHere.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            g_lastBitsSet.store(bitsSetHere.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        }
+        if (bitsHashOn())
+            std::fprintf(stderr, "bitshash plain %016llx\n",
+                static_cast<unsigned long long>(bitsHash(m_words)));
         return !cancelled.load();
     }
 
@@ -875,6 +943,9 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
 
     NameBits& bits = NameBits::forThisThread();
     const auto started = std::chrono::steady_clock::now();
+    g_lastSeenEntries.store(0, std::memory_order_relaxed);
+    g_lastCountedEntries.store(0, std::memory_order_relaxed);
+    g_lastSlices.store(0, std::memory_order_relaxed);
     // With the kinds of a name kept in the name pass, a match is counted by a
     // bit test: the extension is folded and looked up once per distinct name,
     // not once per match ("a" has 1.5 million). Left to the old lookup for a
@@ -921,6 +992,8 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
         if (!options.within.empty())
             withinScope.emplace(index, options.within);
         std::size_t matches = 0;
+        std::size_t seenEntries = 0;
+        std::size_t scannedSlices = 0;
         std::size_t hiddenFolders = 0;
         std::size_t excludedFiles = 0;
         std::size_t folderMatches = 0;
@@ -938,6 +1011,7 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
                 cancelled.store(true, std::memory_order_relaxed);
                 return;
             }
+            ++scannedSlices;
             const std::size_t first = slice * kSliceSize;
             const std::size_t count = std::min(kSliceSize, slotCount - first);
             const EntryScan* entries
@@ -954,6 +1028,7 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
                     continue;
                 if (!bits.has(e.nameOffset))
                     continue;
+                ++seenEntries;
                 const auto id = static_cast<EntryId>(first + i);
                 const FileTime modified = knownTime(index.modified(id));
                 const FileSize size = wantSize && !e.isDir() ? index.size(id) : kUnknownSize;
@@ -1078,6 +1153,9 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
             }
         }
         total.fetch_add(matches, std::memory_order_relaxed);
+        g_lastSeenEntries.fetch_add(static_cast<long long>(seenEntries), std::memory_order_relaxed);
+        g_lastSlices.fetch_add(static_cast<long long>(scannedSlices), std::memory_order_relaxed);
+        g_lastCountedEntries.fetch_add(static_cast<long long>(matches), std::memory_order_relaxed);
         if (tallyMap) {
             folderTotal.fetch_add(folderMatches, std::memory_order_relaxed);
             for (std::size_t type = 0; type < tallied; ++type)
@@ -1134,6 +1212,8 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
             output.typeCounts.types.push_back(count.load());
     }
     output.hiddenFolderMatches = hiddenFolderTotal.load();
+    g_lastHiddenMatches.store(static_cast<long long>(output.hiddenFolderMatches), std::memory_order_relaxed);
+    g_lastExcludedMatches.store(static_cast<long long>(excludedFileTotal.load()), std::memory_order_relaxed);
     output.excludedFileMatches = excludedFileTotal.load();
     return output;
 }
@@ -1191,9 +1271,12 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
     std::atomic<std::size_t> folderTotal {0};
 
     NameBits* names = nullptr;
+    // SAMPAN_NO_BITS=1: the pass over every entry's name instead of a bit test,
+    // for a check of the bit pass against the matcher itself.
+    const bool skipBits = std::getenv("SAMPAN_NO_BITS") != nullptr;
     const bool rankByMatch = options.order.key == SortKey::Rank && options.rankBy == RankBy::Match;
     const auto started = std::chrono::steady_clock::now();
-    if (matcher.filtersNames()) {
+    if (matcher.filtersNames() && !skipBits) {
         names = &NameBits::forThisThread();
         const bool trackFuzzy = matcher.hasFuzzyTerms();
         const bool built = names->build(
@@ -1208,6 +1291,12 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
     const auto built = std::chrono::steady_clock::now();
     g_lastBuildMs.store(std::chrono::duration<double, std::milli>(built - started).count(),
         std::memory_order_relaxed);
+    static const bool auditEntries = std::getenv("SAMPAN_AUDIT") != nullptr;
+    if (auditEntries) {
+        g_lastSeenEntries.store(0, std::memory_order_relaxed);
+        g_lastCountedEntries.store(0, std::memory_order_relaxed);
+        g_lastSlices.store(0, std::memory_order_relaxed);
+    }
 
     pool.parallelFor(parts, [&](std::size_t part) {
         const auto order = makeOrder(index);
@@ -1227,6 +1316,8 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
         if (!insideOf.empty())
             inside.emplace(index, insideOf);
         std::size_t matches = 0;
+        std::size_t seenEntries = 0;
+        std::size_t scannedSlices = 0;
         std::size_t hiddenFolders = 0;
         std::size_t excludedFiles = 0;
         std::size_t folderMatches = 0;
@@ -1247,6 +1338,8 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
             }
             const std::size_t first = slice * kSliceSize;
             const std::size_t count = std::min(kSliceSize, slotCount - first);
+            if (auditEntries)
+                ++scannedSlices;
             // What a search reads of each entry, alone (EntryScan): the folders' lists stay where they are.
             const EntryScan* entries
                 = index.scanChunk(first >> FileIndex::kChunkBits).data() + (first & (FileIndex::kChunkSize - 1));
@@ -1258,6 +1351,8 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
                     continue;
                 if (names && !names->has(e.nameOffset))
                     continue;
+                if (auditEntries)
+                    ++seenEntries;
                 // The bounds before the name: a time or a size is one read, a
                 // name a search through it.
                 const auto id = static_cast<EntryId>(first + i);
@@ -1343,6 +1438,11 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
             }
         }
         total.fetch_add(matches, std::memory_order_relaxed);
+        if (auditEntries) {
+            g_lastSeenEntries.fetch_add(static_cast<long long>(seenEntries), std::memory_order_relaxed);
+            g_lastSlices.fetch_add(static_cast<long long>(scannedSlices), std::memory_order_relaxed);
+            g_lastCountedEntries.fetch_add(static_cast<long long>(matches), std::memory_order_relaxed);
+        }
         if (tallyMap) {
             folderTotal.fetch_add(folderMatches, std::memory_order_relaxed);
             for (std::size_t type = 0; type < tallied; ++type)
@@ -1404,6 +1504,8 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
             output.typeCounts.types.push_back(count.load());
     }
     output.hiddenFolderMatches = hiddenFolderTotal.load();
+    g_lastHiddenMatches.store(static_cast<long long>(output.hiddenFolderMatches), std::memory_order_relaxed);
+    g_lastExcludedMatches.store(static_cast<long long>(excludedFileTotal.load()), std::memory_order_relaxed);
     output.excludedFileMatches = excludedFileTotal.load();
     return output;
 }

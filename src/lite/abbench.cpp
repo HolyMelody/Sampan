@@ -37,6 +37,8 @@ namespace {
 struct Answer {
     qint64 total = -1;
     double ms = 0;
+    qint64 hidden = 0;
+    qint64 excluded = 0;
     QStringList paths;
     bool got = false;
 };
@@ -50,6 +52,8 @@ void onResults(quint64, const SearchResults& results, qint64 totalMatches, qint6
         return;
     g_answer->total = totalMatches;
     g_answer->ms = double(elapsedUs) / 1000.0;
+    g_answer->hidden = ws::g_lastHiddenMatches.load();
+    g_answer->excluded = ws::g_lastExcludedMatches.load();
     g_answer->paths.clear();
     for (const SearchResult& r : results)
         g_answer->paths.append(r.path);
@@ -76,14 +80,15 @@ QStringList readQueries(const QString& path)
     return queries;
 }
 
-// The lines of a result file that must be identical between two runs: every
-// line but `#ms`.
+// The lines of a result file that must be identical between two runs: the
+// query headers, the total, the paths. Every `#` line is a measurement and is
+// left out (times and scan counters move between runs; results must not).
 QStringList comparableLines(const QString& text)
 {
     QStringList lines;
     const QStringList all = text.split(u'\n');
     for (const QString& line : all) {
-        if (line.startsWith(u"#ms "))
+        if (line.startsWith(u'#'))
             continue;
         if (line.isEmpty() && line == all.last())
             continue;
@@ -118,6 +123,12 @@ int main(int argc, char** argv)
     // The snapshot is the whole world for this process, so the numbers are the
     // engine's and nothing else's.
     options.rescanOnStartup = false;
+    // The snapshot is the whole world for this process: no watch on the disks,
+    // so no change is applied to it between two queries of one run (§4.5).
+    options.followChanges = false;
+    // And no folder is walked again on a timer: the index is what the snapshot
+    // held at load (Options::folderVerifyEvery, 0 = only at startup).
+    options.folderVerifyEvery = std::chrono::hours(0);
     options.indexPrivateBudget = 16ull << 20;
     options.volumeAccess = std::make_shared<ntfs::NoVolumeAccess>();
     options.content.enabled = false;
@@ -181,9 +192,21 @@ int main(int argc, char** argv)
             continue;
         }
         sink << "total " << best.total << '\n';
+        // The index's own size at the time of the query: a snapshot with a
+        // watcher behind it grows while the gate runs, and then a `total` is
+        // not comparable with the run before (4.5).
+        sink << "#entries " << index.itemCount() << '\n';
         sink << "#ms " << QString::number(best.ms, 'f', 2)
              << " build " << QString::number(ws::g_lastBuildMs.load(), 'f', 2)
              << " scan " << QString::number(ws::g_lastScanMs.load(), 'f', 2) << '\n';
+        // What the scan walked, for the gate's diagnostics only: `seen` entries
+        // passed the name-bit test, `counted` reached the total, `slices` were
+        // scanned. Not part of the comparison (`#` lines are skipped).
+        sink << "#scan seen " << ws::g_lastSeenEntries.load() << " counted " << ws::g_lastCountedEntries.load()
+             << " slices " << ws::g_lastSlices.load() << " hidden " << best.hidden << " excluded " << best.excluded
+             << '\n';
+        if (std::getenv("SAMPAN_AUDIT") != nullptr)
+            sink << "#names names " << ws::g_lastNamesScanned.load() << " bits " << ws::g_lastBitsSet.load() << '\n';
         for (const QString& path : best.paths)
             sink << path << '\n';
     }

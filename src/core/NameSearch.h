@@ -154,6 +154,18 @@ struct NameSearchOutput {
 // attributed instead of guessed at.
 extern std::atomic<double> g_lastBuildMs;
 extern std::atomic<double> g_lastScanMs;
+// What the last search walked and counted, for the gate and for anyone asking
+// why `total` came out as it did: entries whose name passed the bit test, of
+// those the ones that reached the count, and the slices actually scanned.
+extern std::atomic<long long> g_lastSeenEntries;
+extern std::atomic<long long> g_lastCountedEntries;
+extern std::atomic<long long> g_lastSlices;
+// The name pass itself: how many stored names it visited and how many it set a
+// bit for. Repeated queries over one snapshot must give the same two numbers.
+extern std::atomic<long long> g_lastNamesScanned;
+extern std::atomic<long long> g_lastBitsSet;
+extern std::atomic<long long> g_lastHiddenMatches;
+extern std::atomic<long long> g_lastExcludedMatches;
 
 // Scans the whole index in parallel and keeps the best matches.
 // Caller holds index.readLock().
