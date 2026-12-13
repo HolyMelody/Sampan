@@ -28,6 +28,11 @@ constexpr Text kNotRunning {L"Win顺 没在运行（用 ws 搜索时会启动它
 constexpr Text kWinShunVersion {L"Win顺 {}", L"WinShun {}"};
 constexpr Text kBareReady {L"Win顺 {} 在运行，索引就绪（{} 项）。", L"WinShun {} is running; its index is ready ({} items)."};
 constexpr Text kBareLoading {L"Win顺 {} 在运行，索引还在加载。", L"WinShun {} is running; its index is loading."};
+// B7: a volume the watcher was asked for and does not hold. It is the one
+// state where "索引就绪" is true and a file just made still cannot be found.
+constexpr Text kVolumeRescan {L"监听：{} 这一卷没挂上，靠定时重扫", L"Watcher: {} is not watched; only the periodic rescan keeps it current"};
+constexpr Text kVolumeFolders {L"监听：{} 这一卷没挂上，只挂了 {} 个文件夹", L"Watcher: {} is not watched; only {} of its folders are"};
+constexpr Text kVolumeSuspended {L"监听：{} 暂时不跟（正在弹出或锁定）", L"Watcher: {} is held out (being ejected or locked)"};
 
 int loadingPercent(const json::Value& index)
 {
@@ -107,6 +112,16 @@ Result<Exit> runStatus(Context& context)
     if (index["refreshing"].toBool())
         indexLine += tr(kIndexRefreshing);
     line(out, indexLine);
+    // An older Win顺 has no fallback or suspended here: nothing is said then.
+    for (const json::Value& replaced : index["fallback"].toArray()) {
+        const std::wstring root = wide(replaced["root"].toString());
+        if (replaced["held"].toInt() == 0)
+            line(out, fmt(kVolumeRescan, root));
+        else
+            line(out, fmt(kVolumeFolders, root, std::to_wstring(replaced["held"].toInt())));
+    }
+    for (const json::Value& root : index["suspended"].toArray())
+        line(out, fmt(kVolumeSuspended, wide(root.toString())));
     const json::Value& content = s["content_index"];
     if (content["enabled"].toBool()) {
         std::wstring contentLine = fmt(kContentOn, thousands(content["files"].toInt()));

@@ -365,6 +365,25 @@ public:
         bool operator==(const Reading&) const = default;
     };
     std::vector<Reading> readingVolumes() const;
+    // B7: what the watcher really holds against what it was asked to hold. A
+    // volume whose root cannot be opened is replaced by its folders, or by
+    // nothing at all, without a word anywhere else; this is where that
+    // difference is kept, so a status can say it. `follow_changes` false
+    // (a snapshot kept as loaded) asks for nothing, so everything is empty.
+    struct Watching {
+        struct Replaced {
+            std::wstring root; // asked for ("D:" or a folder), not watched
+            std::vector<std::wstring> folders; // watched in its place; may be none
+            std::size_t held = 0; // how many of those are really open
+            bool operator==(const Replaced&) const = default;
+        };
+        std::vector<std::wstring> watched; // really open: volumes and fallback folders
+        std::vector<Replaced> replaced; // asked for, not watched (the silent fallback)
+        std::vector<std::wstring> suspended; // held out on purpose: being ejected or locked
+        bool changes = true; // Options::followChanges: false means nothing was asked
+        bool operator==(const Watching&) const = default;
+    };
+    Watching watching() const;
 
 signals:
     void contentScopeChanged();
@@ -641,6 +660,8 @@ private:
     // place the difference between "asked" and "watching" is kept).
     mutable std::mutex m_watchedMutex;
     std::vector<std::wstring> m_watched;
+    std::vector<std::wstring> m_watchedAsked; // ... and what was asked for (m_watchRoots)
+    std::vector<ChangeWatcher::Fallback> m_watchedFallbacks; // ... with the folders in a root's place
     std::jthread m_worker;
     std::jthread m_mover; // moveTo
     std::mutex m_prewarmMutex;

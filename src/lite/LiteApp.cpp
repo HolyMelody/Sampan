@@ -974,6 +974,11 @@ void LiteApp::updateStatus()
         break;
     case IndexService::State::Ready:
         text = QStringLiteral("索引就绪 · %1 项").arg(m_index->itemCount());
+        // 快照装好那一刻就"就绪"，可启动那趟追赶还在写：这一段里刚新建的文件
+        // 要等这一趟走完才进索引（事件在 m_journal 里，扫完才回放）。不说出来，
+        // "就绪"就是一句假话。
+        if (m_index->isRefreshing())
+            text += QStringLiteral(" · 正在追赶启动以来的改动，刚新建的文件要等这一趟走完");
         break;
     }
     if (const auto reading = m_index->readingVolumes(); !reading.empty() && !reading.front().root.empty()) {
@@ -982,6 +987,28 @@ void LiteApp::updateStatus()
             text += QStringLiteral(" · 正在读取 %1 %2%").arg(QString::fromStdWString(r.root)).arg(r.percent);
         else
             text += QStringLiteral(" · 正在读取 %1").arg(QString::fromStdWString(r.root));
+    }
+    // B7: a volume whose root the watcher could not open is followed by its
+    // folders, or by nothing but the periodic rescan — and nothing else in the
+    // app ever says so. A file just made there is the one that seems not to
+    // exist; say it here, where "索引就绪" would otherwise be the whole truth.
+    if (const IndexService::Watching watching = m_index->watching(); !watching.replaced.empty()) {
+        QStringList rescanOnly;
+        QStringList partial;
+        for (const IndexService::Watching::Replaced& r : watching.replaced) {
+            const QString root = QString::fromStdWString(r.root);
+            if (r.held == 0)
+                rescanOnly << root;
+            else
+                partial << root + QStringLiteral(" 只跟了 ") + QString::number(static_cast<qint64>(r.held)) + QStringLiteral(" 个文件夹");
+        }
+        QString note;
+        if (!rescanOnly.isEmpty())
+            note = rescanOnly.join(QStringLiteral("、")) + QStringLiteral(" 靠定时重扫（卷根没挂上监听）");
+        if (!partial.isEmpty())
+            note += (note.isEmpty() ? QString() : QStringLiteral("；")) + partial.join(QStringLiteral("；"));
+        if (!note.isEmpty())
+            text += QStringLiteral(" · ") + note;
     }
     // Before the snapshot is read nothing has been looked at, so the list's
     // "没有找到 “x”" would be a plain lie — and the one thing a person does with
@@ -1491,6 +1518,36 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
             out += QStringLiteral(",\"ready\":%1,\"entries\":%2")
                        .arg(ready ? QStringLiteral("true") : QStringLiteral("false"))
                        .arg(static_cast<qint64>(m_index->itemCount()));
+            // ready 是"索引能查"，不是"索引最新"：快照装好后的启动追赶（一轮
+            // syncWithDisk）里，新文件的事件先进 m_journal，扫完才回放。这一段
+            // 里新文件搜不到而 --status 仍说 ready，只有 refreshing 说得出来。
+            out += QStringLiteral(",\"refreshing\":") + (m_index->isRefreshing() ? QStringLiteral("true") : QStringLiteral("false"));
+            // B7: what the change watcher really holds against what it was asked
+            // to hold — the only place the silent fallback (a volume root that
+            // could not be opened, replaced by its folders or by nothing) shows.
+            // New keys only: an older reader of this line ignores them.
+            const IndexService::Watching watching = m_index->watching();
+            QJsonArray watched;
+            for (const std::wstring& root : watching.watched)
+                watched.append(QString::fromStdWString(root));
+            QJsonArray fallback;
+            for (const IndexService::Watching::Replaced& r : watching.replaced) {
+                QJsonArray folders;
+                for (const std::wstring& folder : r.folders)
+                    folders.append(QString::fromStdWString(folder));
+                fallback.append(QJsonObject {{QStringLiteral("root"), QString::fromStdWString(r.root)},
+                    {QStringLiteral("folders"), folders}, {QStringLiteral("held"), static_cast<qint64>(r.held)}});
+            }
+            QJsonArray suspended;
+            for (const std::wstring& root : watching.suspended)
+                suspended.append(QString::fromStdWString(root));
+            const auto compact = [](const QJsonArray& a) {
+                return QString::fromUtf8(QJsonDocument(a).toJson(QJsonDocument::Compact));
+            };
+            out += QStringLiteral(",\"follow_changes\":") + (watching.changes ? QStringLiteral("true") : QStringLiteral("false"))
+                + QStringLiteral(",\"watched\":") + compact(watched)
+                + QStringLiteral(",\"fallback\":") + compact(fallback)
+                + QStringLiteral(",\"suspended\":") + compact(suspended);
         }
         out += QStringLiteral("}\n");
         {

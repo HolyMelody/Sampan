@@ -1973,7 +1973,7 @@ void ToolHost::addTools()
     status.outputSchema = object({{u"running"_s, typed("boolean", u"Win顺 is running"_s)},
         {u"connected"_s, typed("boolean", u"The AI connection to Win顺 is up; false when it is off or Win顺 is not running, and the relay answers alone"_s)},
         {u"version"_s, typed("string", u"Its version"_s)},
-        {u"index"_s, typed("object", u"state (loading, building, ready), items, volumes"_s)},
+        {u"index"_s, typed("object", u"state (loading, building, ready), items, volumes, watched (watched now), fallback (roots asked for but not watched: folders in their place, held: how many of them are), suspended (held out while being ejected or locked), follow_changes"_s)},
         {u"content_index"_s, typed("object", u"enabled, files, pending, reading, paused, waiting_for_idle, local (this PC's files are indexed), disks (of this PC, read; 0: none), documents (Word/PDF read)"_s)},
         {u"ai"_s, typed("object", u"open_allowed, clipboard_allowed (and readable), clipboard_history (Win顺 keeps one), screenshot_allowed, capture_enabled, settings_mode (off, ask, auto), excluded_folders"_s)}, {u"hint"_s, typed("string", u"What to tell the user when Win顺 is not running"_s)}});
     status.annotations = annotations(true, true);
@@ -3018,6 +3018,28 @@ void ToolHost::indexStatus(const std::shared_ptr<Call>& call)
         volumes.push_back(volume);
     }
     index.insert(u"volumes"_s, volumes);
+    // B7: what the watcher was asked for against what it holds. A volume root
+    // that cannot be opened is replaced by its folders, or by nothing at all,
+    // without a word anywhere else; this is where that can be read.
+    const IndexService::Watching watching = service->watching();
+    QJsonArray watched;
+    for (const std::wstring& root : watching.watched)
+        watched.append(QString::fromStdWString(root));
+    index.insert(u"watched"_s, watched);
+    QJsonArray replaced;
+    for (const IndexService::Watching::Replaced& r : watching.replaced) {
+        QJsonArray folders;
+        for (const std::wstring& folder : r.folders)
+            folders.append(QString::fromStdWString(folder));
+        replaced.append(QJsonObject {{u"root"_s, QString::fromStdWString(r.root)}, {u"folders"_s, folders},
+            {u"held"_s, static_cast<qint64>(r.held)}});
+    }
+    index.insert(u"fallback"_s, replaced);
+    QJsonArray suspended;
+    for (const std::wstring& root : watching.suspended)
+        suspended.append(QString::fromStdWString(root));
+    index.insert(u"suspended"_s, suspended);
+    index.insert(u"follow_changes"_s, watching.changes);
     QJsonObject content;
     if (const auto contentIndex = service->contentIndex()) {
         const ContentIndex::Stats stats = contentIndex->stats();

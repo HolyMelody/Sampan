@@ -1628,6 +1628,36 @@ std::vector<std::wstring> IndexService::heldVolumeRoots() const
     return roots;
 }
 
+// B7: the difference between "asked to watch this" and "watching it". Only
+// what ensureWatcher() last published is read: no handle is opened here, and
+// nothing waits on the watcher's thread.
+IndexService::Watching IndexService::watching() const
+{
+    Watching w;
+    w.changes = m_options.followChanges;
+    {
+        std::lock_guard lock(m_journalMutex);
+        w.suspended = m_suspended;
+    }
+    std::lock_guard lock(m_watchedMutex);
+    w.watched = m_watched;
+    const auto held = [&](const std::wstring& path) { return contains(w.watched, path); };
+    for (const std::wstring& root : m_watchedAsked) {
+        if (held(root))
+            continue;
+        Watching::Replaced replaced;
+        replaced.root = root;
+        if (const auto it = std::ranges::find_if(m_watchedFallbacks, [&](const ChangeWatcher::Fallback& f) {
+                return win32::equalsIgnoreCase(f.root, root);
+            });
+            it != m_watchedFallbacks.end())
+            replaced.folders = it->folders;
+        replaced.held = std::ranges::count_if(replaced.folders, held);
+        w.replaced.push_back(std::move(replaced));
+    }
+    return w;
+}
+
 void IndexService::shutdown()
 {
     if (m_stopped)
@@ -3651,8 +3681,12 @@ void IndexService::ensureWatcher()
     {
         // B7: the volumes really watched are the only honest answer to "is this
         // disk being followed". Kept so it can be reported, not just used here.
+        // What was asked for is kept beside them: a root that is asked for and
+        // not watched is the silent case (its folders in its place, or nothing).
         std::lock_guard lock(m_watchedMutex);
         m_watched = watched;
+        m_watchedAsked = m_watchRoots;
+        m_watchedFallbacks = m_watchInstead;
     }
     // If a target volume root could not be opened and fell back to watching
     // the link path itself, treat its events as direct alias events instead of
