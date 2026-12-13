@@ -7398,6 +7398,95 @@ private slots:
         QVERIFY2(stopping > 1000, qPrintable(QString::number(stopping)));
     }
 
+    void snapshotBlocksPreserveLastChunk()
+    {
+        const QByteArray oldV11 = qgetenv("SAMPAN_SNAPSHOT_V11");
+        const bool hadV11 = qEnvironmentVariableIsSet("SAMPAN_SNAPSHOT_V11");
+        qunsetenv("SAMPAN_SNAPSHOT_V11");
+        const auto restoreV11 = qScopeGuard([&] {
+            if (hadV11)
+                qputenv("SAMPAN_SNAPSHOT_V11", oldV11);
+            else
+                qunsetenv("SAMPAN_SNAPSHOT_V11");
+        });
+
+        FileIndex index;
+        const EntryId root = index.addRoot("C:");
+        const EntryId folder = index.add(root, "folder", EntryFlag::Directory);
+        const std::uint32_t stored = index.storeName("file.txt");
+        for (std::size_t i = 0; i < FileIndex::kChunkSize + 16; ++i) {
+            const EntryId id = index.addStored(folder, stored, 0);
+            index.setModified(id, static_cast<FileTime>(1'700'000'000 + i));
+            index.setCreated(id, static_cast<FileTime>(1'600'000'000 + i));
+            index.setSize(id, packSize(i));
+        }
+        const EntryId lastDir = index.add(folder, "last-dir", EntryFlag::Directory);
+        const EntryId lastFile = index.add(lastDir, "leaf.txt", 0);
+        index.setModified(lastFile, 1'700'100'000);
+        index.setCreated(lastFile, 1'600'100'000);
+        index.setSize(lastFile, packSize(12345));
+        QVERIFY(index.chunkCount() >= 2);
+        QCOMPARE(index.entry(folder).firstChild(), lastDir);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(u"index.bin"_s);
+        QVERIFY(snapshot::save(index, {}, {}, {}, file));
+        QFile magic(file);
+        QVERIFY(magic.open(QIODevice::ReadOnly));
+        QCOMPARE(magic.read(8), QByteArray("QFINDX12", 8));
+        magic.close();
+
+        const auto contents = snapshot::load(file);
+        QVERIFY(contents);
+        const auto& loaded = contents->index;
+        QVERIFY(loaded->mapped());
+        QCOMPARE(loaded->slotCount(), index.slotCount());
+        QCOMPARE(loaded->entry(folder).firstChild(), lastDir);
+        QCOMPARE(loaded->name(lastDir), std::string_view("last-dir"));
+        QCOMPARE(loaded->entry(lastDir).firstChild(), lastFile);
+
+        const std::size_t first = (index.slotCount() - 1) & ~(FileIndex::kChunkSize - 1);
+        for (std::size_t i = first; i < index.slotCount(); ++i) {
+            const EntryId id = static_cast<EntryId>(i);
+            const Entry before = index.entry(id);
+            const Entry after = loaded->entry(id);
+            const bool same = before.parent == after.parent && before.childOrSize == after.childOrSize
+                && before.nextSibling == after.nextSibling && before.nameOffset == after.nameOffset && before.flags == after.flags
+                && index.modified(id) == loaded->modified(id) && index.created(id) == loaded->created(id);
+            QVERIFY2(same, qPrintable(QString::number(id)));
+        }
+    }
+
+    void snapshotBlocksSaveOverMappedFile()
+    {
+        const QByteArray oldV11 = qgetenv("SAMPAN_SNAPSHOT_V11");
+        const bool hadV11 = qEnvironmentVariableIsSet("SAMPAN_SNAPSHOT_V11");
+        qunsetenv("SAMPAN_SNAPSHOT_V11");
+        const auto restoreV11 = qScopeGuard([&] {
+            if (hadV11)
+                qputenv("SAMPAN_SNAPSHOT_V11", oldV11);
+            else
+                qunsetenv("SAMPAN_SNAPSHOT_V11");
+        });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(u"index.bin"_s);
+        FileIndex index;
+        const EntryId root = index.addRoot("C:");
+        index.add(root, "before.txt", 0);
+        QVERIFY(snapshot::save(index, {}, {}, {}, file));
+        auto loaded = snapshot::load(file);
+        QVERIFY(loaded && loaded->index->mapped());
+        loaded->index->add(root, "after.txt", 0);
+        loaded->index->compact(true);
+        QVERIFY(!loaded->index->mapped());
+        QVERIFY(snapshot::save(*loaded->index, {}, {}, {}, file));
+        const auto again = snapshot::load(file);
+        QVERIFY(again && again->index->findPath(L"C:\\before.txt") != kNoEntry);
+        QVERIFY(again->index->findPath(L"C:\\after.txt") != kNoEntry);
+    }
+
     void snapshotRoundTrip()
     {
         SampleTree t;

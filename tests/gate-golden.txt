@@ -1,10 +1,12 @@
 == a
-total 1249105
+total 1277809
 #entries 2222489
 #slots 2223814
-#ms 38.34 build 19.75 scan 16.15
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 52.80 build 29.65 scan 23.06
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Users\xyh\dustless-test\a
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\a
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\a
 E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\test\java\com\mysql\cj\protocol\a
 E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\main\protocol-impl\java\com\mysql\cj\protocol\a
 C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.0.0-20200522201501-cb1345f3a375\internal\lsp\testdata\lsp\primarymod\rename\a
@@ -202,16 +204,15 @@ C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\cgocall\te
 C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\composite\testdata\src\a
 C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\copylock\testdata\src\a
 C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\ctrlflow\testdata\src\a
-C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\deepequalerrors\testdata\src\a
-C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\defers\testdata\src\a
 == ab
-total 85208
+total 86587
 #entries 2222489
 #slots 2223814
-#ms 25.26 build 14.42 scan 9.35
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 35.77 build 19.96 scan 15.83
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 D:\Wu\_tmp\ab
 C:\Users\xyh\dustless-test\ab
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\ab
 E:\app\Node\node_cache\_cacache\index-v5\ab
 E:\app\Node\node_cache\_cacache\content-v2\sha512\ab
 E:\app\Node\node_cache\_cacache\index-v5\41\ab
@@ -246,11 +247,14 @@ C:\Users\xyh\.cargo\registry\index\index.crates.io-1949cf8c6b5b557f\.cache\sl\ab
 C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\st\ab
 C:\Users\xyh\.cargo\registry\index\rsproxy.cn-e3de039b2554c837\.cache\sl\ab
 E:\AppData\Doubao\User Data\sandbox_runtime\.cache\node\npm-cache\_cacache\index-v5\ab
+D:\Wu\NotchMon\.git\objects\ab
 D:\Melody\untamed\.git\objects\ab
 D:\Wu\OmniSweep\.git\objects\ab
 E:\Book\MarrBuffete\.git\objects\ab
 E:\Book\logic&&talk\.git\objects\ab
 D:\Wu\WinShun\.git\objects\ab
+E:\考研\英语\.git\objects\ab
+E:\考研\经济学\.git\objects\ab
 D:\Melody\refs\Sincerus\.git\objects\ab
 C:\Users\xyh\AppData\Roaming\Trae\ModularData\ai-agent\snapshot\69886aff465738f977d13f30\v2\.git\objects\ab
 E:\AppData\.trae\extensions\yzane.markdown-pdf-1.5.0\node_modules\emoji-images\pngs\ab.png
@@ -318,9 +322,13 @@ E:\DustlessTarget\下载\StreamTube-src\assets\accent\ab47bc.png
 E:\app\Ely Office\Kernel\program\shell\about.svg
 E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\importlib\resources\abc.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\tcl\tcl8.6\tzdata\Africa\Abidjan
 E:\MovedApps\app-4ce27952527f1718\Python313\Doc\html\about.html
 E:\MovedApps\app-4ce27952527f1718\Python313\Doc\html\library\abc.html
 E:\MovedApps\app-4ce27952527f1718\Python313\include\cpython\abstract.h
+E:\MovedApps\app-af257f5aeea71b0f\mingw64\lib\tcl8.6\tzdata\Africa\Abidjan
+E:\MovedApps\app-af257f5aeea71b0f\usr\share\vim\vim90\syntax\abc.vim
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2ab
 E:\app\MinGW\include\boost\ratio\detail\mpl\abs.hpp
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyo
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyc
@@ -354,6 +362,10 @@ E:\app\Devin\resources\app\node-compile-cache\extension-host\v24.22.1-x64-d4bb39
 E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\pip\_vendor\rich\abc.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\collections\abc.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\importlib\abc.py
+E:\MovedApps\app-af257f5aeea71b0f\mingw64\share\git-gui\lib\about.tcl
+E:\MovedApps\app-af257f5aeea71b0f\usr\share\vim\vim90\ftplugin\abap.vim
+E:\MovedApps\app-af257f5aeea71b0f\usr\share\vim\vim90\syntax\abap.vim
+E:\MovedApps\app-af257f5aeea71b0f\usr\share\vim\vim90\syntax\abel.vim
 E:\app\MinGW\include\boost\units\absolute.hpp
 E:\app\MinGW\include\glbinding\AbstractState.h
 E:\app\MinGW\include\glbinding\AbstractValue.h
@@ -398,24 +410,12 @@ E:\app\C51\Examples\NXP LPC97x_98x\Clock_Switch_On_The_Fly\ABSTRACT.TXT
 E:\app\C51\Examples\NXP LPC97x_98x\Readable_RTC\ABSTRACT.TXT
 E:\app\C51\Examples\NXP LPC97x_98x\Timer_ 2_3_4_PWM_Mode\ABSTRACT.TXT
 E:\app\C51\Examples\TI MSC121x\AD4Input\ABSTRACT.txt
-E:\app\C51\Examples\TI MSC1200\AD4Input\ABSTRACT.txt
-E:\app\C51\ISD51\Examples\Infineon_C868\Abstract.txt
-E:\app\C51\ISD51\Examples\NXP LPC9xx\Abstract.txt
-E:\app\C51\ISD51\Examples\TI_MSC121x\Abstract.txt
-E:\app\C51\ISD51\Examples\NXP LPC95x\Abstract.txt
-E:\app\C51\ISD51\Examples\TI_MSC1200\Abstract.txt
-E:\app\C51\RtxTiny2\Examples\Banking\ABSTRACT.TXT
-E:\app\C51\RtxTiny2\Examples\Ex1\ABSTRACT.TXT
-E:\app\C51\RtxTiny2\Examples\Ex2\ABSTRACT.TXT
-E:\app\C51\RtxTiny2\Examples\Traffic\ABSTRACT.TXT
-D:\Wu\OmniSweep-engine\src\components\AboutWindow\AboutWindow.css
-D:\Wu\OmniSweep-engine\src\components\AboutWindow\AboutWindow.tsx
 == abc
-total 4264
+total 4293
 #entries 2222489
 #slots 2223814
-#ms 20.45 build 15.48 scan 3.05
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 26.38 build 19.41 scan 4.93
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Users\xyh\dustless-test\abc
 C:\Python27\Lib\abc.py
 C:\Python27\Lib\abc.pyc
@@ -433,6 +433,7 @@ E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\pip\_vendor\rich\abc.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\collections\abc.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\importlib\abc.py
 E:\MovedApps\app-4ce27952527f1718\Python313\Doc\html\library\abc.html
+E:\MovedApps\app-af257f5aeea71b0f\usr\share\vim\vim90\syntax\abc.vim
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyo
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\abc.pyc
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\importlib\resources\abc.py
@@ -592,6 +593,7 @@ E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\attach\8c9618a2a7d3d957c13b686
 C:\Python27\Lib\_abcoll.py
 C:\Python27\Lib\_abcoll.pyc
 E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\importlib\_abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\_py_abc.py
 C:\Python27\Lib\test\test_abc.py
 E:\app\Devin\resources\app\node-compile-cache\main\v24.22.1-x64-d4bb394e\641abcdb
 E:\app\Ely Office\Kernel\program\python-core-3.12.14\lib\_py_abc.py
@@ -600,6 +602,7 @@ E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\test_abc.py
 E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\test_importlib\test_abc.py
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\_abcoll.py
 E:\MovedApps\app-43a6751d12313f18\resources\runtime\primary-runtime\dependencies\python\Lib\_py_abc.py
+E:\MovedApps\app-4ce27952527f1718\Python313\Lib\_collections_abc.py
 E:\app\FeiShu\app\webcontent\miniprogram\common\b8abe8abc8.js
 E:\app\FeiShu\app\webcontent\messenger-vc\common\c74abc2f94.js
 E:\app\MinGW\x86_64-8.1.0-release-win32-seh-rt_v6-rev0 (1)\mingw64\opt\lib\python2.7\_abcoll.pyo
@@ -613,15 +616,12 @@ E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\test_pathlib\test_pathlib_a
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\FPGA\实验七\PN2_final\PN\NCO_ABCD.v
 E:\Book\resolution\_build\_edge2\Default\Extensions\idghocbbahafpfhjnfhpbfbmpegphmmp\7.22.13_0\assets\77.3d4a3abc.js
 E:\app\Devin\resources\app\out\vs\workbench\devin-webapp-host\assets\sas-KYjABcz2.js
-E:\MovedApps\app-4ce27952527f1718\Python313\Doc\html\library\importlib.resources.abc.html
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\FPGA\实验七\PN2_final\PN\NCO_ABCD.bsf
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\FPGA\实验七\PN2_final\PN\NCO_ABCD.qip
 == png
-total 58682
+total 68398
 #entries 2222489
 #slots 2223814
-#ms 23.82 build 14.90 scan 7.01
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 27.48 build 21.77 scan 7.63
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 D:\Wu\_ref\tgt-rel-eng\release\build\png
 D:\Wu\_ref\tgt-dbg-eng\debug\build\png
 D:\Wu\_ref\tgt-dbg\debug\build\png
@@ -680,6 +680,7 @@ D:\M\Mao\_verify_tmp\z.png
 E:\app\WeGame\apps\CF\helper_base\Data\tgp_ui\js\pngie6.js
 C:\tmp\q4.png
 C:\tmp\q8.png
+E:\Program Files\TxGameAssistant\AppMarket\FaceIcon\0.png
 D:\Wu\skills-backup\agent-desktop-main\crates\windows\src\system\capture\png_codec.rs
 D:\Wu\_ref\mockup\t1.png
 D:\Melody\refs\Sincerus\doc\img\zh\1.png
@@ -814,20 +815,19 @@ E:\app\WeGame\tpf_ui\res\preload_animation\preload_start\6.png
 E:\app\WeGame\tpf_ui\res\preload_animation\preload_start\7.png
 E:\app\WeGame\tpf_ui\res\preload_animation\preload_start\8.png
 E:\app\WeGame\tpf_ui\res\preload_animation\preload_start\9.png
-D:\Wu\_ref\now.png
-D:\Melody\refs\Sincerus\Assets\hr.png
-E:\Book\logic&&talk\逻辑学要义\_audit\vn.png
-E:\Book\logic&&talk\逻辑学要义\_audit\dg.png
-E:\Book\logic&&talk\逻辑学要义\_audit\d3.png
-E:\Book\logic&&talk\逻辑学要义\_audit\v1.png
-E:\Book\logic&&talk\日常论证\_audit\vn.png
-E:\Book\logic&&talk\日常论证\_audit\cg.png
+E:\Program Files\TxGameAssistant\ui\AndroidEmulator\res\GameInitLoop\1.png
+E:\Program Files\TxGameAssistant\ui\AndroidEmulator\res\GameInitLoop\2.png
+E:\Program Files\TxGameAssistant\ui\AndroidEmulator\res\GameInitLoop\3.png
+E:\Program Files\TxGameAssistant\ui\AndroidEmulator\res\GameInitLoop\4.png
+E:\Program Files\TxGameAssistant\ui\QQPCCommonMgr\res\NUM\,.png
+E:\Program Files\TxGameAssistant\ui\QQPCCommonMgr\res\NUM\0.png
+E:\Program Files\TxGameAssistant\ui\QQPCCommonMgr\res\NUM\1.png
 == 报告
-total 720
+total 733
 #entries 2222489
 #slots 2223814
-#ms 12.66 build 8.89 scan 3.17
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 15.27 build 10.98 scan 5.06
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三上\大数据挖掘\课设\答辩\报告
 E:\AppData\Tools\disk-scan\_dummy\17e8642\大三上\大数据挖掘\课设\答辩\报告
 E:\Book\_tmp\dy\netease\报告称中国竞争力整体略强于印度 与日本相差远.md
@@ -840,6 +840,7 @@ E:\Book\nihaixia\文库\质检报告.md
 E:\Book\resolution\文库\_质检报告.md
 D:\M\Mao\工具\断链报告.json
 E:\Book\nihaixia\文库\质检报告.html
+E:\考研\数学\04_工程与脚本\_work\zahui_survey\挖掘报告.md
 D:\M\Mao\文库\专题\年谱报告.html
 D:\M\Mao\备份\位移_20261208_0112\年谱报告.html
 E:\DustlessTarget\下载\实验报告模板.docx
@@ -1027,20 +1028,19 @@ E:\Book\money\_一手\太古地产·主席报告\2018 主席报告.md
 E:\Book\money\_一手\太古地产·主席报告\2017 主席报告.md
 E:\Book\money\_一手\康师傅·主席报告\2022 主席报告.md
 E:\Book\money\_一手\太古地产·主席报告\2016 主席报告.md
-E:\Book\money\_一手\太古地产·主席报告\2015 主席报告.md
 == docx 采购
 total 1
 #entries 2222489
 #slots 2223814
-#ms 33.05 build 29.70 scan 5.07
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 49.84 build 46.15 scan 3.42
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\file\2024-10\全国中药饮片采购联盟集中采购品种目录.docx
 == windows/system32
 total 472
 #entries 2222489
 #slots 2223814
-#ms 26.78 build 15.88 scan 3.50
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 31.98 build 20.32 scan 3.44
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Windows\System32
 C:\Windows\WinSxS\FileMaps\$$_system32_21f9a9c4a2f8b514.cdf-ms
 C:\Windows\WinSxS\FileMaps\$$_system32_boot_06654401df2fc50e.cdf-ms
@@ -1245,16 +1245,24 @@ C:\Windows\WinSxS\FileMaps\$$_system32_winbioplugins_facedriver_1cf62c11bac4d1af
 total 0
 #entries 2222489
 #slots 2223814
-#ms 11.61 build 12.44 scan 2.92
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 13.07 build 11.93 scan 4.02
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 == .ini
-total 1522
+total 1812
 #entries 2222489
 #slots 2223814
-#ms 12.80 build 8.62 scan 3.80
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 12.88 build 8.21 scan 3.33
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.end.rst
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.begin.rst
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\1d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\30.ini
 C:\Users\Public\QiYi\QTP.ini
 E:\app\WeGame\log\wxlog_wegame\host\ip.ini
 C:\Users\Public\QiYi\QiyiHCDN\Config\PD.ini
@@ -1262,203 +1270,195 @@ E:\app\Ely Office\Kernel\program\uno.ini
 E:\app\FeiShu\lark.ini
 E:\app\TOOLS.INI
 E:\app\WeGame\data.ini
-C:\Users\xyh\inst.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\QTP.ini
-E:\app\WeGame\Tenio.ini
-C:\Users\xyh\nuuid.ini
-E:\app\Doubao\Doubao.ini
-E:\app\xwechat_files\all_users\sqlite\lock.ini
-E:\app\WeGame\tcls\Tenio.ini
-C:\Users\xyh\inittk.ini
-E:\app\BaiduNetdisk\AutoUpdate\config.ini
-E:\app\Ely Office\Kernel\program\louno.ini
-E:\app\Ely Office\Kernel\program\setup.ini
-E:\app\xwechat_files\all_users\config\sqlite\lock.ini
-E:\app\WeGame\tcls\tinydl.ini
-E:\app\WeGame\tcls\perfix.ini
-E:\app\WeGame\qbblinktrial\config.ini
-E:\app\WeGame\apps\DNF\Tenio.ini
-E:\app\WeGame\apps\Pallas\Tenio.ini
-E:\app\WeGame\apps\Rail\Tenio.ini
-E:\app\WeGame\tcls\Tenio\Tenio.ini
-E:\app\WeGame\version.ini
-C:\Users\xyh\useruid.ini
-E:\app\C51\Examples\Benchmarks\DHRY\Dhry.ini
-D:\Wu\NotchMon\NotchMon.ini
-E:\MovedApps\app-4ce27952527f1718\Python313\Lib\test\libregrtest\mypy.ini
-C:\Users\xyh\quartus2.ini
-E:\app\NVRCONFIG.ini
-E:\Everything\Everything.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\wfcfg.ini
-E:\app\WeGame\apps\CF\helper_base\Tenio.ini
-E:\app\WeGame\apps\DNF\Config\Tenio.ini
-E:\app\WeGame\cfg_data.ini
-E:\app\C51\Examples\Benchmarks\WHETS\whets.ini
-D:\Wu\OmniSweep-engine\src-tauri\resources\Winapp2.ini
-D:\Wu\OmniSweep-engine\native\resources\Winapp2.ini
-E:\app\BaiduNetdisk\AppConfig.ini
-D:\Wu\OmniSweep-health\src-tauri\resources\Winapp2.ini
-D:\Wu\OmniSweep-health\native\resources\Winapp2.ini
-D:\Wu\OmniSweep\native\resources\Winapp2.ini
-D:\Wu\OmniSweep\src-tauri\resources\Winapp2.ini
-E:\app\DoubaoWork\DoubaoWork.ini
-E:\app\Ely Office\Kernel\program\soffice.ini
-E:\app\Ely Office\Kernel\program\version.ini
-D:\Wu\HanshuangPojia\resources\codex-skills-v5\eni-reverselab-platform\pytest.ini
-E:\app\FeiShu\7.34.6\filelist.ini
-E:\app\FeiShu\app\filelist.ini
-E:\app\WeGame\log\wxlog_wegame\kvcomm\config.ini
-E:\app\WeGame\tenprotect\BugTrace.ini
-E:\app\WeGame\Assistant.ini
-E:\app\WeGame\apps\Cross\Core\Stable\Tenio.ini
-C:\Users\Public\Win\QyConfig.ini
-E:\app\C51\Examples\CodeBanking\Bank_EX3\DSCOPE.INI
-E:\app\C51\Examples\CodeBanking\Bank_EX2\DSCOPE.INI
-E:\app\C51\Examples\Measure\Measure.ini
-D:\Wu\WinShunLite-phase4\build\v12m\settings.ini
-E:\app\Ely Office\Kernel\program\redirect.ini
-C:\Users\Public\Win\TDSConfig.ini
-C:\logUploaderSettings.ini
-E:\app\WeMeet\3.36.10.416\resources\raw\ytface_tracker\config.ini
-E:\app\WeChat\WeChat Files\wxid_if5s6omld1fq22\Msg\Multi\config.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\client.ini
-C:\Users\xyh\Videos\MgtvVideos\hls\p2plive.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\storage.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\client.ini
-E:\app\WeGame\qbblinktrial\qb_setting.ini
-C:\Users\Public\QiYi\cacert.cer.ini
-E:\app\WeGame\apps\Cross\Apps\barrage\config.ini
-E:\app\WeGame\apps\Cross\Apps\rail_tips\web_pay\Tenio.ini
-E:\app\WeGame\apps\Pallas\Data\ASRes\config.ini
-E:\app\WeGame\tcls\VFSConfig.ini
-C:\Users\Public\Thunder Network\Thunder\xlconfig.ini
-C:\Users\Public\QiYi\QiyiClient\ppstream.ini
-E:\app\C51\Examples\Infineon C517\Sampl517.ini
-E:\app\C51\Examples\Measure\DMeasure.ini
-D:\Wu\NotchMon\dist\portable\NotchMon-5.8.1\NotchMon.ini
-E:\app\BaiduNetdisk\module\BrowserEngine\AppConfig.ini
-E:\app\BaiduNetdisk\users\ProxySetting.ini
-E:\app\Ely Office\Kernel\program\bootstrap.ini
-D:\Wu\_ref\wc-664\WindowsCleaner-6.6.4\src-tauri\resources\Winapp2.ini
-D:\Wu\HanshuangPojia\resources\dsh-lazy-pack-v5\materials\skills\eni-reverselab-platform\pytest.ini
-C:\logUploaderSettings_temp.ini
-E:\app\WeMeet\3.36.10.416\resources\raw\ytface_tracker\face-alignment-v237\config.ini
-E:\app\WeChat\WeChat Files\wxid_if5s6omld1fq22\config\8059288e.ini
-E:\app\WeChat\WeChat Files\All Users\config\8059288e.ini
-E:\app\WeChat\WeChat Files\All Users\config\3cb62fa1.ini
-E:\app\WeChat\WeChat Files\All Users\config\c9d52eb5.ini
-C:\Users\xyh\3D Objects\视频\MgtvVideos\hls\p2plive.ini
-E:\app\WeGame\bugreport_config.ini
-E:\app\WeGame\tcls\tinydl_tcls.ini
-E:\app\WeGame\cmd_start_for.ini
-E:\app\WeGame\qbblink\redirecturl.ini
-E:\app\WeGame\qbblinktrial\redirecturl.ini
-E:\app\WeGame\apps\CF\CFHelper\CFHelper.ini
-E:\app\WeGame\apps\Cross\LogConfig.ini
-E:\app\WeGame\tcls\Tenio\vfs_config.ini
-E:\app\WeGame\WGLoginConfig.ini
-E:\app\WeGame\Tenio_service.ini
-C:\Users\Public\QiYi\QiyiClient\QySetting.ini
-E:\app\C51\Examples\TI MSC121x\AD8Input\Debugger.INI
-E:\app\C51\Examples\TI MSC121x\AD_Interupt\Debugger.INI
-E:\app\C51\Examples\TI MSC121x\AD4Input\Debugger.INI
-E:\app\C51\Examples\TI MSC1200\AD4Input\Debugger.INI
-E:\app\C51\RtxTiny2\Examples\Ex1\Debugger.ini
-E:\app\C51\RtxTiny2\Examples\Ex2\Debugger.ini
-E:\app\BaiduNetdisk\module\BrowserEngine\menu_option.ini
-E:\app\Ely Office\Kernel\program\fundamental.ini
-C:\Users\xyh\go\pkg\mod\github.com\go-delve\delve@v1.21.2\_fixtures\exit.init
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_7\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_7\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_6\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_6\Master\server.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\PSNetwork.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_2\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_2\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_3\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_3\Master\server.ini
-E:\app\WeGame\crash_x64\bugreport_config.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_1\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogetherRail\76561197984163983\Cluster_1\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_5\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_5\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_4\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_4\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_3\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_3\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_2\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_2\Master\server.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_1\cluster.ini
-C:\Users\xyh\Documents\Klei\DoNotStarveTogether\1248312692\Cluster_1\Master\server.ini
-E:\app\WeGame\tcls\Tenio\TenioDL\LogConfig.ini
-E:\app\WeGame\apps\Cross\Core\Stable\taskinfo.ini
-E:\app\WeGame\tcls\TCLSCoreConfig.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\cacert.cer.ini
-C:\Users\Public\QiYi\qtpclient\cert\cacert.cer.ini
-E:\app\C51\Examples\Infineon XC866\ADC\Simulator.ini
-E:\app\C51\Examples\FarMemory\16MB RAM on ADuC812\Simulator.INI
-E:\app\C51\Examples\ST uPSD\upsd3400\LCD_DEMO\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3400\LED_BLINK\PSDSOFT\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\PWM_ADC\psdsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\Banking\PSDsoft\Project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\LED_Blink\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3200\led_blink\PSDsoft\project.ini
-E:\app\Ely Office\Kernel\program\pythonloader.uno.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验3\pro3\project_3\project_3.sim\sim_1\behav\xsim.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.sim\sim_1\behav\xsim.ini
-C:\Users\Public\Documents\Tencent\QQ\UserDataInfo.ini
-C:\Users\xyh\Documents\Klei\Agreements\DoNotStarveTogether\agreements.ini
-E:\app\WeGame\apps\Cross\Apps\screenshot\ComConfig.ini
-E:\app\WeGame\apps\Cross\Core\Stable\LogConfig.ini
-C:\Users\Public\QiYi\QiyiHCDN\Config\hcdnlivenet.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验3\pro3\project_3\project_3.ip_user_files\sim_scripts\fir_compiler_0\xsim\xsim.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\SPI\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\PWM_ADC\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\EEPROM_emul\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\Banking\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\LED_Blink\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3200\dk3200_dsn_1\dk3200_1_p\DK3200_1.ini
-E:\app\Doubao\app\aha_doctor\resources\lang\en_US\gdstrings.ini
-E:\app\Doubao\app\aha_doctor\resources\lang\ja_JP\gdstrings.ini
-E:\app\Doubao\app\aha_doctor\resources\lang\zh_CN\gdstrings.ini
-E:\app\DoubaoWork\app\aha_doctor\resources\lang\en_US\gdstrings.ini
-E:\app\DoubaoWork\app\aha_doctor\resources\lang\ja_JP\gdstrings.ini
-E:\app\DoubaoWork\app\aha_doctor\resources\lang\zh_CN\gdstrings.ini
-E:\app\Axure11\Microsoft.Extensions.Configuration.Ini.dll
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\locale.ini
-E:\app\WeGame\apps\CF\CFHelper\CFDataReporter\DataReporter.ini
-E:\app\WeGame\apps\Cross\Apps\game_wiki\app.manifest.ini
-E:\app\WeGame\apps\Cross\Apps\screenshot\UserSetting.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\I2C\I2C_Master\PSDsoft\project.ini
-E:\app\C51\Examples\ST uPSD\upsd3300\DK3300-ELCD\I2C\I2C_Slave\PSDsoft\project.ini
-C:\Users\Public\Thunder Network\DownloadSDK\Profiles\pc.NetDisk_N\GlobalSetting.ini
-C:\Users\Public\Thunder Network\DownloadSDK\Profiles\XLSDKUPDATE\GlobalSetting.ini
-C:\Users\Public\Thunder Network\DownloadSDK\Profiles\pc.thunderX\GlobalSetting.ini
-C:\Users\Public\Thunder Network\DownloadSDK\Profiles\xzT25saW5lSW5zdGFsbDsxNTU2NDE5OTYwSDK==2^0f7ecd55b72445c10a^65a4212f265\GlobalSetting.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\综合课程设计\MobaXterm_Portable_v23.6\MobaXterm.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\综合课程设计\课程资料-物联网综合课程设计\6-教师代码\lab4\Tools\config.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\综合课程设计\课程资料-物联网综合课程设计\6-教师代码\lab5\Tools\config.ini
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\updater.ini
-C:\Users\Public\Thunder Network\DownloadSDK\Profiles\XMP\GlobalSetting.ini
-E:\app\WeGame\tcls\config\VersionServerConfigdynamic.ini
-E:\app\WeGame\apps\Cross\Core\CrossProxy.Manifest.ini
-D:\Melody\refs\Sincerus\External\AudioPlayer\AudioEnhancement\CoreDsp.Initialization.cs
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\updated\updater.ini
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\platform.ini
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\updated\platform.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验3\pro3\project_3\project_3.sim\sim_1\behav\xsim.ini.bak
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\Profile\compatibility.ini
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\application.ini
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\defaultagent.ini
-E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Extensions\hbfuk01o.vfa\Microsoft.VisualStudio.TeamFoundation.InitializationPackage.dll
-E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\updated\application.ini
-C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验3\pro3\project_3\project_3.sim\sim_1\behav\xsim.dir\testbench_behav\xsimSettings.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c5.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c6.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c7.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c8.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6c9.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ca.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6cb.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6cc.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6cd.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ce.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6cf.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d1.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d2.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d3.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d5.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d6.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d7.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d8.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6d9.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6da.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6db.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6dc.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6dd.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6de.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6df.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e1.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e2.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e3.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e5.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e6.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e7.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e8.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6e9.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ea.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6eb.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ec.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ed.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ee.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ef.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f1.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f2.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f3.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f5.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f6.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f7.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f8.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6f9.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6fa.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6fb.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6fc.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6fd.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6fe.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\6ff.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\700.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\701.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\702.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\703.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\704.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\705.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\706.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\707.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\708.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\709.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\70f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\710.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\711.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\712.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\713.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\714.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\715.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\716.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\717.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\718.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\719.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\71f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\720.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\721.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\722.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\723.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\725.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\726.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\727.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\728.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\729.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\72f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\730.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\731.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\732.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\733.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\734.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\735.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\736.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\737.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\738.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\739.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\73a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\73b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\73c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\73d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\1\73e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\278.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\279.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\27a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\27b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\27c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\27f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\280.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\281.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\282.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\283.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\284.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\285.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\286.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\287.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\288.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\289.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\28f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\290.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\291.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\292.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\293.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\294.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\295.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\296.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\297.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\298.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\299.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29a.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29b.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29c.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29d.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29e.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\29f.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a1.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a2.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a3.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a5.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a6.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a7.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a8.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2a9.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2aa.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2ab.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2ac.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2ad.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2ae.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2af.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b0.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b1.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b2.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b3.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b4.ini
+E:\Program Files\TxGameAssistant\AOW_Rootfs_100\0\2b5.ini
 == system32/
 total 21852
 #entries 2222489
 #slots 2223814
-#ms 167.72 build 0.00 scan 160.60
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 198.81 build 0.00 scan 205.56
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 C:\Windows\System32
 C:\Windows\System32\MRT.exe
 C:\Windows\System32\wetype_system_core_manifest.v1
@@ -1663,8 +1663,8 @@ C:\Windows\System32\TileDataRepository.dll
 total 45
 #entries 2222489
 #slots 2223814
-#ms 185.29 build 0.00 scan 181.24
-#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+#ms 215.24 build 0.00 scan 214.09
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
 E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill.html
 E:\Book\history&&eco\东晋门阀政治\东晋门阀政治 (田余庆).epub
 E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\06-appendix.md

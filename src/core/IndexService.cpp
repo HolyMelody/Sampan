@@ -1700,7 +1700,7 @@ void IndexService::shutdown()
     m_watcher.store(nullptr);
     if (m_pendingSave.valid())
         m_pendingSave.wait();
-    if (unsaved().any())
+    if (!m_options.snapshotOnly && unsaved().any())
         saveSnapshot(); // however little: the next start finds the index as it was left
     m_shareContent->stop();
     m_shares->stop();
@@ -3956,6 +3956,16 @@ bool IndexService::saveSnapshot(bool wait)
     } else if (!files.try_lock()) {
         m_dirty = true; // the next periodic save, or the one on exit
         return false;
+    }
+    const auto index = m_index.load();
+    if (index->mapped()) {
+        // Windows cannot replace a file while this index still maps it. The
+        // ordinary compaction path also remaps the content index's EntryIds.
+        compactIfWasteful(true);
+        if (index->mapped()) { // pinned ids: try the next periodic save instead
+            m_dirty = true;
+            return false;
+        }
     }
     std::vector<std::uint64_t> segments;
     m_saving = true;

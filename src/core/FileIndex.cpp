@@ -501,14 +501,16 @@ bool FileIndex::adopt(const SnapshotBlock& block, const std::vector<SnapshotTabl
     // A new entry lands in the last chunk while it has room: that chunk must
     // not be the mapping's, or appending would write into the file's view.
     // One chunk of each column is copied here, four on the first change.
-    const auto ownLast = [this](auto& chunks) {
+    const auto ownLast = [this, &block](auto& chunks) {
         if (chunks.empty())
             return;
         const std::size_t last = chunks.size() - 1;
         using Chunk = std::decay_t<decltype(chunks[last])>;
         using Elem = typename Chunk::element_type;
         std::shared_ptr<Elem[]> own = m_storage->allocate<Elem>(kChunkSize);
-        std::memcpy(own.get(), chunks[last].get(), sizeof(Elem) * heldIn(last));
+        // m_count is still zero here: the source block says how much of its last chunk exists.
+        const std::size_t entries = std::min(kChunkSize, block.count - (last << kChunkBits));
+        std::memcpy(own.get(), chunks[last].get(), sizeof(Elem) * entries);
         chunks[last] = std::move(own);
     };
     ownLast(m_scan);
@@ -764,6 +766,15 @@ std::size_t FileIndex::compact(bool always, const std::function<void(const Renum
     m_generation.fetch_add(1, std::memory_order_release);
     if (renumbered)
         renumbered([&](EntryId id) { return id < oldCount ? renumber(id) : kNoEntry; });
+    if (wasMapped) {
+        // Every live entry and name has its own storage now. Keeping the owner
+        // here would pin the old snapshot mapping for the rest of this index's
+        // life, making an atomic replace of that same file fail on Windows.
+        m_storage->usage->mappedBytes -= m_storage->borrowedBytes;
+        m_storage->borrowedBytes = 0;
+        m_storage->borrowedBase = nullptr;
+        m_storage->borrowedOwner.reset();
+    }
     return oldCount - live;
 }
 
