@@ -9,3 +9,5 @@ docx 采购
 windows/system32
 zzqqxxnomatch
 .ini
+system32/
+dongj/

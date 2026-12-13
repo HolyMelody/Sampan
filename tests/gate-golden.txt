@@ -2,7 +2,7 @@
 total 1249105
 #entries 2222489
 #slots 2223814
-#ms 49.12 build 23.02 scan 23.66
+#ms 38.34 build 19.75 scan 16.15
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 C:\Users\xyh\dustless-test\a
 E:\Data_Code\Develop_Tool\mysql-connector-j-8.3.0\src\test\java\com\mysql\cj\protocol\a
@@ -208,7 +208,7 @@ C:\Users\xyh\go\pkg\mod\golang.org\x\tools@v0.15.0\go\analysis\passes\defers\tes
 total 85208
 #entries 2222489
 #slots 2223814
-#ms 30.19 build 15.95 scan 11.99
+#ms 25.26 build 14.42 scan 9.35
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 D:\Wu\_tmp\ab
 C:\Users\xyh\dustless-test\ab
@@ -414,7 +414,7 @@ D:\Wu\OmniSweep-engine\src\components\AboutWindow\AboutWindow.tsx
 total 4264
 #entries 2222489
 #slots 2223814
-#ms 24.19 build 18.19 scan 4.15
+#ms 20.45 build 15.48 scan 3.05
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 C:\Users\xyh\dustless-test\abc
 C:\Python27\Lib\abc.py
@@ -620,7 +620,7 @@ C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\FPGA\实
 total 58682
 #entries 2222489
 #slots 2223814
-#ms 22.69 build 33.45 scan 7.80
+#ms 23.82 build 14.90 scan 7.01
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 D:\Wu\_ref\tgt-rel-eng\release\build\png
 D:\Wu\_ref\tgt-dbg-eng\debug\build\png
@@ -826,7 +826,7 @@ E:\Book\logic&&talk\日常论证\_audit\cg.png
 total 720
 #entries 2222489
 #slots 2223814
-#ms 17.36 build 11.60 scan 4.72
+#ms 12.66 build 8.89 scan 3.17
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三上\大数据挖掘\课设\答辩\报告
 E:\AppData\Tools\disk-scan\_dummy\17e8642\大三上\大数据挖掘\课设\答辩\报告
@@ -1032,14 +1032,14 @@ E:\Book\money\_一手\太古地产·主席报告\2015 主席报告.md
 total 1
 #entries 2222489
 #slots 2223814
-#ms 30.57 build 27.02 scan 3.29
+#ms 33.05 build 29.70 scan 5.07
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\file\2024-10\全国中药饮片采购联盟集中采购品种目录.docx
 == windows/system32
 total 472
 #entries 2222489
 #slots 2223814
-#ms 25.73 build 17.72 scan 4.64
+#ms 26.78 build 15.88 scan 3.50
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 C:\Windows\System32
 C:\Windows\WinSxS\FileMaps\$$_system32_21f9a9c4a2f8b514.cdf-ms
@@ -1245,13 +1245,13 @@ C:\Windows\WinSxS\FileMaps\$$_system32_winbioplugins_facedriver_1cf62c11bac4d1af
 total 0
 #entries 2222489
 #slots 2223814
-#ms 13.29 build 10.46 scan 2.61
+#ms 11.61 build 12.44 scan 2.92
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 == .ini
 total 1522
 #entries 2222489
 #slots 2223814
-#ms 13.58 build 9.12 scan 3.26
+#ms 12.80 build 8.62 scan 3.80
 #scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.end.rst
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验1\Final_work\project_1\project_1.runs\impl_1\.init_design.begin.rst
@@ -1453,3 +1453,260 @@ E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\Ap
 E:\app\Microsoft Visual Studio 14.0\Common7\IDE\Extensions\hbfuk01o.vfa\Microsoft.VisualStudio.TeamFoundation.InitializationPackage.dll
 E:\app\xwechat_files\wxid_jexuwxvedc4k22_6903\msg\migrate\File\2024-10\domooc\App\Firefox64\updated\application.ini
 C:\Users\xyh\Documents\坚果云同步冲突\Utility ROOM.del\大三下\ASCI\实验\实验3\pro3\project_3\project_3.sim\sim_1\behav\xsim.dir\testbench_behav\xsimSettings.ini
+== system32/
+total 21852
+#entries 2222489
+#slots 2223814
+#ms 167.72 build 0.00 scan 160.60
+#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+C:\Windows\System32
+C:\Windows\System32\MRT.exe
+C:\Windows\System32\wetype_system_core_manifest.v1
+C:\Windows\System32\perfc009.dat
+C:\Windows\System32\perfh009.dat
+C:\Windows\System32\PerfStringBackup.INI
+C:\Windows\System32\prfc0804.dat
+C:\Windows\System32\prfh0804.dat
+C:\Windows\System32\wetype_config.ini
+C:\Windows\System32\wetype_tip_core_3.0.3.13.dll
+C:\Windows\System32\wetype_tip.dll
+C:\Windows\System32\libvpl.dll
+C:\Windows\System32\vulkan-1-999-0-0-0.dll
+C:\Windows\System32\vulkan-1.dll
+C:\Windows\System32\ze_intel_gpu_raytracing.dll
+C:\Windows\System32\ze_tracing_layer.dll
+C:\Windows\System32\ze_validation_layer.dll
+C:\Windows\System32\ControlLib.dll
+C:\Windows\System32\libmfxhw64.dll
+C:\Windows\System32\vulkaninfo-1-999-0-0-0.exe
+C:\Windows\System32\vulkaninfo.exe
+C:\Windows\System32\ze_loader.dll
+C:\Windows\System32\stop
+C:\Windows\System32\tsf-oime.dll
+C:\Windows\System32\IntelIHVRouter10.dll
+C:\Windows\System32\appverifUI.dll
+C:\Windows\System32\ucrtbased.dll
+C:\Windows\System32\appverif.exe
+C:\Windows\System32\cuzzapi.dll
+C:\Windows\System32\vfbasics.dll
+C:\Windows\System32\vfcompat.dll
+C:\Windows\System32\vfcuzz.dll
+C:\Windows\System32\vfluapriv.dll
+C:\Windows\System32\vfnet.dll
+C:\Windows\System32\vfntlmless.dll
+C:\Windows\System32\vfnws.dll
+C:\Windows\System32\vfprint.dll
+C:\Windows\System32\vfprintpthelper.dll
+C:\Windows\System32\vrfcore.dll
+C:\Windows\System32\microsoft.windows.softwarelogo.showdesktop.exe
+C:\Windows\System32\vfrdvcompat.dll
+C:\Windows\System32\d3d10ref.dll
+C:\Windows\System32\d3d10sdklayers.dll
+C:\Windows\System32\d3dref9.dll
+C:\Windows\System32\ClipESUConsumer.exe
+C:\Windows\System32\consumeresumgr.dll
+C:\Windows\System32\InstallUtil.InstallLog
+C:\Windows\System32\DrtmAuthTxt.wim
+C:\Windows\System32\tcblaunch.exe
+C:\Windows\System32\tcbloader.dll
+C:\Windows\System32\windowsudk.shellcommon.dll
+C:\Windows\System32\poqexec.exe
+C:\Windows\System32\FNTCACHE.DAT
+C:\Windows\System32\bootim.exe
+C:\Windows\System32\bootux.dll
+C:\Windows\System32\fveapi.dll
+C:\Windows\System32\fveapibase.dll
+C:\Windows\System32\cdp.dll
+C:\Windows\System32\cewmdm.dll
+C:\Windows\System32\DolbyDecMFT.dll
+C:\Windows\System32\mfaudiocnv.dll
+C:\Windows\System32\mfcore.dll
+C:\Windows\System32\mfmpeg2srcsnk.dll
+C:\Windows\System32\msmpeg2adec.dll
+C:\Windows\System32\msmpeg2vdec.dll
+C:\Windows\System32\WMPDMC.exe
+C:\Windows\System32\WMVCORE.DLL
+C:\Windows\System32\WMVDECOD.DLL
+C:\Windows\System32\CPFilters.dll
+C:\Windows\System32\HostNetSvc.dll
+C:\Windows\System32\icsvc.dll
+C:\Windows\System32\provsvc.dll
+C:\Windows\System32\VmApplicationHealthMonitorProxy.dll
+C:\Windows\System32\vmcompute.exe
+C:\Windows\System32\vmictimeprovider.dll
+C:\Windows\System32\vmwp.exe
+C:\Windows\System32\mstscax.dll
+C:\Windows\System32\RDSAppXHelper.dll
+C:\Windows\System32\rdsdwmdr.dll
+C:\Windows\System32\rdvvmtransport.dll
+C:\Windows\System32\SessEnv.dll
+C:\Windows\System32\termsrv.dll
+C:\Windows\System32\tsgqec.dll
+C:\Windows\System32\ieframe.dll
+C:\Windows\System32\mshtml.dll
+C:\Windows\System32\reseteng.dll
+C:\Windows\System32\ResetEngine.dll
+C:\Windows\System32\ResetEngine.exe
+C:\Windows\System32\ResetEngOnline.dll
+C:\Windows\System32\sqlsrv32.dll
+C:\Windows\System32\SysResetErr.exe
+C:\Windows\System32\systemreset.exe
+C:\Windows\System32\tapi3.dll
+C:\Windows\System32\edgehtml.dll
+C:\Windows\System32\ClipUp.exe
+C:\Windows\System32\mispace.dll
+C:\Windows\System32\smphost.dll
+C:\Windows\System32\CodeIntegrityAggregator.dll
+C:\Windows\System32\hvix64.exe
+C:\Windows\System32\iumbase.dll
+C:\Windows\System32\iumdll.dll
+C:\Windows\System32\kdhvcom.dll
+C:\Windows\System32\securekernel.exe
+C:\Windows\System32\skci.dll
+C:\Windows\System32\ucrtbase_enclave.dll
+C:\Windows\System32\vertdll.dll
+C:\Windows\System32\bcastdvruserservice.dll
+C:\Windows\System32\hvax64.exe
+C:\Windows\System32\hvloader.dll
+C:\Windows\System32\NgcIsoCtnr.dll
+C:\Windows\System32\ssdpapi.dll
+C:\Windows\System32\ssdpsrv.dll
+C:\Windows\System32\iumcrypt.dll
+C:\Windows\System32\LaunchWinApp.exe
+C:\Windows\System32\LsaIso.exe
+C:\Windows\System32\lsm.dll
+C:\Windows\System32\mprapi.dll
+C:\Windows\System32\ngctasks.dll
+C:\Windows\System32\rasman.dll
+C:\Windows\System32\rasmans.dll
+C:\Windows\System32\rastapi.dll
+C:\Windows\System32\twinui.dll
+C:\Windows\System32\winsta.dll
+C:\Windows\System32\ApplyTrustOffline.exe
+C:\Windows\System32\AppXDeploymentExtensions.desktop.dll
+C:\Windows\System32\AppXDeploymentExtensions.onecore.dll
+C:\Windows\System32\AppXDeploymentServer.dll
+C:\Windows\System32\BootMenuUX.dll
+C:\Windows\System32\edgeIso.dll
+C:\Windows\System32\iertutil.dll
+C:\Windows\System32\iprtprio.dll
+C:\Windows\System32\iprtrmgr.dll
+C:\Windows\System32\mprdim.dll
+C:\Windows\System32\msIso.dll
+C:\Windows\System32\ncsi.dll
+C:\Windows\System32\nlaapi.dll
+C:\Windows\System32\nlasvc.dll
+C:\Windows\System32\Print.PrintSupport.Source.dll
+C:\Windows\System32\Print.Workflow.Source.dll
+C:\Windows\System32\PrintWorkflowService.dll
+C:\Windows\System32\rasmontr.dll
+C:\Windows\System32\ReAgent.dll
+C:\Windows\System32\ReInfo.dll
+C:\Windows\System32\rtm.dll
+C:\Windows\System32\urlmon.dll
+C:\Windows\System32\Windows.Graphics.Printing.Workflow.dll
+C:\Windows\System32\Windows.Graphics.Printing.Workflow.Native.dll
+C:\Windows\System32\certprop.dll
+C:\Windows\System32\DeviceReactivation.dll
+C:\Windows\System32\DMAlertListener.ProxyStub.dll
+C:\Windows\System32\dmenrollengine.dll
+C:\Windows\System32\dui70.dll
+C:\Windows\System32\EditionUpgradeHelper.dll
+C:\Windows\System32\EditionUpgradeManagerObj.dll
+C:\Windows\System32\enterprisecsps.dll
+C:\Windows\System32\GdiPlus.dll
+C:\Windows\System32\LicensingDiagSpp.dll
+C:\Windows\System32\LicensingWinRT.dll
+C:\Windows\System32\SCardBi.dll
+C:\Windows\System32\SCardDlg.dll
+C:\Windows\System32\SCardSvr.dll
+C:\Windows\System32\ScDeviceEnum.dll
+C:\Windows\System32\slui.exe
+C:\Windows\System32\sppcomapi.dll
+C:\Windows\System32\sppobjs.dll
+C:\Windows\System32\sppsvc.exe
+C:\Windows\System32\sppwinob.dll
+C:\Windows\System32\Windows.Internal.Management.dll
+C:\Windows\System32\ntoskrnl.exe
+C:\Windows\System32\shell32.dll
+C:\Windows\System32\shlwapi.dll
+C:\Windows\System32\hal.dll
+C:\Windows\System32\ntdll.dll
+C:\Windows\System32\ci.dll
+C:\Windows\System32\combase.dll
+C:\Windows\System32\dwmcore.dll
+C:\Windows\System32\lsasrv.dll
+C:\Windows\System32\ncryptprov.dll
+C:\Windows\System32\offlinelsa.dll
+C:\Windows\System32\uDWM.dll
+C:\Windows\System32\wincorlib.dll
+C:\Windows\System32\winload.efi
+C:\Windows\System32\winresume.efi
+C:\Windows\System32\winresume.exe
+C:\Windows\System32\WinTypes.dll
+C:\Windows\System32\wuceffects.dll
+C:\Windows\System32\winload.exe
+C:\Windows\System32\aeinv.dll
+C:\Windows\System32\bthudtask.exe
+C:\Windows\System32\fsquirt.exe
+C:\Windows\System32\invagent.dll
+C:\Windows\System32\win32appinventorycsp.dll
+C:\Windows\System32\ShellAppRuntime.exe
+C:\Windows\System32\MusUpdateHandlers.dll
+C:\Windows\System32\SettingsEnvironment.Desktop.dll
+C:\Windows\System32\win32kfull.sys
+C:\Windows\System32\AppXDeploymentClient.dll
+C:\Windows\System32\LicenseManager.dll
+C:\Windows\System32\StateRepository.Core.dll
+C:\Windows\System32\TileDataRepository.dll
+== dongj/
+total 45
+#entries 2222489
+#slots 2223814
+#ms 185.29 build 0.00 scan 181.24
+#scan seen 1249105 counted 1249105 slices 136 hidden 0 excluded 0
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill.html
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治 (田余庆).epub
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\06-appendix.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\07-cite.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\00a-form.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\01-problem.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\03-chapters.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\04-verdict.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\02-map.md
+E:\Book\history&&eco\东晋门阀政治\_audit2\92_narrow390.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\03_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\04_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\90_thumb200.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\91_gray.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\00_full.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\01_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit2\02_slice.png
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\00-contract.md
+E:\Book\history&&eco\东晋门阀政治\_audit\92_narrow390.png
+E:\Book\history&&eco\东晋门阀政治\_audit\91_gray.png
+E:\Book\history&&eco\东晋门阀政治\_audit\01_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit\02_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit\03_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit\04_slice.png
+E:\Book\history&&eco\东晋门阀政治\_audit\90_thumb200.png
+E:\Book\history&&eco\东晋门阀政治\_audit\00_full.png
+E:\Book\history&&eco\东晋门阀政治\_audit\vn.png
+E:\Book\history&&eco\东晋门阀政治\_audit\a3.png
+E:\Book\history&&eco\东晋门阀政治\_audit\ag.png
+E:\Book\history&&eco\东晋门阀政治\_audit\v1.png
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\05-terms.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.work\metadata.json
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.work\full_text.txt
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\04-verdict.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\03-chapters.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\00-contract.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\02-map.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\06-appendix.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\05-terms.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak\01-problem.md
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.work
+E:\Book\history&&eco\东晋门阀政治\_audit2
+E:\Book\history&&eco\东晋门阀政治\_audit
+E:\Book\history&&eco\东晋门阀政治\东晋门阀政治.distill\_bak

@@ -246,6 +246,7 @@ public:
         Classify&& classify)
     {
         const std::size_t chunks = index.nameChunkCount();
+        followEpoch();
         // Zeroed for this query, every time: the buffer is this query's, not
         // something to be cleared chunk by chunk inside the pool, where a chunk
         // never reached keeps the bits of the query before it. 1.5 MB memset is
@@ -293,6 +294,8 @@ public:
         if (bitsHashOn())
             std::fprintf(stderr, "bitshash build %016llx\n",
                 static_cast<unsigned long long>(bitsHash(m_words)));
+        account();
+        enforce();
         return !cancelled.load();
     }
 
@@ -320,6 +323,7 @@ public:
         KindOf&& kindOf)
     {
         const std::size_t chunks = index.nameChunkCount();
+        followEpoch();
         // Owned per query, always zero: see build() above. m_score and
         // m_kindMask are still reused — both are read only for a bit m_words
         // says is set, and a bit is set only after its score is written, and
@@ -385,6 +389,8 @@ public:
         if (bitsHashOn())
             std::fprintf(stderr, "bitshash plain %016llx\n",
                 static_cast<unsigned long long>(bitsHash(m_words)));
+        account();
+        enforce();
         return !cancelled.load();
     }
 
@@ -424,7 +430,75 @@ public:
         return bits;
     }
 
+    // What this thread's buffers hold, in bytes (recomputed, cheap: five
+    // capacities). Counted into s_held so that the cap is a process figure,
+    // not a guess per thread.
+    std::size_t account()
+    {
+        const std::size_t here = m_words.capacity() * sizeof(std::uint64_t)
+            + m_fuzzyOnly.capacity() * sizeof(std::uint64_t) + m_score.capacity() * sizeof(std::uint8_t)
+            + m_kindMask.capacity() * sizeof(std::uint16_t) + m_preferred.capacity() * sizeof(std::uint64_t);
+        s_held.fetch_add(here - m_held, std::memory_order_relaxed);
+        m_held = here;
+        return here;
+    }
+
+    // The cap: 128 MB of these buffers for the whole process (SAMPAN_MEM_CAP_MB
+    // to move it). Over it, one epoch is bumped; each thread sees the new epoch
+    // at its next build and hands its buffers back first. One query's lag, never
+    // a wrong row: a buffer is only freed between queries, never inside one.
+    static void enforce()
+    {
+        const std::size_t held = s_held.load(std::memory_order_relaxed);
+        if (held > capBytes()) {
+            s_releaseEpoch.fetch_add(1, std::memory_order_relaxed);
+            // SAMPAN_MEM_LOG=1: say when the cap is what kept the buffers from
+            // stacking up, so that a run can be shown to have hit it.
+            static const bool log = std::getenv("SAMPAN_MEM_LOG") != nullptr;
+            if (log)
+                std::fprintf(stderr, "name bits over cap: %.1f MB held, released at next build\n",
+                    static_cast<double>(held) / (1024.0 * 1024.0));
+        }
+    }
+
+    static std::size_t heldBytes() noexcept { return s_held.load(std::memory_order_relaxed); }
+
 private:
+    static std::size_t capBytes() noexcept
+    {
+        static const std::size_t cap = [] {
+            const char* room = std::getenv("SAMPAN_MEM_CAP_MB");
+            const long mb = room ? std::strtol(room, nullptr, 10) : 0;
+            return static_cast<std::size_t>(mb > 0 ? mb : 128) << 20;
+        }();
+        return cap;
+    }
+
+    // Freed, not merely dropped: the point of the cap is that the memory goes
+    // back, which a clear() of a vector whose capacity stays does not do.
+    void release()
+    {
+        std::vector<std::uint64_t>().swap(m_words);
+        std::vector<std::uint64_t>().swap(m_fuzzyOnly);
+        std::vector<std::uint8_t>().swap(m_score);
+        std::vector<std::uint16_t>().swap(m_kindMask);
+        std::vector<std::uint64_t>().swap(m_preferred);
+        s_held.fetch_sub(m_held, std::memory_order_relaxed);
+        m_held = 0;
+        m_hasFuzzy = m_fast = m_hasPreferred = false;
+    }
+
+    // Called first by every build: a thread that is over the cap gives its own
+    // buffers back before taking new ones.
+    void followEpoch()
+    {
+        const unsigned epoch = s_releaseEpoch.load(std::memory_order_relaxed);
+        if (epoch != m_epoch) {
+            m_epoch = epoch;
+            release();
+        }
+    }
+
     // A stored name takes 3 bytes at least (FileIndex::storeName), so a bit
     // for every third byte of a chunk is one per name at most: 1.2 MB for
     // 29 MB of names. Each chunk has words of its own (a thread each).
@@ -439,6 +513,10 @@ private:
     bool m_hasFuzzy = false;
     bool m_fast = false; // m_score holds buildPlain's scores
     bool m_hasPreferred = false;
+    std::size_t m_held = 0; // bytes this thread's five buffers hold, as last accounted
+    unsigned m_epoch = 0; // the release epoch this thread last obeyed
+    static inline std::atomic<std::size_t> s_held {0};
+    static inline std::atomic<unsigned> s_releaseEpoch {0};
     std::vector<std::uint64_t> m_words;
     std::vector<std::uint64_t> m_fuzzyOnly;
     std::vector<std::uint8_t> m_score; // with buildPlain: a byte per bit position (scores, kSlowName)
