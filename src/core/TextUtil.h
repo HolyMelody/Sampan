@@ -42,13 +42,6 @@ std::size_t findFolded(std::string_view haystack, std::string_view folded, std::
 inline constexpr std::size_t kReadPastEnd = 16;
 std::size_t findFoldedPadded(std::string_view haystack, std::string_view folded) noexcept;
 
-// Every position of `folded` in `haystack`, in order, in one pass over the
-// bytes: the same candidates findFoldedPadded looks at, handed out as they are
-// found. For a pass over a whole name chunk rather than one name at a time,
-// where the per-call setup would be paid once per name. Reads up to
-// kReadPastEnd bytes beyond the haystack, as findFoldedPadded does.
-void collectFoldedHits(std::string_view haystack, std::string_view folded, std::vector<std::uint32_t>& out);
-
 // True when `pos` starts a "word": after a separator, at a camelCase hump,
 // or at a letter/digit transition.
 bool isWordStart(std::string_view s, std::size_t pos) noexcept;

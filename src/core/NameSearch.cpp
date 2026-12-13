@@ -71,19 +71,6 @@ bool tallyMaskOn()
     return on;
 }
 
-// SAMPAN_NAME_SCAN=region: scan a whole chunk of names once and map every hit
-// back to the name it falls in. Off by default: measured on the 2.2M-name index
-// it was slower (build 37.9 against 27.6 for a, 18.4 against 13.8 for png) and
-// it lost matches at the edges, so the per-name pass stays the one that runs.
-bool nameScanRegionOn()
-{
-    static const bool region = [] {
-        const char* value = std::getenv("SAMPAN_NAME_SCAN");
-        return value != nullptr && std::string_view(value) == "region";
-    }();
-    return region;
-}
-
 // Ranking signals that do not depend on the query.
 int staticBonus(const EntryScan& e) noexcept
 {
@@ -349,13 +336,9 @@ public:
         if (m_hasPreferred)
             m_preferred.resize(chunks * kWordsPerChunk);
         std::atomic<bool> cancelled {false};
-        // Two ways over the names, one pass either way: per name (a folded
-        // search each, the setup paid once per name) or per chunk (one scan of
-        // the whole run of names, each hit mapped back to the name it falls
-        // in). SAMPAN_NAME_SCAN=name keeps the first, for an A/B.
-        const bool scanRegion = nameScanRegionOn() && !term.empty();
-        // Thread-local: one chunk's hits at a time, reused.
-        thread_local std::vector<std::uint32_t> hits;
+        // One way over the names: per name, a folded search each, the setup
+        // paid once per name. (A per-chunk scan of the whole run of names was
+        // measured slower and lost matches at the edges; it is gone.)
         // SAMPAN_AUDIT=1: count what this pass saw and set, so that repeating a
         // query over one snapshot can be shown to give the same numbers.
         static const bool audit = std::getenv("SAMPAN_AUDIT") != nullptr;
@@ -371,79 +354,6 @@ public:
             // says is set, and a bit is set only after both are written.
             if (m_hasPreferred)
                 std::fill_n(m_preferred.data() + chunk * kWordsPerChunk, kWordsPerChunk, 0);
-            if (scanRegion) {
-                hits.clear();
-                text::collectFoldedHits(index.nameChunk(chunk), term, hits);
-                // One word per name: where it starts, and whether it has Chinese
-                // characters. The names the scan found nothing in are then two
-                // integer compares, not a header read and a folded search.
-                const std::vector<std::uint32_t>& starts = index.nameStarts(chunk);
-                const auto chunkBase = static_cast<std::uint32_t>(chunk << FileIndex::kNameChunkBits);
-                const std::uint32_t termLength = static_cast<std::uint32_t>(term.size());
-                std::size_t next = 0;
-                for (const std::uint32_t start : starts) {
-                    const std::uint32_t offset = start & 0x7FFFFFFFu;
-                    const std::uint32_t absolute = chunkBase + offset;
-                    const std::size_t extLength = index.nameExtLength(absolute);
-                    std::string_view name {};
-                    std::uint8_t score = kNoScore;
-                    if (start & 0x80000000u) {
-                        // A name with Chinese characters is matched by the matcher
-                        // whatever its bytes hold (pinyin and initials readings).
-                        name = index.nameAt(absolute);
-                        if (matcher.classifyName(name, extLength, true) != NameMatcher::NameCandidate::None)
-                            score = kSlowName;
-                    } else {
-                        while (next < hits.size() && hits[next] < offset)
-                            ++next;
-                        if (next == hits.size())
-                            continue; // nothing left to find in this chunk's names
-                        // The hits that start inside this name and end inside it.
-                        name = index.nameAt(absolute);
-                        const std::uint32_t end = offset + static_cast<std::uint32_t>(name.size());
-                        const std::size_t first = next;
-                        std::size_t last = next;
-                        while (last < hits.size() && hits[last] + termLength <= end)
-                            ++last;
-                        next = last;
-                        if (first == last)
-                            continue;
-                        // plainNameScore()'s literal branch, off the positions the
-                        // scan already found instead of searching the name again.
-                        score = 4; // inside a word
-                        if (hits[first] == offset) {
-                            score = 30; // the name starts with it
-                        } else {
-                            for (std::size_t k = first; k < last && k < first + 4; ++k) {
-                                if (text::isWordStart(name, hits[k] - offset)) {
-                                    score = 18;
-                                    break;
-                                }
-                            }
-                        }
-                        const std::size_t stem
-                            = extLength > 0 && name.size() > extLength + 1 ? name.size() - extLength - 1 : name.size();
-                        if (text::equalsFolded(name, term))
-                            score = static_cast<std::uint8_t>(score + 60);
-                        else if (stem < name.size() && text::equalsFolded(name.substr(0, stem), term))
-                            score = static_cast<std::uint8_t>(score + 45);
-                        score = static_cast<std::uint8_t>(
-                            score + 25 * std::min(term.size(), name.size()) / name.size());
-                        if (score > kScoreMost)
-                            score = kScoreMost;
-                    }
-                    if (score == kNoScore)
-                        continue;
-                    const std::size_t bit = bitOf(absolute);
-                    m_score[bit] = score;
-                    m_words[bit >> 6] |= std::uint64_t {1} << (bit & 63);
-                    if (trackKinds)
-                        m_kindMask[bit] = kindOf(name, extLength);
-                    if (m_hasPreferred && extLength > 0 && preferred.has(name.substr(name.size() - extLength)))
-                        m_preferred[bit >> 6] |= std::uint64_t {1} << (bit & 63);
-                }
-                return;
-            }
             index.forEachName(chunk, [&](std::uint32_t offset, std::string_view name) {
                 if (audit)
                     namesHere.fetch_add(1, std::memory_order_relaxed);
