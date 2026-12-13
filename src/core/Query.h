@@ -326,6 +326,13 @@ private:
     int m_quick = -1;
     bool m_quickDecides = false;
     std::uint64_t m_folderTerms = 0; // m_positive's that may be in a folder's name instead, one bit each
+    // Indices of m_positive a matching name must spell out itself (m_nameAll),
+    // and — when every term is a plain literal and no extension is asked for —
+    // all of them, at least one of which has to be in the name (m_nameAny).
+    // classifyName() tests these first: a name that fails is no match, for one
+    // or two substring tests instead of the scoring pass.
+    std::vector<int> m_nameAll;
+    std::vector<int> m_nameAny;
     std::vector<QueryTerm> m_negative;
     std::vector<std::string> m_extensions;
     std::vector<std::string> m_excluded; // ParsedQuery::excludedExtensions

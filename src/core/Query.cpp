@@ -1155,6 +1155,34 @@ NameMatcher::NameMatcher(const ParsedQuery& query, bool autoFuzzy)
         }
     }
     m_quickDecides = m_quick >= 0 && m_positive.size() == 1 && m_negative.empty() && m_extensions.empty();
+
+    // Two cheap tests that rule names out before the scoring pass. Both are
+    // only about terms a name must spell out itself: plain literals, no
+    // wildcard, no fuzzy, no pinyin reading, no initials-only route.
+    //  - m_nameAll: terms that are nowhere else. A name missing one is out.
+    //  - m_nameAny: when every term is a plain literal and no extension is
+    //    asked for, a match needs at least one of them in the name (the rest
+    //    may be in its folders).
+    const auto plainLiteral = [](const Positive& p) {
+        const QueryTerm& t = p.term;
+        return !t.text.empty() && !t.wildcard && !t.regex && !p.explicitFuzzy && !p.autoFuzzy && !p.pinyin.valid();
+    };
+    if (m_positive.size() > 1) {
+        bool allPlain = m_extensions.empty();
+        for (std::size_t i = 0; i < m_positive.size(); ++i) {
+            const Positive& p = m_positive[i];
+            if (!plainLiteral(p)) {
+                allPlain = false;
+                continue;
+            }
+            if (i < 64 && (m_folderTerms >> i & 1))
+                continue;
+            m_nameAll.push_back(static_cast<int>(i));
+        }
+        if (allPlain)
+            for (std::size_t i = 0; i < m_positive.size(); ++i)
+                m_nameAny.push_back(static_cast<int>(i));
+    }
 }
 
 namespace {
@@ -1635,6 +1663,30 @@ NameMatcher::NameCandidate NameMatcher::classifyName(std::string_view name, std:
                     return NameCandidate::FuzzyOnly;
             }
         }
+    }
+    // A name that does not spell out a term that is nowhere else is no match,
+    // and with every term a plain literal it needs at least one of them: a few
+    // substring tests instead of the whole scoring pass. Index names are
+    // padded, so the SIMD search applies; a program name may match by initials
+    // instead.
+    const auto spellsOut = [&](const int i) {
+        const Positive& p = m_positive[static_cast<std::size_t>(i)];
+        return text::findFoldedPadded(name, p.term.text) != text::npos
+            || (p.initials && programInitials(name, fileExtLength, p.term.text));
+    };
+    for (const int i : m_nameAll)
+        if (!spellsOut(i))
+            return NameCandidate::None;
+    if (!m_nameAny.empty()) {
+        bool any = false;
+        for (const int i : m_nameAny) {
+            if (spellsOut(i)) {
+                any = true;
+                break;
+            }
+        }
+        if (!any)
+            return NameCandidate::None;
     }
     // What depends on the entry, at its most lenient: a file, in folders
     // that hold every term. Exclusions by folder rule nothing out here (they
