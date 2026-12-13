@@ -968,7 +968,9 @@ void LiteApp::updateStatus()
         text = QStringLiteral("正在读取索引…");
         break;
     case IndexService::State::Building:
-        text = QStringLiteral("正在建立索引 · %1 项").arg(m_index->itemCount());
+        // 落后要说出来：一轮重建里新建和改名的文件还没进索引，搜不到不是
+        // "没有这个文件"。空列表此刻显示的也正是这一行（见下面的 hint）。
+        text = QStringLiteral("正在建立索引 · %1 项 · 刚新建或改名的文件要等扫到").arg(m_index->itemCount());
         break;
     case IndexService::State::Ready:
         text = QStringLiteral("索引就绪 · %1 项").arg(m_index->itemCount());
