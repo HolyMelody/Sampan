@@ -35,6 +35,11 @@ public:
     // At rest: 0 最近修改 / 1 最近打开.
     int startList() const;
     void setStartList(int which);
+    // The query the user last searched with words: what 最近搜索 brings back.
+    // Text only — the rows are never stored, they are searched again, so the
+    // list can never show a file that has since been deleted or renamed.
+    QString lastQuery() const;
+    void setLastQuery(const QString& text);
     // Opened paths, newest first: what 最近打开 lists, and what the engine
     // resolves through RecentOnDisk.
     QStringList history() const;

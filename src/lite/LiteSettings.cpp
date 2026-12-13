@@ -103,6 +103,17 @@ void LiteSettings::setStartList(int which)
     m_settings.setValue(QStringLiteral("Window/StartList"), std::clamp(which, 0, 1));
 }
 
+QString LiteSettings::lastQuery() const
+{
+    // Only the words: a leading blank or a stray newline is not what was meant.
+    return m_settings.value(QStringLiteral("Window/LastQuery")).toString().trimmed();
+}
+
+void LiteSettings::setLastQuery(const QString& text)
+{
+    m_settings.setValue(QStringLiteral("Window/LastQuery"), text.trimmed());
+}
+
 QStringList LiteSettings::history() const
 {
     QStringList paths = m_settings.value(QStringLiteral("Window/History")).toStringList();

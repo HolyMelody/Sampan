@@ -146,6 +146,9 @@ private:
     int m_sortMode = 0;       // index into kSortModes (LiteApp.cpp)
     int m_scopeTab = 0;       // 0 全部 / 1 文件 / 2 内容 (Window/Scope)
     bool m_startOpened = false; // at rest: 最近打开 (yes) or 最近修改 (no)
+    // The last query that had words in it (Window/LastQuery): the box's third
+    // resting chip, 最近搜索. Depends on nothing else — no rows are kept.
+    QString m_lastQuery;
     quint64 m_requestId = 0;
     bool m_contentBatches = false; // content rows of the current request arrived
     bool m_indexWasReady = false; // the loading→ready edge was already answered

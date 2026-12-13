@@ -314,6 +314,13 @@ bool LiteApp::start()
         // three orders that fit, the fourth chip being 更多 (the window opens
         // its menu itself and never reports that one).
         if (!m_contentMode && m_window->query().trimmed().isEmpty()) {
+            // 2 is 最近搜索: the words go back into the box and are searched
+            // again — the rows are never replayed, so nothing here can be stale.
+            if (choice == 2) {
+                if (!m_lastQuery.isEmpty())
+                    m_window->setQuery(m_lastQuery);
+                return;
+            }
             m_startOpened = choice == 1;
             m_settings.setStartList(m_startOpened ? 1 : 0);
             refreshFooter();
@@ -339,6 +346,24 @@ bool LiteApp::start()
     };
     m_window->onTerminal = [this] { openTerminal(); };
     m_window->onDelete = [this] { deleteSelected(); };
+    // 最近搜索 is settled when the box goes away: whatever words are in it then
+    // are "the last search" — prefixes and all, because that is what the user
+    // was looking at. Per-keystroke recording would only ever keep a prefix.
+    m_window->onHidden = [this] {
+        if (!m_window)
+            return;
+        const QString q = m_window->query().trimmed();
+        if (q.isEmpty())
+            return;
+        // '?' is the help page, not a search; a word that starts with it can
+        // never be a file name anyway.
+        if (q.startsWith(QLatin1Char('?')) || q.startsWith(QChar(0xFF1F)))
+            return;
+        if (q == m_lastQuery)
+            return;
+        m_lastQuery = q;
+        m_settings.setLastQuery(q);
+    };
     m_window->onQuit = [] { QCoreApplication::quit(); };
     // No cancel on hide: a content scan takes minutes, and hiding the box must
     // not kill it — the rows are there when the box comes back.
@@ -364,6 +389,7 @@ bool LiteApp::start()
             m_history->record(legacy.at(i), QString(), now - i);
     }
     applySort();
+    m_lastQuery = m_settings.lastQuery(); // 最近搜索: the words, never the rows
     m_window->setScopeTab(m_scopeTab, false);
     refreshFooter();
     updateStatus();
@@ -540,8 +566,12 @@ void LiteApp::refreshFooter()
         return;
     const bool typed = !m_window->query().trimmed().isEmpty();
     if (!typed && !m_contentMode) {
-        m_window->setFooterChoices({QStringLiteral("最近修改"), QStringLiteral("最近打开")},
-            m_startOpened ? 1 : 0, {}, -1);
+        // Three resting lists: what was written last, what was opened last,
+        // and the last query that had words in it (only when there was one).
+        QStringList labels{QStringLiteral("最近修改"), QStringLiteral("最近打开")};
+        if (!m_lastQuery.isEmpty())
+            labels << QStringLiteral("最近搜索");
+        m_window->setFooterChoices(labels, m_startOpened ? 1 : 0, {}, -1);
         return;
     }
     QStringList labels;
