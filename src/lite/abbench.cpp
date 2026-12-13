@@ -126,6 +126,10 @@ int main(int argc, char** argv)
     // The snapshot is the whole world for this process: no watch on the disks,
     // so no change is applied to it between two queries of one run (§4.5).
     options.followChanges = false;
+    // And no volume is read at startup to look for links (GitHub #460): that
+    // walk runs whatever rescanOnStartup says, and it adds every file created
+    // since the snapshot — the `total` would move under the gate.
+    options.snapshotOnly = true;
     // And no folder is walked again on a timer: the index is what the snapshot
     // held at load (a decade, not 0 — 0 reads as "due now" and walks at once).
     options.folderVerifyEvery = std::chrono::hours(24 * 3650);
@@ -164,6 +168,9 @@ int main(int argc, char** argv)
     sink.setEncoding(QStringConverter::Utf8);
 
     const QStringList queries = readQueries(queriesFile);
+    const auto loadedIndex = index.index();
+    std::size_t baseSlots = loadedIndex ? loadedIndex->slotCount() : 0;
+    const bool dumpNew = std::getenv("SAMPAN_DUMP_NEW") != nullptr;
     for (const QString& query : queries) {
         Answer best;
         for (int run = 0; run < runs; ++run) {
@@ -196,6 +203,22 @@ int main(int argc, char** argv)
         // watcher behind it grows while the gate runs, and then a `total` is
         // not comparable with the run before (4.5).
         sink << "#entries " << index.itemCount() << '\n';
+        // The slots the index has handed out, deleted ones included: what grew
+        // is either a new entry (slots up) or one deleted entry brought back
+        // (slots flat). `SAMPAN_DUMP_NEW=1` names the new ones (4.5).
+        {
+            const auto current = index.index();
+            const std::size_t slotsNow = current ? current->slotCount() : 0;
+            sink << "#slots " << slotsNow << '\n';
+            if (current && dumpNew && slotsNow > baseSlots) {
+                for (std::size_t id = baseSlots; id < slotsNow; ++id) {
+                    const EntryScan& e = current->scan(static_cast<EntryId>(id));
+                    std::fprintf(stderr, "new entry %zu: %s%s\n", id, e.isDir() ? "[dir] " : "",
+                        std::string(current->name(e)).c_str());
+                }
+                baseSlots = slotsNow;
+            }
+        }
         sink << "#ms " << QString::number(best.ms, 'f', 2)
              << " build " << QString::number(ws::g_lastBuildMs.load(), 'f', 2)
              << " scan " << QString::number(ws::g_lastScanMs.load(), 'f', 2) << '\n';

@@ -181,6 +181,13 @@ public:
         // the search gate needs, since a `total` over a growing index cannot be
         // compared with the run before (§4.5).
         bool followChanges = true;
+        // The loaded snapshot is the whole world: nothing is walked to look
+        // for links (GitHub #460), and rules edited since it was written are
+        // not applied by re-reading the disks. The search gate needs it — a
+        // walk adds every file created since the snapshot and `total` moves
+        // under the run (§4.5). Off in the product: both are how the index
+        // catches up with the disks.
+        bool snapshotOnly = false;
         int rescanDelayMs = 15000;
         // How many folders a walk reads at once. 0: one per processor (2 to 8),
         // which is what a machine rebuilding its index at once can take; a box

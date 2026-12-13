@@ -1872,7 +1872,7 @@ void IndexService::run(std::stop_token stop, Pass pass)
             std::lock_guard lock(m_journalMutex);
             m_volumes = volumes;
             m_journals = journals;
-            if (snapshotRules && !(*snapshotRules == crawler->rules()) && !m_rulesBefore)
+            if (snapshotRules && !(*snapshotRules == crawler->rules()) && !m_rulesBefore && !m_options.snapshotOnly)
                 m_rulesBefore = *snapshotRules; // the rules were edited while we were not running
             m_scopedVolumes = scopeFile ? std::move(scopeFile->scoped) : std::vector<std::wstring> {};
             // Chosen by older rules: walked until the disks are read again (GitHub #460).
@@ -1915,6 +1915,10 @@ void IndexService::run(std::stop_token stop, Pass pass)
             scope = this->scope();
         }
     }
+    // The gate's snapshot is the whole world: no volume is read to look for
+    // links, so nothing created since it was written comes in under it (§4.5).
+    if (m_options.snapshotOnly)
+        linksOwed = false;
 
     // With no way to the journals yet, the index service may be on its way
     // (Options::accessWaitMs): waited for, so that no volume loses its place.
