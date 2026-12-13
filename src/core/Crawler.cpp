@@ -5,10 +5,16 @@
 #include "Win32Util.h"
 #include "Wtf8.h"
 
+#include <QFile>
+#include <QStringConverter>
+#include <QTextStream>
+
 #include <windows.h>
 #include <winioctl.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
@@ -17,6 +23,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_set>
+#include <unordered_map>
 #include <utility>
 
 namespace ws {
@@ -770,6 +777,19 @@ private:
 
     std::vector<Child> m_children;
     bool m_exactCase = false;
+
+public:
+    std::size_t size() const noexcept { return m_children.size(); }
+
+    // For the diagnostic trace only: one name the index has, to compare spellings.
+    std::string_view firstLeftName() const
+    {
+        for (const Child& c : m_children) {
+            if (c.id != kNoEntry)
+                return c.name;
+        }
+        return {};
+    }
 };
 
 // Takes items out of the index, or only notes them in `deferred` (see sync()).
@@ -795,6 +815,81 @@ void removeChildren(FileIndex& index, EntryId dir, const Remover& remove)
         remove(c);
 }
 
+// 诊断（SAMPAN_TRACE_RECONCILE=<文件路径>）：走盘时每个目录处理完记一行，三种现场：
+//   NEW     这个目录的子链是空的（整卷缺内容，补进去是对的）
+//   MISS    子链非空、却一条都没匹配上（名字对不上，会把整目录重插一遍）
+//   REPEAT  同一个目录节点在一次走盘里被列举了第二次（重插的直接来源）
+// 默认关闭，平时只多一次环境变量读取，不碰枚举、不碰索引。
+void reconcileTrace(FileIndex& index, const Crawler::Root& dir, const DirListing& listing, const ChildMap& existing,
+    std::size_t added)
+{
+    static const QString file = qEnvironmentVariable("SAMPAN_TRACE_RECONCILE");
+    if (file.isEmpty() || dir.path.empty())
+        return;
+    static std::array<std::atomic<int>, 27> lines {}; // per drive, so one volume cannot crowd out another
+    static std::mutex mutex;
+    static std::unordered_map<EntryId, int> calls;
+    int seen = 0;
+    {
+        std::lock_guard lock(mutex);
+        seen = ++calls[dir.id];
+    }
+    const wchar_t drive = dir.path[0];
+    const std::size_t slot = (drive >= L'A' && drive <= L'Z') ? static_cast<std::size_t>(drive - L'A') : 26;
+    const char* kind = nullptr;
+    if (seen == 2)
+        kind = "REPEAT";
+    else if (added == listing.items.size() && added > 0 && existing.size() > 0)
+        kind = "MISS";
+    else if (added > 0 && existing.size() == 0)
+        kind = "NEW";
+    if (kind == nullptr || lines[slot].fetch_add(1) >= 120)
+        return;
+    std::lock_guard lock(mutex);
+    QFile out(file);
+    if (!out.open(QIODevice::Append | QIODevice::Text))
+        return;
+    QTextStream stream(&out);
+    stream.setEncoding(QStringConverter::Utf8);
+    stream << kind << '\t' << QString::fromStdWString(dir.path) << '\t' << dir.id << '\t' << listing.items.size()
+           << '\t' << existing.size() << '\t' << added;
+    if (std::strcmp(kind, "MISS") == 0 || std::strcmp(kind, "REPEAT") == 0) {
+        // 这个 id 在索引里到底是谁：自己的名字、父节点的名字——对不上路径就是 id 错位。
+        const std::string_view self = index.name(dir.id);
+        const EntryId parent = index.parent(dir.id);
+        const std::string_view parentName = parent != kNoEntry && parent < index.slotCount() ? index.name(parent) : std::string_view();
+        stream << '\t' << QString::fromUtf8(self.data(), int(self.size())) << '\t' << parent
+               << '\t' << QString::fromUtf8(parentName.data(), int(parentName.size()));
+    }
+    if (std::strcmp(kind, "MISS") == 0) {
+        const std::string_view wanted = listing.items.empty() ? std::string_view() : listing.name(listing.items.front());
+        stream << '\t' << QString::fromUtf8(wanted.data(), int(wanted.size()))
+               << '\t' << QString::fromUtf8(existing.firstLeftName().data(), int(existing.firstLeftName().size()));
+    }
+    stream << '\n';
+}
+
+// 诊断（SAMPAN_TRACE_RECONCILE=<文件路径>）：目录条目带了文件大小，就说明 isDir 判错了一次，
+// 而子链与 size 共用同一个字段——一次误判就能把整条子链写成数字。默认关闭。
+void traceDirSize(const std::wstring& dirPath, std::string_view name, std::uint32_t size, std::uint8_t flags)
+{
+    static const QString file = qEnvironmentVariable("SAMPAN_TRACE_RECONCILE");
+    if (file.isEmpty())
+        return;
+    static std::atomic<int> written {0};
+    if (written.fetch_add(1) >= 60)
+        return;
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    QFile out(file);
+    if (!out.open(QIODevice::Append | QIODevice::Text))
+        return;
+    QTextStream stream(&out);
+    stream.setEncoding(QStringConverter::Utf8);
+    stream << "DIRSIZE\t" << QString::fromStdWString(dirPath) << '\t'
+           << QString::fromUtf8(name.data(), int(name.size())) << '\t' << size << '\t' << int(flags) << '\n';
+}
+
 // Applies one directory listing to the index. Caller holds the write lock.
 void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& listing, ChildMap& existing,
     std::vector<EntryId>& matched, std::vector<Crawler::Root>& subdirs, const Remover& remove,
@@ -806,6 +901,7 @@ void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& lis
 
     // Each name's own entry first, then what a name has become.
     matched.assign(listing.items.size(), kNoEntry);
+    std::size_t addedCount = 0; // new nodes made for this listing (the trace below)
     for (std::size_t i = 0; i < listing.items.size(); ++i) {
         const auto& item = listing.items[i];
         matched[i] = existing.takeSame(listing.name(item), item.flags & EntryFlag::Directory);
@@ -838,11 +934,15 @@ void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& lis
                 || (item.modified != 0 && oldModified != item.modified)
                 || (item.size != kUnknownSize && (oldSize == kUnknownSize || oldSize != item.size));
         }
-        if (!existed)
+        if (!existed) {
+            ++addedCount;
             id = item.stored != DirListing::kNotStored ? index.addStored(dir.id, item.stored, item.flags)
                                                        : index.add(dir.id, name, item.flags);
+        }
         index.setModified(id, item.modified);
         index.setCreated(id, item.created);
+        if (isDir && item.size != kUnknownSize)
+            traceDirSize(dir.path, name, static_cast<std::uint32_t>(item.size), item.flags);
         if (!isDir && item.size != kUnknownSize)
             index.setSize(id, item.size); // not known here (an old service): what the index has stays
         if (!isDir) {
@@ -862,6 +962,7 @@ void reconcile(FileIndex& index, const Crawler::Root& dir, const DirListing& lis
         }
     }
     existing.forEachLeft(remove); // gone from disk
+    reconcileTrace(index, dir, listing, existing, addedCount);
 }
 
 } // namespace
