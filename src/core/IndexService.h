@@ -636,6 +636,11 @@ private:
     // What m_watcher was last asked to watch (ensureWatcher), like it.
     std::vector<std::wstring> m_watchRoots;
     std::vector<ChangeWatcher::Fallback> m_watchInstead;
+    // What it actually watches now (B7: a volume that could not be opened is
+    // silently replaced by its folders, or by nothing at all — this is the only
+    // place the difference between "asked" and "watching" is kept).
+    mutable std::mutex m_watchedMutex;
+    std::vector<std::wstring> m_watched;
     std::jthread m_worker;
     std::jthread m_mover; // moveTo
     std::mutex m_prewarmMutex;

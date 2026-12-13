@@ -3648,6 +3648,12 @@ void IndexService::ensureWatcher()
     }
 
     const std::vector<std::wstring> watched = watcher ? watcher->roots() : std::vector<std::wstring> {};
+    {
+        // B7: the volumes really watched are the only honest answer to "is this
+        // disk being followed". Kept so it can be reported, not just used here.
+        std::lock_guard lock(m_watchedMutex);
+        m_watched = watched;
+    }
     // If a target volume root could not be opened and fell back to watching
     // the link path itself, treat its events as direct alias events instead of
     // translating from target.
