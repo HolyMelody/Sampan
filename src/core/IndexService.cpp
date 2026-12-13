@@ -2219,6 +2219,12 @@ void IndexService::run(std::stop_token stop, Pass pass)
         owed = !m_verifyOwed.empty() || !m_removedExtra.empty();
     }
     const bool reads = !toSync.empty() || !folderWalks.empty() || owed || scope->supplemental();
+    // Watch before reading. A file written while the walk runs is then seen:
+    // the walk may already have passed its folder, and what no walk sees, no
+    // watch tells of afterwards (it reports what changes from when it starts).
+    // What it reports meanwhile is kept for after the walk (m_journaling).
+    if (reads)
+        ensureWatcher();
     if (reads && !syncWithDisk(stop, toSync, std::move(folderWalks)))
         return; // stopped
     // A first build with nothing to read (no disk checked, no chosen folder
