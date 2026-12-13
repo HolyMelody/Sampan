@@ -21,6 +21,16 @@
 
 namespace ws {
 
+// Number of entries to copy from a snapshot chunk. A malformed block can
+// describe an extra chunk whose first slot is at or past `count`; clamp it
+// to zero before subtracting so an unsigned underflow cannot enlarge memcpy.
+constexpr std::size_t snapshotChunkEntries(std::size_t count, std::size_t chunk,
+    std::size_t chunkBits = 16) noexcept
+{
+    const std::size_t first = chunk << chunkBits;
+    return first >= count ? 0 : std::min(std::size_t {1} << chunkBits, count - first);
+}
+
 using EntryId = std::uint32_t;
 inline constexpr EntryId kNoEntry = 0xFFFF'FFFFu;
 

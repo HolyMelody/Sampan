@@ -1,60 +1,100 @@
-# The search gate, on one fixed snapshot.
-#
-#   .\tests\gate.ps1                 # check the search against the golden
-#   .\tests\gate.ps1 -Update         # re-record the golden (only when results are meant to change)
-#   .\tests\gate.ps1 -Runs 5 -Limit 200
-#
-# Why a fixed snapshot: `total` is a count over the index, and the index grows
-# while the box is used. Run against the live index and every second run fails
-# on paths that were added in between (measured: 48 lines). So the gate runs
-# `wsab` on a copy of `index.bin` + `scope.json` that is never written to, and
-# `wsab` loads it with `Options::snapshotOnly` so nothing walks the disks and
-# adds what was created since the copy (see 4.5 of docs/专题/本地文件搜索.md).
-#
-# The snapshot lives outside the repo (105 MB): D:\Wu\frozen-index by default.
-# Make one from a dev index with the program stopped:
-#   robocopy D:\Wu\Sampan-dev-data\index D:\Wu\frozen-index /E
+# Search regression gate against a fixed, read-only snapshot.
+# The semantic golden records each query's total, returned-row count, ordered
+# result digest, and case-sensitive path-set digest. Timings and scan diagnostics
+# are written to a separate per-run performance log and never affect PASS.
+# Re-recording is intentionally manual: compare the complete diff and an
+# independent result-count source before editing gate-golden.txt.
 param(
     [string]$Index = 'D:\Wu\frozen-index',
     [string]$Golden = (Join-Path $PSScriptRoot 'gate-golden.txt'),
+    [string]$PerfGolden = (Join-Path $PSScriptRoot 'gate-perf-golden.txt'),
     [string]$Queries = (Join-Path $PSScriptRoot 'gate-queries.txt'),
+    [string]$LogDirectory = 'D:\Wu\accept\B',
     [int]$Limit = 200,
-    [int]$Runs = 3,
-    [switch]$Update
+    [int]$Runs = 3
 )
 
 $ErrorActionPreference = 'Stop'
-
 $wsab = Join-Path $PSScriptRoot '..\build\release\wsab.exe'
-if (-not (Test-Path -LiteralPath $wsab)) {
-    throw "no wsab.exe at $wsab — build it first: cmake --build build\release --target wsab"
-}
-if (-not (Test-Path -LiteralPath (Join-Path $Index 'index.bin'))) {
-    throw "no index.bin in $Index — the gate needs a frozen snapshot (see the comment at the top of this file)"
-}
-# Qt's DLLs, so wsab starts from a plain shell.
+if (-not (Test-Path -LiteralPath $wsab)) { throw "no wsab.exe at $wsab — build it first" }
+if (-not (Test-Path -LiteralPath (Join-Path $Index 'index.bin'))) { throw "no index.bin in $Index" }
+if (-not (Test-Path -LiteralPath $Golden)) { throw "no semantic golden at $Golden" }
 $env:PATH = "C:\Windows\System32;C:\Windows;D:\Qt\6.10.3\msvc2022_64\bin;$env:PATH"
+New-Item -ItemType Directory -Path $LogDirectory -Force | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+$raw = Join-Path $LogDirectory "gate-$stamp-results.txt"
+$perf = Join-Path $LogDirectory "gate-$stamp-perf.log"
+$runlog = Join-Path $LogDirectory "gate-$stamp-run.log"
 
-$out = Join-Path ([System.IO.Path]::GetTempPath()) 'sampan-gate.txt'
-$arguments = @($Index, $Queries, $out, $Limit, $Runs)
-if (-not $Update) {
-    $arguments += @('--check', $Golden, '--strict-total')
-}
-
-& $wsab @arguments
+& $wsab $Index $Queries $raw $Limit $Runs 2>&1 | Out-File -LiteralPath $runlog -Encoding utf8
 $code = $LASTEXITCODE
+if ($code -ne 0) { throw "wsab failed ($code); see $runlog" }
+if (-not (Test-Path -LiteralPath $raw)) { throw "wsab did not write results; see $runlog" }
 
-if ($Update) {
-    if ($code -ne 0) { throw "wsab failed ($code): the golden was not written" }
-    Copy-Item -LiteralPath $out -Destination $Golden -Force
-    Write-Host "golden written: $Golden (limit $Limit, $Runs runs, snapshot $Index)"
-    exit 0
+$lines = [System.IO.File]::ReadAllLines($raw, [System.Text.Encoding]::UTF8)
+$semantic = New-Object 'System.Collections.Generic.List[string]'
+$performance = New-Object 'System.Collections.Generic.List[string]'
+$semantic.Add('# Sampan semantic golden v2')
+$semantic.Add("# limit=$Limit; stores ordered-result and case-sensitive hit-set SHA-256 digests; duplicate rows retained")
+$performance.Add("# Run $stamp; machine-local measurements, informational only")
+$query = $null
+$total = $null
+$paths = New-Object 'System.Collections.Generic.List[string]'
+$finishQuery = {
+    if ($null -eq $query) { return }
+    if ($null -eq $total) { throw "missing total for query [$query]" }
+    $ordered = $paths.ToArray()
+    $set = $ordered.Clone()
+    [Array]::Sort($set, [System.StringComparer]::Ordinal)
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $orderedDigest = ([BitConverter]::ToString($sha.ComputeHash($encoding.GetBytes([string]::Join("`n", $ordered))))).Replace('-', '').ToLowerInvariant()
+        $setDigest = ([BitConverter]::ToString($sha.ComputeHash($encoding.GetBytes([string]::Join("`n", $set))))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+    $semantic.Add("== $query")
+    $semantic.Add("total $total")
+    $semantic.Add("returned $($ordered.Length)")
+    $semantic.Add("paths-ordered-sha256 $orderedDigest")
+    $semantic.Add("paths-set-sha256 $setDigest")
 }
+foreach ($line in $lines) {
+    if ($line.StartsWith('== ')) {
+        & $finishQuery
+        $query = $line.Substring(3)
+        $total = $null
+        $paths.Clear()
+        $performance.Add($line)
+        continue
+    }
+    if ($line -match '^total (\d+)$') { $total = $Matches[1]; continue }
+    if ($line.StartsWith('#')) { $performance.Add($line); continue }
+    if (-not [string]::IsNullOrEmpty($line)) { $paths.Add($line) }
+}
+& $finishQuery
 
-# The times are not part of the pass: they move with the machine. Printed so a
-# slow run is seen even when the paths match.
-Select-String -Path $out -Pattern '^== |^#ms ' | ForEach-Object {
-    if ($_.Line -like '== *') { Write-Host $_.Line } else { Write-Host "   $($_.Line)" }
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($perf, ($performance -join "`r`n") + "`r`n", $utf8)
+$actualText = ($semantic -join "`r`n") + "`r`n"
+$expectedText = [System.IO.File]::ReadAllText($Golden, [System.Text.Encoding]::UTF8) -replace "`r?`n", "`r`n"
+$expectedLines = $expectedText.TrimEnd("`r`n").Split(@("`r`n"), [System.StringSplitOptions]::None)
+$actualLines = $actualText.TrimEnd("`r`n").Split(@("`r`n"), [System.StringSplitOptions]::None)
+$diff = New-Object 'System.Collections.Generic.List[string]'
+$common = [Math]::Min($expectedLines.Length, $actualLines.Length)
+for ($i = 0; $i -lt $common; $i++) {
+    if ($expectedLines[$i] -cne $actualLines[$i]) { $diff.Add("line $($i + 1): expected=[$($expectedLines[$i])] actual=[$($actualLines[$i])]") }
 }
-if ($code -eq 0) { Write-Host "GATE PASSED" } else { Write-Host "GATE FAILED ($code)" }
-exit $code
+if ($expectedLines.Length -ne $actualLines.Length) { $diff.Add("line-count expected=$($expectedLines.Length) actual=$($actualLines.Length)") }
+[System.IO.File]::WriteAllText($raw, $actualText, $utf8)
+if ($diff.Count) {
+    [System.IO.File]::WriteAllLines((Join-Path $LogDirectory "gate-$stamp-diff.log"), $diff, $utf8)
+    Write-Host "GATE FAILED: $($diff.Count) semantic difference(s)"
+    $diff | Select-Object -First 20 | ForEach-Object { Write-Host $_ }
+    Write-Host "Raw results: $raw"
+    Write-Host "Performance log: $perf"
+    exit 1
+}
+Write-Host 'GATE PASSED: semantic totals and path sets match'
+Write-Host "Raw results: $raw"
+Write-Host "Performance log: $perf"
+exit 0

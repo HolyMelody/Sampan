@@ -509,7 +509,8 @@ bool FileIndex::adopt(const SnapshotBlock& block, const std::vector<SnapshotTabl
         using Elem = typename Chunk::element_type;
         std::shared_ptr<Elem[]> own = m_storage->allocate<Elem>(kChunkSize);
         // m_count is still zero here: the source block says how much of its last chunk exists.
-        const std::size_t entries = std::min(kChunkSize, block.count - (last << kChunkBits));
+        assert((last << kChunkBits) <= block.count);
+        const std::size_t entries = snapshotChunkEntries(block.count, last, kChunkBits);
         std::memcpy(own.get(), chunks[last].get(), sizeof(Elem) * entries);
         chunks[last] = std::move(own);
     };

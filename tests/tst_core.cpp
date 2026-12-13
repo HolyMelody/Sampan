@@ -7400,6 +7400,10 @@ private slots:
 
     void snapshotBlocksPreserveLastChunk()
     {
+        QCOMPARE(snapshotChunkEntries(1u << 16, 1), std::size_t {0});
+        QCOMPARE(snapshotChunkEntries((1u << 16) + 3, 1), std::size_t {3});
+        QCOMPARE(snapshotChunkEntries(7, 0), std::size_t {7});
+
         const QByteArray oldV11 = qgetenv("SAMPAN_SNAPSHOT_V11");
         const bool hadV11 = qEnvironmentVariableIsSet("SAMPAN_SNAPSHOT_V11");
         qunsetenv("SAMPAN_SNAPSHOT_V11");

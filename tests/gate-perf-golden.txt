@@ -1,0 +1,55 @@
+== a
+#entries 2222489
+#slots 2223814
+#ms 52.80 build 29.65 scan 23.06
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== ab
+#entries 2222489
+#slots 2223814
+#ms 35.77 build 19.96 scan 15.83
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== abc
+#entries 2222489
+#slots 2223814
+#ms 26.38 build 19.41 scan 4.93
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== png
+#entries 2222489
+#slots 2223814
+#ms 27.48 build 21.77 scan 7.63
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== 报告
+#entries 2222489
+#slots 2223814
+#ms 15.27 build 10.98 scan 5.06
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== docx 采购
+#entries 2222489
+#slots 2223814
+#ms 49.84 build 46.15 scan 3.42
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== windows/system32
+#entries 2222489
+#slots 2223814
+#ms 31.98 build 20.32 scan 3.44
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== zzqqxxnomatch
+#entries 2222489
+#slots 2223814
+#ms 13.07 build 11.93 scan 4.02
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== .ini
+#entries 2222489
+#slots 2223814
+#ms 12.88 build 8.21 scan 3.33
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== system32/
+#entries 2222489
+#slots 2223814
+#ms 198.81 build 0.00 scan 205.56
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
+== dongj/
+#entries 2222489
+#slots 2223814
+#ms 215.24 build 0.00 scan 214.09
+#scan seen 1277809 counted 1277809 slices 136 hidden 0 excluded 0
