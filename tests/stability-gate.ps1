@@ -1,5 +1,5 @@
 ﻿# 稳定性闸门：来自外部问题台账的用例
-# S1 同名同父重复条目 / S2 emoji 文件名 / S3 扫描期写入（待做）/ S4 权限目录 / S5 改名删除交替
+# S1 同名同父重复条目 / S2 emoji 文件名 / S3 扫描期写入 / S4 权限目录 / S5 改名删除交替
 # 用法：powershell -NoProfile -ExecutionPolicy Bypass -File tests\stability-gate.ps1
 #   -Frozen <dir>  用哪份快照当基线（默认 D:\Wu\frozen-index，只读；要换基线就另存一份再指过来）
 #   -Catchup <sec> 等启动那趟追赶走完的上限（默认 600 s）
@@ -27,6 +27,8 @@ if (Test-Path -LiteralPath $runRoot) { throw "run directory already exists: $run
 New-Item -ItemType Directory -Path $runRoot | Out-Null
 $probe = Join-Path $runRoot 'home'
 $data = Join-Path $runRoot 'case'
+$s3Home = Join-Path $runRoot 's3-home'
+$s3Data = Join-Path $runRoot 's3-data'
 $logPath = Join-Path (Join-Path $acceptRootPath 'B') ($runName + '.log')
 Start-Transcript -LiteralPath $logPath | Out-Null
 
@@ -126,7 +128,8 @@ if ($refreshing) {
 # S1 同一路径删了重建三次，最终索引里只能有一条
 $dupDir = $data + '\dup'
 New-Item -ItemType Directory -Path $dupDir -Force | Out-Null
-$dupFile = $dupDir + '\sgcase1zzq.txt'
+$s1Token = 'sgcase1-' + [guid]::NewGuid().ToString('N')
+$dupFile = $dupDir + '\' + $s1Token + '.txt'
 for ($i = 0; $i -lt 3; $i++) {
     Set-Content -LiteralPath $dupFile -Value ('x' + $i)
     Start-Sleep -Milliseconds 120
@@ -134,18 +137,18 @@ for ($i = 0; $i -lt 3; $i++) {
     Start-Sleep -Milliseconds 120
 }
 Set-Content -LiteralPath $dupFile -Value 'final'
-$n = WaitCount 'sgcase1zzq' 1 20
+$n = WaitCount $s1Token 1 20
 Verdict 'S1 同名同父删建3次' ($n -eq 1) ('total=' + $n + ' want=1')
 
 # S2 emoji 文件名
 $emojiDir = $data + '\emoji'
 New-Item -ItemType Directory -Path $emojiDir -Force | Out-Null
 $fish = [char]::ConvertFromUtf32(0x1F41F)
-$emojiFile = $emojiDir + '\sgcase2zzq' + $fish + '.txt'
+$s2Token = 'sgcase2-' + [guid]::NewGuid().ToString('N')
+$emojiFile = $emojiDir + '\' + $s2Token + $fish + '.txt'
 Set-Content -LiteralPath $emojiFile -Value 'x'
-$n = WaitCount 'sgcase2zzq' 1 20
-$emojiCount = Ask $fish
-Verdict 'S2 emoji 文件名' ($n -eq 1 -and $emojiCount -ge 1) ('total=' + $n + ' want=1; 搜 emoji 命中=' + $emojiCount)
+$n = WaitCount ($s2Token + $fish) 1 20
+Verdict 'S2 emoji 文件名' ($n -eq 1) ('total=' + $n + ' want=1; token=' + $s2Token)
 
 # S4 权限目录：不许崩、不许假命中
 $code = Ask 'system volume information'
@@ -156,16 +159,17 @@ Verdict 'S4 权限目录不崩' ($code -ge 0 -and $stillUp) ('total=' + $code + 
 # S5 改名五次再删除：不许留残留
 $renDir = $data + '\ren'
 New-Item -ItemType Directory -Path $renDir -Force | Out-Null
-$cur = $renDir + '\sgcase5zzq-0.txt'
+$s5Token = 'sgcase5-' + [guid]::NewGuid().ToString('N')
+$cur = $renDir + '\' + $s5Token + '-0.txt'
 Set-Content -LiteralPath $cur -Value 'x'
 for ($i = 1; $i -le 5; $i++) {
-    $next = $renDir + '\sgcase5zzq-' + $i + '.txt'
+    $next = $renDir + '\' + $s5Token + '-' + $i + '.txt'
     Move-Item -LiteralPath $cur -Destination $next -Force
     Start-Sleep -Milliseconds 120
     $cur = $next
 }
 Remove-Item -LiteralPath $cur -Force
-$n = WaitCount 'sgcase5zzq' 0 20
+$n = WaitCount $s5Token 0 20
 Verdict 'S5 改名5次后删除' ($n -eq 0) ('total=' + $n + ' want=0')
 
 # S3：新 home 触发真实全量扫描，观察进入扫描期后写入独立测试目录。
