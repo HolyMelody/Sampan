@@ -384,6 +384,24 @@ public:
         bool operator==(const Watching&) const = default;
     };
     Watching watching() const;
+    // B8: why a startup read a volume whole. The position the snapshot carried
+    // against the journal's own range, as they stood when the pass was planned.
+    // A position that no longer reaches back means every file on that volume is
+    // read again, and nothing else in the app says which volume that was.
+    struct JournalPlan {
+        std::wstring root;
+        std::uint64_t id = 0; // the journal's own id; 0: none to be had
+        std::int64_t position = 0; // what the snapshot carried
+        std::int64_t first = 0; // the oldest record still kept
+        std::int64_t next = 0; // where the next record will go
+        bool current = false; // the position still reaches back
+        bool walk = false; // read whole this time
+        bool later = false; // read whole a moment later (its walk waits for login to settle)
+        int error = 0; // why no journal was to be had (GetLastError; 0: it was)
+        int pass = 0; // which pass planned this (IndexService::Pass, as an int)
+        bool operator==(const JournalPlan&) const = default;
+    };
+    std::vector<JournalPlan> journalPlan() const;
 
 signals:
     void contentScopeChanged();
@@ -662,6 +680,8 @@ private:
     std::vector<std::wstring> m_watched;
     std::vector<std::wstring> m_watchedAsked; // ... and what was asked for (m_watchRoots)
     std::vector<ChangeWatcher::Fallback> m_watchedFallbacks; // ... with the folders in a root's place
+    // B8: what the last pass planned per volume (m_journalMutex).
+    std::vector<JournalPlan> m_journalPlan;
     std::jthread m_worker;
     std::jthread m_mover; // moveTo
     std::mutex m_prewarmMutex;

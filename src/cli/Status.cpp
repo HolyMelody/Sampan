@@ -33,6 +33,18 @@ constexpr Text kBareLoading {L"Win顺 {} 在运行，索引还在加载。", L"W
 constexpr Text kVolumeRescan {L"监听：{} 这一卷没挂上，靠定时重扫", L"Watcher: {} is not watched; only the periodic rescan keeps it current"};
 constexpr Text kVolumeFolders {L"监听：{} 这一卷没挂上，只挂了 {} 个文件夹", L"Watcher: {} is not watched; only {} of its folders are"};
 constexpr Text kVolumeSuspended {L"监听：{} 暂时不跟（正在弹出或锁定）", L"Watcher: {} is held out (being ejected or locked)"};
+// B8: a volume the journal no longer reaches back to: read whole on every start.
+constexpr Text kJournalFar {
+    L"启动：{} 的 journal 位置够不着（pos={} / first={} / next={}），这一卷整盘重读",
+    L"Start: the journal of {} no longer reaches back to pos={} (first={} next={}); read whole"};
+// B8: the volume's journal could not even be asked (the process may lack the right).
+constexpr Text kJournalDenied {
+    L"启动：读不到 {} 的变更日志（错误 {}），这一卷只能整盘重读",
+    L"Start: the change journal of {} cannot be read (error {}); it is read whole every start"};
+// B8: read whole a moment after start, waiting for login to settle.
+constexpr Text kJournalLater {
+    L"启动：{} 稍后再整盘重读（等开机这一阵过去）",
+    L"Start: {} is read whole a moment later (login is still settling)"};
 
 int loadingPercent(const json::Value& index)
 {
@@ -122,6 +134,21 @@ Result<Exit> runStatus(Context& context)
     }
     for (const json::Value& root : index["suspended"].toArray())
         line(out, fmt(kVolumeSuspended, wide(root.toString())));
+    // B8: the volumes read whole say why: no journal to be had, a position it
+    // no longer reaches, or a walk put off till login settles.
+    for (const json::Value& plan : index["journals"].toArray()) {
+        const std::wstring root = wide(plan["root"].toString());
+        if (plan["error"].toInt() != 0) {
+            line(out, fmt(kJournalDenied, root, std::to_wstring(plan["error"].toInt())));
+            continue;
+        }
+        if (plan["walk"].toBool() && !plan["current"].toBool()) {
+            line(out, fmt(kJournalFar, root, std::to_wstring(plan["position"].toInt()),
+                std::to_wstring(plan["first"].toInt()), std::to_wstring(plan["next"].toInt())));
+        } else if (plan["later"].toBool()) {
+            line(out, fmt(kJournalLater, root));
+        }
+    }
     const json::Value& content = s["content_index"];
     if (content["enabled"].toBool()) {
         std::wstring contentLine = fmt(kContentOn, thousands(content["files"].toInt()));

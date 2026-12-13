@@ -1548,6 +1548,23 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
                 + QStringLiteral(",\"watched\":") + compact(watched)
                 + QStringLiteral(",\"fallback\":") + compact(fallback)
                 + QStringLiteral(",\"suspended\":") + compact(suspended);
+            // B8: per volume, the position the snapshot carried against the
+            // journal's range — the numbers behind "this one is read whole".
+            QJsonArray journals;
+            for (const IndexService::JournalPlan& plan : m_index->journalPlan()) {
+                journals.append(QJsonObject {
+                    {QStringLiteral("root"), QString::fromStdWString(plan.root)},
+                    {QStringLiteral("id"), static_cast<qint64>(plan.id)},
+                    {QStringLiteral("position"), static_cast<qint64>(plan.position)},
+                    {QStringLiteral("first"), static_cast<qint64>(plan.first)},
+                    {QStringLiteral("next"), static_cast<qint64>(plan.next)},
+                    {QStringLiteral("current"), plan.current},
+                    {QStringLiteral("walk"), plan.walk},
+                    {QStringLiteral("later"), plan.later},
+                    {QStringLiteral("error"), plan.error},
+                    {QStringLiteral("pass"), plan.pass}});
+            }
+            out += QStringLiteral(",\"journals\":") + compact(journals);
         }
         out += QStringLiteral("}\n");
         {

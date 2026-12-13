@@ -1658,6 +1658,12 @@ IndexService::Watching IndexService::watching() const
     return w;
 }
 
+std::vector<IndexService::JournalPlan> IndexService::journalPlan() const
+{
+    std::lock_guard lock(m_journalMutex);
+    return m_journalPlan;
+}
+
 void IndexService::shutdown()
 {
     if (m_stopped)
@@ -2055,11 +2061,14 @@ void IndexService::run(std::stop_token stop, Pass pass)
         scopedBefore = m_scopedVolumes;
     }
     std::vector<std::optional<ntfs::JournalInfo>> journalInfo(volumes.size());
+    std::vector<int> journalError(volumes.size(), 0); // GetLastError when the journal could not be asked
     const std::shared_ptr<ntfs::VolumeAccess> access = m_access.load();
     for (std::size_t i = 0; i < volumes.size(); ++i) {
         if (isSuspended(volumes[i]))
             continue;
         journalInfo[i] = volumes[i].ntfs ? access->queryJournal(volumes[i].root, volumes[i].serial) : std::nullopt;
+        if (!journalInfo[i] && volumes[i].ntfs)
+            journalError[i] = ::GetLastError(); // kept for the status (0: the volume has none, not an error)
         if (const auto& journal = journalInfo[i]) {
             const JournalPosition& p = journals[i];
             const bool current = known[i] && p.journalId == journal->id && p.usn >= journal->firstUsn
@@ -2113,6 +2122,27 @@ void IndexService::run(std::stop_token stop, Pass pass)
                 [](const VolumeInfo& a, const VolumeInfo& b) { return a.root == b.root; });
         m_volumes = volumes;
         m_journals = journals;
+        // B8: kept so a status can say which volume this pass could not follow
+        // and by how far it had fallen behind (the numbers the decision used).
+        m_journalPlan.clear();
+        m_journalPlan.reserve(volumes.size());
+        for (std::size_t i = 0; i < volumes.size(); ++i) {
+            JournalPlan planned;
+            planned.root = volumes[i].root;
+            if (journalInfo[i]) {
+                planned.id = journalInfo[i]->id;
+                planned.first = journalInfo[i]->firstUsn;
+                planned.next = journalInfo[i]->nextUsn;
+            }
+            planned.position = journals[i].usn;
+            planned.current = journalInfo[i] && known[i] && journals[i].journalId == journalInfo[i]->id
+                && journals[i].usn >= journalInfo[i]->firstUsn && journals[i].usn <= journalInfo[i]->nextUsn;
+            planned.walk = std::ranges::find(toSync, i) != toSync.end();
+            planned.later = std::ranges::find(walkLater, i) != walkLater.end();
+            planned.error = journalError[i];
+            planned.pass = static_cast<int>(pass);
+            m_journalPlan.push_back(std::move(planned));
+        }
         std::erase_if(m_suspended, [&](const std::wstring& root) { return contains(gone, root); });
         // A walk owed stays owed until it is done (syncWithDisk crosses it
         // off), even if this run is cut short; the startup rescan too.
