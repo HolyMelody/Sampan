@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -423,10 +424,17 @@ public:
         return (m_fuzzyOnly[bit >> 6] >> (bit & 63)) & 1;
     }
 
-    // One per searching thread, reused.
-    static NameBits& forThisThread()
+    // One for the whole process, reused. It was thread_local until 2026-12-13,
+    // and that was the whole of the memory story: every thread that ever served
+    // a query kept a block of its own (15-21 MB) for good, so the process grew
+    // with the number of *query threads*, not with the index. Measured 22 -> 33
+    // threads and 75 MB over 80 queries; 66.5 MB once a best-effort cap was in.
+    // One block, one query at a time (searchNames takes the lock): 15 MB, flat,
+    // whatever the thread count does. The 8 search workers inside one query are
+    // unaffected — this serialises queries, not the work inside one.
+    static NameBits& shared()
     {
-        thread_local NameBits bits;
+        static NameBits bits;
         return bits;
     }
 
@@ -946,7 +954,7 @@ NameSearchOutput searchPlain(const FileIndex& index, const NameMatcher& matcher,
     // Nothing is looked at for the list when nothing of it is wanted: a count alone.
     const bool visiting = !options.countOnly && limit > 0;
 
-    NameBits& bits = NameBits::forThisThread();
+    NameBits& bits = NameBits::shared();
     const auto started = std::chrono::steady_clock::now();
     g_lastSeenEntries.store(0, std::memory_order_relaxed);
     g_lastCountedEntries.store(0, std::memory_order_relaxed);
@@ -1287,7 +1295,7 @@ NameSearchOutput search(const FileIndex& index, const NameMatcher& matcher, cons
     const bool rankByMatch = options.order.key == SortKey::Rank && options.rankBy == RankBy::Match;
     const auto started = std::chrono::steady_clock::now();
     if (matcher.filtersNames() && !skipBits) {
-        names = &NameBits::forThisThread();
+        names = &NameBits::shared();
         const bool trackFuzzy = matcher.hasFuzzyTerms();
         const bool built = names->build(
             index, pool, isCancelled, trackFuzzy, [&](std::string_view name, std::size_t extLength, bool han) {
@@ -1588,6 +1596,12 @@ bool PreferredTypes::hasName(std::string_view name) const noexcept
 NameSearchOutput searchNames(const FileIndex& index, const NameMatcher& matcher, const NameSearchOptions& options,
     WorkerPool& pool, const std::function<bool()>& isCancelled)
 {
+    // One query at a time, because the name bits are one block for the whole
+    // process (NameBits::shared). Queries come from the window and from the CLI
+    // in one process; serialising them costs nothing a user can see (a new
+    // keystroke cancels the old query anyway) and it is what keeps memory flat.
+    static std::recursive_mutex lock;
+    const std::lock_guard<std::recursive_mutex> one {lock};
     if (options.limit == 0)
         return {};
     if (isCancelled && isCancelled())
@@ -1860,7 +1874,7 @@ std::vector<EntryId> findRelativePath(const FileIndex& index, const std::vector<
     const std::size_t slices = (slotCount + kSliceSize - 1) / kSliceSize;
     std::vector<std::vector<EntryId>> partial(slices);
     std::atomic<bool> cancelled {false};
-    NameBits& named = NameBits::forThisThread();
+    NameBits& named = NameBits::shared();
     if (!named.build(index, pool, isCancelled, false, [&](std::string_view name, std::size_t, bool) {
             return name.size() == last.size() && text::equalsIgnoreAsciiCase(name, last)
                 ? NameMatcher::NameCandidate::Normal
