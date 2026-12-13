@@ -450,30 +450,32 @@ int main(int argc, char** argv)
     ProbeApp app(argc, argv);    QCoreApplication::setOrganizationName(QStringLiteral("WinShun"));
     QCoreApplication::setApplicationName(QStringLiteral("Sampan"));
     QCoreApplication::setApplicationVersion(QStringLiteral(WINSHUN_VERSION));
+    // Qt decodes the Windows command line as UTF-16. Decoding argv through
+    // the active ANSI code page loses characters such as emoji in search terms.
+    const QStringList arguments = QCoreApplication::arguments();
 
     // --cli: headless query for other programs; never the resident instance.
-    for (int i = 1; i < argc; ++i) {
-        if (QByteArray(argv[i]) == "--cli") {
+    for (int i = 1; i < arguments.size(); ++i) {
+        if (arguments[i] == QLatin1String("--cli")) {
             QStringList rest;
-            for (int j = i + 1; j < argc; ++j)
-                rest << QString::fromLocal8Bit(argv[j]);
+            for (int j = i + 1; j < arguments.size(); ++j)
+                rest << arguments[j];
             return runCli(rest);
         }
-        if (QByteArray(argv[i]) == "--batch") {
+        if (arguments[i] == QLatin1String("--batch")) {
             QStringList rest;
-            for (int j = i + 1; j < argc; ++j)
-                rest << QString::fromLocal8Bit(argv[j]);
+            for (int j = i + 1; j < arguments.size(); ++j)
+                rest << arguments[j];
             return runBatch(rest);
         }
     }
 
     // --status / --quit: answered before anything else, and before the single
     // instance check — they are requests to the instance that is already there.
-    for (int i = 1; i < argc; ++i) {
-        const QByteArray a(argv[i]);
-        if (a == "--status")
+    for (int i = 1; i < arguments.size(); ++i) {
+        if (arguments[i] == QLatin1String("--status"))
             return runControl("{\"status\":true}", 3000);
-        if (a == "--quit")
+        if (arguments[i] == QLatin1String("--quit"))
             return runControl("{\"quit\":true}", 8000);
     }
 
@@ -483,9 +485,9 @@ int main(int argc, char** argv)
     // hide the window that startup opened. A launch with no arguments at all is
     // a double-click, though, and a double-click that shows nothing is
     // indistinguishable from an exe that does not start: that one shows.
-    bool wantShow = argc <= 1;
-    for (int i = 1; i < argc; ++i) {
-        const QString arg = QString::fromLocal8Bit(argv[i]);
+    bool wantShow = arguments.size() <= 1;
+    for (int i = 1; i < arguments.size(); ++i) {
+        const QString arg = arguments[i];
         if (arg == QLatin1String("--show"))
             wantShow = true;
         else if (arg == QLatin1String("--hide"))

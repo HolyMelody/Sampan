@@ -53,6 +53,7 @@ New-Item -ItemType Directory -Path $data -Force | Out-Null
 $outFile = Join-Path $runRoot 'cli.out.json'
 $stFile = Join-Path $runRoot 'status.out.json'
 $results = @()
+$script:activeInstance = $null
 
 function Ask([string]$q) {
     if (Test-Path $outFile) { Remove-Item -LiteralPath $outFile -Force }
@@ -64,10 +65,16 @@ function Ask([string]$q) {
 }
 
 function State {
+    if ($null -eq $script:activeInstance -or $script:activeInstance.HasExited) { return '' }
     if (Test-Path $stFile) { Remove-Item -LiteralPath $stFile -Force }
     $p = Start-Process -FilePath $exe -ArgumentList @('--status', '--fg') -NoNewWindow -PassThru -RedirectStandardOutput $stFile
     if (-not $p.WaitForExit(10000)) { try { $p.Kill() } catch {} ; return '' }
-    return (Get-Content -LiteralPath $stFile -Raw -ErrorAction SilentlyContinue)
+    $state = Get-Content -LiteralPath $stFile -Raw -ErrorAction SilentlyContinue
+    if ($state -notmatch '"running"\s*:\s*true') { return '' }
+    if ($state -notmatch ('"pid"\s*:\s*' + $script:activeInstance.Id + '(?:,|})')) {
+        throw ('status PID does not match the owned probe process; expected=' + $script:activeInstance.Id + '; actual=' + $state)
+    }
+    return $state
 }
 
 function WaitCount([string]$q, [int]$want, [int]$seconds) {
@@ -87,6 +94,7 @@ function Verdict([string]$name, [bool]$ok, [string]$detail) {
 }
 
 $hide = Start-Process -FilePath $exe -ArgumentList @('--hide') -PassThru
+$script:activeInstance = $hide
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $ready = $false
 while ($sw.Elapsed.TotalSeconds -lt 180) {
@@ -182,18 +190,21 @@ New-Item -ItemType Directory -Path $s3Home -Force | Out-Null
 New-Item -ItemType Directory -Path $s3Data -Force | Out-Null
 $s3Start = [System.Diagnostics.Stopwatch]::StartNew()
 $s3Proc = Start-Process -FilePath $exe -ArgumentList @('--hide') -WindowStyle Hidden -PassThru
+$script:activeInstance = $s3Proc
 $s3Started = $false
-$s3Observations = 0
+$s3ScanActive = $false
 while ($s3Start.Elapsed.TotalSeconds -lt 180) {
     $s = State
-    if ($s -match '"running"\s*:\s*true' -and $s -match '"ready"\s*:\s*true') {
+    if ($s -match '"running"\s*:\s*true') {
         $s3Started = $true
-        if ($s -match '"refreshing"\s*:\s*true' -or $s -match '"walk"\s*:\s*true') { break }
+        $building = $s -match '"state"\s*:\s*"building"'
+        $refreshingNow = $s -match '"refreshing"\s*:\s*true'
+        if ($building -or $refreshingNow) { $s3ScanActive = $true; break }
     }
     Start-Sleep -Milliseconds 250
 }
 $s3Files = @()
-if ($s3Started -and ($s -match '"refreshing"\s*:\s*true' -or $s -match '"walk"\s*:\s*true')) {
+if ($s3Started -and $s3ScanActive) {
     'S3_SCAN_ACTIVE elapsed=' + [math]::Round($s3Start.Elapsed.TotalSeconds, 3) + ' status=' + $s
     for ($i = 0; $i -lt 20; $i++) {
         $name = 'sgs3case' + $i.ToString('D2') + 'zzq.txt'
@@ -210,8 +221,8 @@ if ($s3Started -and ($s -match '"refreshing"\s*:\s*true' -or $s -match '"walk"\s
         if ($s -match '"entries"\s*:\s*(\d+)') {
             $entries = [int64]$Matches[1]
             $refresh = $s -match '"refreshing"\s*:\s*true'
-            $walk = $s -match '"walk"\s*:\s*true'
-            if ($entries -eq $prevEntries -and -not $refresh -and -not $walk) { $stableEntries++ }
+            $building = $s -match '"state"\s*:\s*"building"'
+            if ($entries -eq $prevEntries -and -not $refresh -and -not $building) { $stableEntries++ }
             else { $stableEntries = 0; $prevEntries = $entries }
             if ($stableEntries -ge 5) { break }
         }
