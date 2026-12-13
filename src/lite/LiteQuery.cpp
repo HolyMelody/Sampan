@@ -142,7 +142,11 @@ std::optional<TypeSuffix> typeKindsOf(const QString& word, KindRules rules)
 
 constexpr KindRules kColonRules {true, true, true, false};
 constexpr KindRules kBareRules {false, true, true, false};
-constexpr KindRules kSlashRules {true, true, false, true};
+// The old slash form takes an extension the program knows, and only that: with
+// any word after the slash counting, "windows/system32" became "names holding
+// windows with the extension .system32" — zero hits, while the engine reads the
+// same string as a folder path and finds 472 (§7 of 稳定性, B4).
+constexpr KindRules kSlashRules {true, true, true, false};
 
 // The text of `trimmed` without the token that spans [from, to), one space
 // between what is left (and never two).
