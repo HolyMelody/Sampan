@@ -14,7 +14,7 @@
 | 项目 | 固定判据 | 样本 | 状态 | 证据 |
 |---|---|---:|---|---|
 | B1 重启不动点 | 连续 3 次启动；第 2 次起 added==0、MISS==0；entries 三次相同；index.bin 后两次不变 | 3 次完整启动 | NOT RUN | D:\Wu\accept\B |
-| B2 同路径重复 | 命中规模约 10,000 / 100,000 / 1,000,000；每尺度 5 查询，拉全结果，路径按大小写敏感分组；重复数为 0 | 15 查询 | NOT RUN | D:\Wu\accept\B |
+| B2 同路径重复 | 命中规模约 10,000 / 100,000 / 1,000,000；每尺度 5 查询，拉全结果，路径按大小写敏感分组；重复数为 0 | 15 查询 | PASS | D:\Wu\accept\B\B-B2-20261214-104717-102-dcae94f0.log；同名目录含完整结果与 summary.json。15/15 returned=total，重复行/重复组均为 0；实际命中数范围 9,904–1,087,876，按冻结manifest执行 |
 | B3 子树双向对账 | 独立递归真值集合与索引集合双向差集均为空 | 5 子树：D:\Wu\OmniSweep、D:\Wu\skills-backup、E:\考研 下一个界定子树、C:\Windows\System32 下一个界定子树、D:\Melody 下一个界定子树 | NOT RUN | D:\Wu\accept\B |
 | B4 gate | 固定 golden 语义、查询集、样本范围并通过 | 全 gate 查询集 | NOT RUN | D:\Wu\accept\B |
 | B4 entry-consistency | resident 与 offline total 全等，delta 必须为 0 | 多查询集 | NOT RUN | D:\Wu\accept\B |
