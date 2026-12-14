@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QString>
 #include <QStringList>
 #include <QTextStream>
@@ -18,11 +19,8 @@
 #include <windows.h>
 #include <sddl.h>
 
-#include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 
 #include <algorithm>
 
@@ -166,46 +164,89 @@ void cliErr(const QString& text)
 // Asks the resident instance (spawning it hidden when none runs) and prints
 // one JSON line: {"ok":bool,"completed":bool,"total":n,"results":[...]}.
 // One JSON line down the pipe; the resident instance answers with one JSON
-// line back. WaitNamedPipe covers "server busy accepting" for a moment.
+// line back. Connecting, writing and reading share the caller's deadline.
 bool cliExchange(const QByteArray& payload, QByteArray& response, int timeoutMs)
 {
-    if (!::WaitNamedPipeW(kCliPipe.c_str(), 60000))
+    response.clear();
+    if (timeoutMs <= 0)
         return false;
-    HANDLE pipe = ::CreateFileW(kCliPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-        OPEN_EXISTING, 0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE)
-        return false;
-    DWORD written = 0;
-    const bool sent = ::WriteFile(pipe, payload.constData(),
-        static_cast<DWORD>(payload.size()), &written, nullptr) && written == payload.size();
-    if (!sent) {
-        ::CloseHandle(pipe);
-        return false;
+    const ULONGLONG deadline = ::GetTickCount64() + static_cast<ULONGLONG>(timeoutMs);
+    const auto remaining = [&]() -> DWORD {
+        const ULONGLONG now = ::GetTickCount64();
+        return now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+    };
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (;;) {
+        if (!remaining())
+            return false;
+        pipe = ::CreateFileW(kCliPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE)
+            break;
+        if (::GetLastError() != ERROR_PIPE_BUSY)
+            return false;
+        const DWORD waitMs = remaining();
+        // Zero means the server's default timeout to WaitNamedPipe.
+        if (!waitMs || !::WaitNamedPipeW(kCliPipe.c_str(), waitMs))
+            return false;
     }
-    // Read on a helper thread so the wait can time out; the server closes the
-    // pipe right after its one answer, so ReadFile normally ends on its own.
-    std::mutex m;
-    std::condition_variable cv;
-    bool got = false;
-    std::thread reader([&] {
-        char buf[16384];
-        QByteArray all;
-        for (;;) {
-            DWORD n = 0;
-            if (!::ReadFile(pipe, buf, sizeof buf, &n, nullptr) || n == 0)
-                break;
-            all.append(buf, n);
+    const auto closePipe = qScopeGuard([&] { ::CloseHandle(pipe); });
+    HANDLE event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!event)
+        return false;
+    const auto closeEvent = qScopeGuard([&] { ::CloseHandle(event); });
+    const auto transfer = [&](const auto& start, DWORD& transferred) -> DWORD {
+        if (!remaining())
+            return ERROR_TIMEOUT;
+        ::ResetEvent(event);
+        OVERLAPPED pending {};
+        pending.hEvent = event;
+        if (start(&pending, &transferred))
+            return ERROR_SUCCESS;
+        const DWORD error = ::GetLastError();
+        if (error != ERROR_IO_PENDING)
+            return error;
+        const DWORD waitMs = remaining();
+        const DWORD waited = waitMs ? ::WaitForSingleObject(event, waitMs) : WAIT_TIMEOUT;
+        if (waited == WAIT_OBJECT_0) {
+            if (::GetOverlappedResult(pipe, &pending, &transferred, FALSE))
+                return ERROR_SUCCESS;
+            return ::GetLastError();
         }
-        std::lock_guard lock(m);
-        response = std::move(all);
-        got = true;
-        cv.notify_one();
-    });
-    reader.detach();
-    std::unique_lock lock(m);
-    const bool done = cv.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&] { return got; });
-    ::CloseHandle(pipe); // unblocks the reader if we timed out
-    return done;
+        // Cancellation is asynchronous. Keep both OVERLAPPED and its buffer
+        // alive until Windows has completed it, including a completion race.
+        ::CancelIoEx(pipe, &pending);
+        ::GetOverlappedResult(pipe, &pending, &transferred, TRUE);
+        return waited == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_GEN_FAILURE;
+    };
+    for (qsizetype at = 0; at < payload.size();) {
+        DWORD written = 0;
+        const DWORD size = static_cast<DWORD>(std::min<qsizetype>(payload.size() - at, MAXDWORD));
+        const DWORD error = transfer([&](OVERLAPPED* pending, DWORD* count) {
+            return ::WriteFile(pipe, payload.constData() + at, size, count, pending);
+        }, written);
+        if (error != ERROR_SUCCESS || written == 0)
+            return false;
+        at += written;
+    }
+    QByteArray all;
+    for (;;) {
+        char buf[16384];
+        DWORD count = 0;
+        const DWORD error = transfer([&](OVERLAPPED* pending, DWORD* n) {
+            return ::ReadFile(pipe, buf, sizeof buf, n, pending);
+        }, count);
+        if (error != ERROR_SUCCESS)
+            return false;
+        if (count == 0)
+            return false;
+        all.append(buf, count);
+        const qsizetype end = all.indexOf('\n');
+        if (end >= 0) {
+            response = all.left(end + 1);
+            return true;
+        }
+    }
 }
 
 // Asks the resident instance (which may be running elevated, where a posted
@@ -422,7 +463,7 @@ int runControl(const char* request, int timeoutMs)
     QByteArray response;
     if (cliExchange(QByteArray(request) + '\n', response, timeoutMs)) {
         cliOut(response);
-        return 0;
+        return QJsonDocument::fromJson(response).object().value(QStringLiteral("ok")).toBool() ? 0 : 1;
     }
     cliOut(QByteArrayLiteral("{\"ok\":false,\"running\":false,\"error\":\"no instance\"}\n"));
     return 3;
@@ -475,8 +516,11 @@ int main(int argc, char** argv)
     for (int i = 1; i < arguments.size(); ++i) {
         if (arguments[i] == QLatin1String("--status"))
             return runControl("{\"status\":true}", 3000);
-        if (arguments[i] == QLatin1String("--quit"))
-            return runControl("{\"quit\":true}", 8000);
+        if (arguments[i] == QLatin1String("--quit")) {
+            const bool waitSave = arguments.contains(QStringLiteral("--wait-save"));
+            return waitSave ? runControl("{\"quit\":true,\"wait_save\":true}", 310000)
+                            : runControl("{\"quit\":true}", 8000);
+        }
     }
 
     QString query;
@@ -508,7 +552,8 @@ int main(int argc, char** argv)
                        "             stdin, one JSON line each on stdout (same flags as\n"
                        "             --cli). The pipe and process start are paid once.\n"
                        "  --status   is it running? JSON: running, version, entries, ready\n"
-                       "  --quit     end the resident instance\n"
+                       "  --quit     request exit (save may still be pending)\n"
+                       "             --wait-save waits for saving and reports failure\n"
                        "  --version  print the version\n", stdout);
             return 0;
         } else if (!arg.startsWith(QLatin1String("-"))) {

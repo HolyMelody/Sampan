@@ -1664,10 +1664,10 @@ std::vector<IndexService::JournalPlan> IndexService::journalPlan() const
     return m_journalPlan;
 }
 
-void IndexService::shutdown()
+bool IndexService::shutdown()
 {
     if (m_stopped)
-        return;
+        return m_shutdownSaved;
     m_stopped = true;
     m_saveTimer.stop();
     m_resyncTimer.stop();
@@ -1701,9 +1701,10 @@ void IndexService::shutdown()
     if (m_pendingSave.valid())
         m_pendingSave.wait();
     if (!m_options.snapshotOnly && unsaved().any())
-        saveSnapshot(); // however little: the next start finds the index as it was left
+        m_shutdownSaved = saveSnapshot(); // report failure to clients waiting for persistence
     m_shareContent->stop();
     m_shares->stop();
+    return m_shutdownSaved;
 }
 
 void IndexService::stopWorker()
@@ -1717,6 +1718,9 @@ void IndexService::stopWorker()
 void IndexService::launch(Pass pass)
 {
     stopWorker();
+    // Planning can wait for volume access after the snapshot is already Ready.
+    // Keep that interval visible before the deferred walks are known.
+    m_deferredWalkPending.store(!m_options.snapshotOnly);
     m_running = true;
     m_worker = std::jthread([this, pass](std::stop_token stop) { run(stop, pass); });
 }
@@ -2296,6 +2300,7 @@ void IndexService::run(std::stop_token stop, Pass pass)
         if (journals[i].journalId != 0)
             startFollowing(i); // replays the changes made while the MFT was read
     }
+    m_deferredWalkPending.store(!walkLater.empty());
     followJournals(stop, followed, std::move(walkLater));
 }
 
@@ -3563,8 +3568,12 @@ void IndexService::followJournals(
             break;
         if (!walkLater.empty() && std::chrono::steady_clock::now() >= walkAt) {
             // Pick up what changed on walked volumes while the app was not running.
-            syncWithDisk(stop, walkLater);
-            walkLater.clear();
+            if (syncWithDisk(stop, walkLater)) {
+                walkLater.clear();
+                m_deferredWalkPending.store(false);
+            } else {
+                break; // keep the pending signal until the interrupted walk is retried
+            }
         }
         // Every volume whose read completed, not only the first: none starves.
         for (auto& f : followed) {

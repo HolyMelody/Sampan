@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -557,6 +558,8 @@ public:
             encode(w, wants.subspan(at, n));
             if (!m_channel.write(w.finish(Type::BulkWant), kReplyMs))
                 return fail(L"the index service's connection broke");
+            for (const BulkWant& want : wants.subspan(at, n))
+                m_maxBytes.push_back(want.maxBytes);
             at += n;
         }
         return true;
@@ -565,6 +568,8 @@ public:
     bool scan(std::vector<BulkFile>& files) override
     {
         files.clear();
+        m_scannedSizes.clear();
+        std::vector<bool> seen(m_maxBytes.size(), false);
         if (!valid())
             return false;
         Writer w;
@@ -577,13 +582,26 @@ public:
             if (!m_channel.read(type, payload, kBlockMs))
                 return fail(L"the index service's connection broke while it scanned " + m_root);
             if (type == Type::BulkFiles) {
-                if (!decode(payload, files))
+                std::vector<BulkFile> batch;
+                if (!decode(payload, batch))
                     return fail(L"the index service sent malformed bulk files");
+                for (const BulkFile& file : batch) {
+                    if (file.ticket >= m_maxBytes.size() || seen[file.ticket]
+                        || (file.status == BulkStatus::Data && file.size > m_maxBytes[file.ticket]))
+                        return fail(L"the index service sent an unknown or duplicate bulk ticket");
+                    seen[file.ticket] = true;
+                    if (file.status == BulkStatus::Data)
+                        m_scannedSizes.emplace(file.ticket, file.size);
+                }
+                files.insert(files.end(), batch.begin(), batch.end());
                 continue;
             }
             if (type == Type::BulkScanned) {
                 BulkScanned scanned;
-                decode(payload, scanned);
+                if (!decode(payload, scanned))
+                    return fail(L"the index service sent malformed bulk scan completion");
+                if (files.size() != m_maxBytes.size())
+                    return fail(L"the index service omitted a bulk ticket from its scan");
                 return true;
             }
             return other(type, payload);
@@ -595,20 +613,48 @@ public:
     {
         if (!valid())
             return false;
+        struct Requested {
+            std::uint64_t scannedSize;
+            bool delivered = false;
+        };
+        std::unordered_map<std::uint32_t, Requested> requested;
+        requested.reserve(tickets.size());
+        for (const std::uint32_t ticket : tickets) {
+            const auto size = m_scannedSizes.find(ticket);
+            if (size == m_scannedSizes.end() || !requested.emplace(ticket, Requested {size->second}).second)
+                return fail(L"the index service was asked for an unknown or duplicate bulk ticket");
+        }
         Writer w;
         encode(w, tickets);
         if (!m_channel.write(w.finish(Type::BulkFetch), kReplyMs))
             return fail(L"the index service's connection broke");
-        std::unordered_map<std::uint32_t, std::vector<std::byte>> partial; // files that come in several frames
+        struct Partial {
+            std::vector<std::byte> bytes;
+            std::uint64_t total = 0;
+            std::uint64_t next = 0;
+        };
+        std::unordered_map<std::uint32_t, Partial> partial; // files that come in several frames
+        partial.reserve(tickets.size());
         for (;;) {
             Type type {};
             std::vector<std::byte> payload;
             if (!m_channel.read(type, payload, kBlockMs))
                 return fail(L"the index service's connection broke while it read " + m_root);
-            if (type == Type::BulkFetched)
+            if (type == Type::BulkFetched) {
+                if (!partial.empty())
+                    return fail(L"the index service ended a short bulk file");
                 return true;
+            }
             if (type == Type::BulkRing) {
-                if (!takeRing(payload, sink))
+                const auto accept = [&](std::uint32_t ticket, std::uint64_t size) {
+                    auto item = requested.find(ticket);
+                    if (item == requested.end() || item->second.delivered || partial.contains(ticket)
+                        || size > item->second.scannedSize)
+                        return false;
+                    item->second.delivered = true;
+                    return true;
+                };
+                if (!takeRing(payload, sink, accept))
                     return false;
                 continue;
             }
@@ -618,18 +664,39 @@ public:
             std::span<const std::byte> bytes;
             if (!decode(payload, header, bytes))
                 return fail(L"the index service sent malformed bulk data");
+            auto item = requested.find(header.ticket);
+            if (item == requested.end() || item->second.delivered || header.total > item->second.scannedSize
+                || header.total > std::numeric_limits<std::size_t>::max())
+                return fail(L"the index service sent an unknown, duplicate, or oversized bulk file");
             if (header.offset == 0 && bytes.size() == header.total) {
+                if (partial.contains(header.ticket))
+                    return fail(L"the index service restarted a partial bulk file");
                 sink(header.ticket, std::vector<std::byte>(bytes.begin(), bytes.end())); // whole in one frame
+                item->second.delivered = true;
                 continue;
             }
-            std::vector<std::byte>& file = partial[header.ticket];
-            if (header.offset != file.size())
-                return fail(L"the index service sent bulk data out of order");
-            file.insert(file.end(), bytes.begin(), bytes.end());
-            if (file.size() == header.total) {
-                std::vector<std::byte> whole = std::move(file);
+            auto part = partial.find(header.ticket);
+            if (part == partial.end()) {
+                if (header.offset != 0 || header.total == 0 || bytes.empty())
+                    return fail(L"the index service sent a discontinuous bulk file");
+                Partial first;
+                first.total = header.total;
+                first.next = bytes.size();
+                first.bytes.resize(static_cast<std::size_t>(header.total));
+                std::memcpy(first.bytes.data(), bytes.data(), bytes.size());
+                part = partial.emplace(header.ticket, std::move(first)).first;
+            } else {
+                Partial& file = part->second;
+                if (header.total != file.total || header.offset != file.next || bytes.empty())
+                    return fail(L"the index service sent bulk data out of order");
+                std::memcpy(file.bytes.data() + static_cast<std::size_t>(header.offset), bytes.data(), bytes.size());
+                file.next += bytes.size();
+            }
+            if (part->second.next == part->second.total) {
+                std::vector<std::byte> whole = std::move(part->second.bytes);
                 partial.erase(header.ticket);
                 sink(header.ticket, std::move(whole));
+                item->second.delivered = true;
             }
         }
     }
@@ -638,12 +705,16 @@ private:
     // A BulkRing frame: the files it names copied out of the ring, then
     // their place given back (BulkRingFree).
     bool takeRing(std::span<const std::byte> payload,
-        const std::function<void(std::uint32_t ticket, std::vector<std::byte>&& bytes)>& sink)
+        const std::function<void(std::uint32_t ticket, std::vector<std::byte>&& bytes)>& sink,
+        const std::function<bool(std::uint32_t ticket, std::uint64_t bytes)>& accept)
     {
         if (!m_ring || !decode(payload, m_items))
             return fail(L"the index service sent a malformed ring frame");
         std::uint64_t upTo = m_freed;
         for (const BulkRingItem& item : m_items) {
+            if (item.position > std::numeric_limits<std::uint64_t>::max() - item.bytes
+                || !accept(item.ticket, item.bytes))
+                return fail(L"the index service sent an unknown, duplicate, or oversized ring file");
             const std::optional<std::span<const std::byte>> bytes = item.position >= upTo
                 ? m_ring.at(item.position, item.bytes)
                 : std::nullopt;
@@ -684,6 +755,8 @@ private:
     RingView m_ring; // minor 10, when the service made one
     std::uint64_t m_freed = 0; // the ring position everything before which was given back
     std::vector<BulkRingItem> m_items;
+    std::vector<std::uint64_t> m_maxBytes; // indexed by the service's bulk ticket
+    std::unordered_map<std::uint32_t, std::uint64_t> m_scannedSizes;
 };
 
 } // namespace

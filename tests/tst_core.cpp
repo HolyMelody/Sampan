@@ -207,6 +207,8 @@ public:
     struct Made {
         std::uint64_t size;
         std::string text; // repeated to the size
+        std::optional<std::uint64_t> scannedSize;
+        std::size_t extraCapacity = 0;
     };
     using Maker = std::function<Made(std::u16string_view name)>;
     struct Meeting {
@@ -231,7 +233,8 @@ public:
     bool scan(std::vector<ntfs::BulkFile>& out) override
     {
         for (std::uint32_t t = 0; t < m_wants.size(); ++t) {
-            const std::uint64_t size = m_maker(m_wants[t].name).size;
+            const Made made = m_maker(m_wants[t].name);
+            const std::uint64_t size = made.scannedSize.value_or(made.size);
             out.push_back({t, size > m_wants[t].maxBytes ? ntfs::BulkStatus::TooLarge : ntfs::BulkStatus::Data,
                 ntfs::BulkSkip::None, size, 0});
         }
@@ -249,6 +252,8 @@ public:
         for (const std::uint32_t t : tickets) {
             const Made made = m_maker(m_wants[t].name);
             std::vector<std::byte> bytes(static_cast<std::size_t>(made.size));
+            if (made.extraCapacity)
+                bytes.reserve(bytes.size() + made.extraCapacity);
             std::size_t filled = std::min(made.text.size(), bytes.size());
             std::memcpy(bytes.data(), made.text.data(), filled);
             while (filled < bytes.size()) { // doubled: a few copies, as fast as memory
@@ -4233,6 +4238,283 @@ private slots:
             });
     }
 
+    // Bulk frame assembly must pre-size the result once and validate every
+    // offset against the size captured by BulkScan.
+    void serviceBulkMultipartFrames_data()
+    {
+        QTest::addColumn<int>("caseId");
+        QTest::newRow("complete") << 0;
+        QTest::newRow("short-total") << 1;
+        QTest::newRow("total-exceeds-scan") << 2;
+        QTest::newRow("gap") << 3;
+        QTest::newRow("overlap") << 4;
+        QTest::newRow("changed-total") << 5;
+        QTest::newRow("whole-after-partial") << 6;
+        QTest::newRow("empty-part") << 7;
+        QTest::newRow("duplicate-ticket") << 8;
+        QTest::newRow("unknown-ticket") << 9;
+        QTest::newRow("unfinished-file") << 10;
+        QTest::newRow("whole-file") << 11;
+        QTest::newRow("empty-file") << 12;
+        QTest::newRow("offset-past-total") << 13;
+        QTest::newRow("bytes-past-total") << 14;
+        QTest::newRow("scan-duplicate-status") << 15;
+        QTest::newRow("scan-unknown-ticket") << 16;
+        QTest::newRow("scan-over-limit") << 17;
+        QTest::newRow("scan-short-completion") << 18;
+        QTest::newRow("ring-file") << 19;
+        QTest::newRow("ring-unknown-ticket") << 20;
+        QTest::newRow("ring-over-scan") << 21;
+        QTest::newRow("ring-duplicate-ticket") << 22;
+        QTest::newRow("ring-after-partial") << 23;
+        QTest::newRow("frame-after-ring") << 24;
+        QTest::newRow("scan-omitted-ticket") << 25;
+    }
+
+    void serviceBulkMultipartFrames()
+    {
+        QFETCH(int, caseId);
+        using namespace volproto;
+        const QByteArray beforeRing = qgetenv("WINSHUN_BULK_RING");
+        const bool hadRing = qEnvironmentVariableIsSet("WINSHUN_BULK_RING");
+        const auto restoreRing = qScopeGuard([&] {
+            if (hadRing)
+                qputenv("WINSHUN_BULK_RING", beforeRing);
+            else
+                qunsetenv("WINSHUN_BULK_RING");
+        });
+        qputenv("WINSHUN_BULK_RING", "1");
+        constexpr std::uint64_t scanned = 10;
+        constexpr char payload[] = "0123456789";
+        const std::uint64_t total = caseId == 1 ? 8 : caseId == 2 ? 11 : caseId == 12 ? 0 : scanned;
+        const std::wstring pipeName = L"WinShun.Test.BulkFrames." + std::to_wstring(::GetCurrentProcessId())
+            + L"." + std::to_wstring(caseId);
+        const std::wstring full = fullPipePath(pipeName);
+        HANDLE pipe = ::CreateNamedPipeW(full.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 65536, 65536, 0, nullptr);
+        QVERIFY(pipe != INVALID_HANDLE_VALUE);
+        std::atomic<bool> served {false};
+        std::jthread server([pipe, caseId, total, payload, &served](std::stop_token) {
+            OVERLAPPED ov {};
+            ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            bool connected = ::ConnectNamedPipe(pipe, &ov) != FALSE;
+            if (!connected && ::GetLastError() == ERROR_IO_PENDING) {
+                DWORD unused = 0;
+                connected = ::WaitForSingleObject(ov.hEvent, 5000) == WAIT_OBJECT_0
+                    && ::GetOverlappedResult(pipe, &ov, &unused, FALSE) != FALSE;
+            } else if (!connected && ::GetLastError() == ERROR_PIPE_CONNECTED) {
+                connected = true;
+            }
+            if (ov.hEvent)
+                ::CloseHandle(ov.hEvent);
+            if (!connected) {
+                ::CloseHandle(pipe);
+                return;
+            }
+            try {
+                Channel ch(pipe);
+                Type type {};
+                std::vector<std::byte> bytes;
+                Writer w;
+                if (!ch.read(type, bytes, 5000) || type != Type::Hello)
+                    return;
+                Hello hello;
+                if (!decode(bytes, hello))
+                    return;
+                encode(w, HelloOk {kMajor, kMinorBulkRing, {0, 0, 0}, kCapabilityBulkRead});
+                if (!ch.write(w.finish(Type::HelloOk), 5000))
+                    return;
+                if (!ch.read(type, bytes, 5000) || type != Type::OpenBulkRead)
+                    return;
+                w.reset();
+                HANDLE ringSection = nullptr;
+                const auto closeUnsentSection = qScopeGuard([&] {
+                    if (ringSection)
+                        ::CloseHandle(ringSection);
+                });
+                std::unique_ptr<void, decltype(&::UnmapViewOfFile)> ringView(nullptr, &::UnmapViewOfFile);
+                if (caseId >= 19 && caseId <= 24) {
+                    ringSection = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 64, nullptr);
+                    if (!ringSection)
+                        return;
+                    ringView.reset(::MapViewOfFile(ringSection, FILE_MAP_WRITE, 0, 0, 64));
+                    if (!ringView)
+                        return;
+                    std::memcpy(ringView.get(), payload, sizeof(payload));
+                    // Both ends are this process. The client consumes this handle.
+                    encode(w, BulkRingReady {reinterpret_cast<std::uintptr_t>(ringSection), 64});
+                }
+                if (!ch.write(w.finish(Type::BulkReady), 5000))
+                    return;
+                ringSection = nullptr; // ownership transferred to the client's RingView
+                if (!ch.read(type, bytes, 5000) || type != Type::BulkWant)
+                    return;
+                std::vector<ntfs::BulkWant> wants;
+                if (!decode(bytes, wants) || wants.size() != 1)
+                    return;
+                if (!ch.read(type, bytes, 5000) || type != Type::BulkScan)
+                    return;
+                std::vector files {ntfs::BulkFile {0, ntfs::BulkStatus::Data, ntfs::BulkSkip::None, scanned, 0}};
+                if (caseId == 15) {
+                    files[0].status = ntfs::BulkStatus::Fallback;
+                    files.push_back(files[0]);
+                } else if (caseId == 16) {
+                    files[0].ticket = 1;
+                } else if (caseId == 17) {
+                    files[0].size = 33;
+                } else if (caseId == 25) {
+                    files.clear();
+                }
+                w.reset();
+                encode(w, std::span<const ntfs::BulkFile>(files));
+                if (!ch.write(w.finish(Type::BulkFiles), 5000))
+                    return;
+                if (caseId >= 15 && caseId <= 17) {
+                    served = true;
+                    ::FlushFileBuffers(ch.handle());
+                    ::DisconnectNamedPipe(ch.handle());
+                    return;
+                }
+                w.reset();
+                if (caseId != 18)
+                    encode(w, BulkScanned {1, 1});
+                if (!ch.write(w.finish(Type::BulkScanned), 5000))
+                    return;
+                if (caseId == 18 || caseId == 25) {
+                    served = true;
+                    ::FlushFileBuffers(ch.handle());
+                    ::DisconnectNamedPipe(ch.handle());
+                    return;
+                }
+                if (!ch.read(type, bytes, 5000) || type != Type::BulkFetch)
+                    return;
+                std::vector<std::uint32_t> tickets;
+                if (!decode(bytes, tickets) || tickets != std::vector<std::uint32_t> {0})
+                    return;
+                const auto send = [&](std::uint64_t offset, std::uint64_t bytesAt, std::size_t count, std::uint32_t ticket = 0) {
+                    w.reset();
+                    // Build malformed offsets without reading past the fixture.
+                    const char* data = offset <= scanned && count <= sizeof(payload) - offset
+                        ? payload + offset : payload;
+                    encode(w, BulkDataHeader {ticket, offset, bytesAt},
+                        {reinterpret_cast<const std::byte*>(data), count});
+                    return ch.write(w.finish(Type::BulkData), 5000);
+                };
+                const auto sendRing = [&](std::uint32_t ticket, std::uint32_t size, bool duplicate = false) {
+                    w.reset();
+                    std::vector items {BulkRingItem {ticket, 0, size}};
+                    if (duplicate)
+                        items.push_back({ticket, size, size});
+                    encode(w, std::span<const BulkRingItem>(items));
+                    return ch.write(w.finish(Type::BulkRing), 5000);
+                };
+                bool ok = false;
+                if (caseId == 2) {
+                    ok = send(0, total, static_cast<std::size_t>(total));
+                } else if (caseId == 3) {
+                    ok = send(0, total, 4) && send(5, total, 5);
+                } else if (caseId == 4) {
+                    ok = send(0, total, 4) && send(3, total, 5);
+                } else if (caseId == 5) {
+                    ok = send(0, total, 4) && send(4, total - 1, 5);
+                } else if (caseId == 6) {
+                    ok = send(0, total, 4) && send(0, total, static_cast<std::size_t>(total));
+                } else if (caseId == 7) {
+                    ok = send(0, total, 0);
+                } else if (caseId == 8) {
+                    ok = send(0, total, static_cast<std::size_t>(total))
+                        && send(0, total, static_cast<std::size_t>(total));
+                } else if (caseId == 9) {
+                    ok = send(0, total, static_cast<std::size_t>(total), 1);
+                } else if (caseId == 10) {
+                    ok = send(0, total, 4);
+                } else if (caseId == 11 || caseId == 12) {
+                    ok = send(0, total, static_cast<std::size_t>(total));
+                } else if (caseId == 13) {
+                    ok = send(total + 1, total, 0);
+                } else if (caseId == 14) {
+                    ok = send(8, total, 3);
+                } else if (caseId == 19) {
+                    ok = sendRing(0, 10);
+                } else if (caseId == 20) {
+                    ok = sendRing(1, 10);
+                } else if (caseId == 21) {
+                    ok = sendRing(0, 11);
+                } else if (caseId == 22) {
+                    ok = sendRing(0, 10, true);
+                } else if (caseId == 23) {
+                    ok = send(0, total, 4) && sendRing(0, 10);
+                } else if (caseId == 24) {
+                    ok = sendRing(0, 10) && send(0, total, 10);
+                } else {
+                    ok = send(0, total, 4) && send(4, total, 2)
+                        && send(6, total, static_cast<std::size_t>(total - 6));
+                }
+                if (!ok)
+                    return;
+                if (caseId == 19) {
+                    if (!ch.read(type, bytes, 5000) || type != Type::BulkRingFree)
+                        return;
+                }
+                if (caseId == 0 || caseId == 1 || caseId == 10 || caseId == 11
+                    || caseId == 12 || caseId == 19) {
+                    w.reset();
+                    if (!ch.write(w.finish(Type::BulkFetched), 5000))
+                        return;
+                }
+                served = true;
+                ::FlushFileBuffers(ch.handle());
+                ::DisconnectNamedPipe(ch.handle());
+            } catch (...) {
+            }
+        });
+
+        ntfs::ServiceVolumeAccess access(pipeName);
+        auto source = access.openBulkRead(L"C:", 0, false);
+        QVERIFY(source && source->valid());
+        const std::array wants {ntfs::BulkWant {5, u"a.txt", 32}};
+        QVERIFY(source->want(wants));
+        std::vector<ntfs::BulkFile> files;
+        const bool scannedOk = source->scan(files);
+        if ((caseId >= 15 && caseId <= 18) || caseId == 25) {
+            QVERIFY(!scannedOk);
+            QVERIFY(!source->valid());
+            const std::wstring_view expected = caseId == 18 ? L"malformed bulk scan completion"
+                : caseId == 25 ? L"omitted a bulk ticket" : L"unknown or duplicate bulk ticket";
+            QVERIFY(source->error().find(expected) != std::wstring::npos);
+            server.join();
+            QVERIFY(served.load());
+            return;
+        }
+        QVERIFY(scannedOk);
+        QCOMPARE(files.size(), std::size_t {1});
+        const std::array tickets {std::uint32_t {0}};
+        std::vector<std::byte> received;
+        int delivered = 0;
+        const bool fetched = source->fetch(tickets, [&](std::uint32_t ticket, std::vector<std::byte>&& data) {
+            QCOMPARE(ticket, std::uint32_t {0});
+            ++delivered;
+            received = std::move(data);
+        });
+        if (caseId != 0 && caseId != 1 && caseId != 11 && caseId != 12 && caseId != 19) {
+            QVERIFY(!fetched);
+            QVERIFY(!source->valid());
+            QVERIFY(source->error().find(L"connection broke") == std::wstring::npos);
+            const bool firstDelivered = caseId == 8 || caseId == 22 || caseId == 24;
+            QCOMPARE(delivered, firstDelivered ? 1 : 0);
+            QCOMPARE(received.size(), firstDelivered ? std::size_t {10} : std::size_t {0});
+        } else {
+            QVERIFY(fetched);
+            QCOMPARE(delivered, 1);
+            QCOMPARE(received.size(), static_cast<std::size_t>(total));
+            QCOMPARE(received.capacity(), received.size()); // every allocation byte fits the reservation
+            for (std::size_t i = 0; i < received.size(); ++i)
+                QCOMPARE(std::to_integer<char>(received[i]), payload[i]);
+        }
+        server.join();
+        QVERIFY(served.load());
+    }
+
     // ---- GitHub #52: only the chosen folders ---------------------------------
 
     // With no way to the journals and folders chosen, only they are indexed,
@@ -4351,6 +4633,35 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(matchesRestarted(alphaPath, u"exfat_offline_rescan_token_445566"_s), 15'000);
         QVERIFY(!matchesRestarted(alphaPath, u"exfat_updated_token_8822"_s));
         restarted.shutdown();
+    }
+
+    void deferredWalkStaysPendingUntilApplied()
+    {
+        QTemporaryDir tree;
+        QTemporaryDir store;
+        QVERIFY(tree.isValid() && store.isValid());
+        QVERIFY(makeScopeTree(tree.path()));
+        const QString t = QDir::toNativeSeparators(tree.path());
+        auto options = walkedOptions(std::vector {t.toStdWString()});
+        {
+            IndexService first(store.path(), options);
+            first.start();
+            QTRY_VERIFY_WITH_TIMEOUT(allReady(first), 30'000);
+            first.shutdown();
+        }
+        const QString later = t + u"\\docs\\offline-pending.txt"_s;
+        QVERIFY(writeBytes(later, 12));
+        options.rescanOnStartup = true;
+        options.rescanDelayMs = 3000;
+        IndexService service(store.path(), options);
+        service.start();
+        QVERIFY(service.hasDeferredWalk()); // even before planning publishes volumes
+        QTRY_COMPARE_WITH_TIMEOUT(service.state(), IndexService::State::Ready, 10'000);
+        QVERIFY(service.hasDeferredWalk());
+        QVERIFY(!indexedIn(service, later)); // the loaded snapshot is queryable, still stale
+        QTRY_VERIFY_WITH_TIMEOUT(indexedIn(service, later) && !service.hasDeferredWalk()
+            && !service.isRefreshing(), 30'000);
+        service.shutdown();
     }
 
     void selectedDrivesRespectAnEmptySelection()
@@ -17515,17 +17826,34 @@ private slots:
         QVERIFY(content->knows(files[3]) && content->knows(pdf) && !content->knows(files[2]));
     }
 
-    // One file larger than the bulk way's queue (ContentIndexer::kBulkQueueBytes)
-    // is read too, alone once nothing else waits: it used to wait for room
-    // for good, and its volume's files after it with it (2026-11-05: a text
-    // limit raised over the queue, a 300 MB .txt).
+    // Oversized payloads retain search coverage through the ordinary reader
+    // without exceeding the bulk handoff budget or blocking later files.
+    void contentBulkFileOverQueue_data()
+    {
+        QTest::addColumn<quint64>("scannedSize");
+        QTest::addColumn<quint64>("deliveredSize");
+        QTest::addColumn<quint64>("extraCapacity");
+        QTest::newRow("over-queue") << quint64(ContentIndexer::kBulkQueueBytes + 1) << quint64(64) << quint64(0);
+        QTest::newRow("over-batch") << quint64(ContentIndexer::kBulkBatchBytes + 1) << quint64(64) << quint64(0);
+        QTest::newRow("short-read") << quint64(128) << quint64(64) << quint64(0);
+        QTest::newRow("grew") << quint64(64) << quint64(128) << quint64(0);
+        QTest::newRow("spare-capacity") << quint64(64) << quint64(64) << quint64(4096);
+    }
+
     void contentBulkFileOverQueue()
     {
+        QFETCH(quint64, scannedSize);
+        QFETCH(quint64, deliveredSize);
+        QFETCH(quint64, extraCapacity);
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::string rootName = wtf8::fromUtf16(wtf8::view(QDir::toNativeSeparators(tmp.path())));
         constexpr int kFiles = 2100; // above the bulk way's threshold
         constexpr std::uint64_t kLarge = ContentIndexer::kBulkQueueBytes + (1u << 20);
+        QFile realLarge(tmp.filePath(u"large.txt"_s));
+        QVERIFY(realLarge.open(QIODevice::WriteOnly));
+        QCOMPARE(realLarge.write("large words "), qint64 {12});
+        realLarge.close();
         auto index = std::make_shared<FileIndex>();
         EntryId large = kNoEntry;
         {
@@ -17538,8 +17866,10 @@ private slots:
                     large = index->add(r, "large.txt", 0);
             }
         }
-        const auto access = std::make_shared<MadeUpAccess>([](std::u16string_view name) {
-            return name == u"large.txt" ? MadeUpBulk::Made {kLarge, "large words "} : MadeUpBulk::Made {64, "tiny words "};
+        const auto access = std::make_shared<MadeUpAccess>([=](std::u16string_view name) {
+            return name == u"large.txt"
+                ? MadeUpBulk::Made {deliveredSize, "incorrect bulk words ", scannedSize, static_cast<std::size_t>(extraCapacity)}
+                : MadeUpBulk::Made {64, "tiny words "};
         });
         auto content = std::make_shared<ContentIndex>(tmp.filePath(u"content"_s));
         ContentIndexer::Source source;
@@ -17559,9 +17889,10 @@ private slots:
         };
         QVERIFY(waitFor([&] { return content->stats().documents == kFiles + 1 && !indexer.reading(); }));
         const ContentIndexer::BulkStats bulk = indexer.bulkStats();
-        QCOMPARE(bulk.files, std::size_t {kFiles + 1});
-        QVERIFY(bulk.mostQueued >= kLarge); // it waited alone
+        QCOMPARE(bulk.files, std::size_t {kFiles});
+        QVERIFY(bulk.mostQueued <= ContentIndexer::kBulkQueueBytes);
         QCOMPARE(matchesOf(*content, u"large words"_s), std::vector<EntryId> {large});
+        QVERIFY(matchesOf(*content, u"incorrect bulk"_s).empty());
         QCOMPARE(matchesOf(*content, u"tiny words"_s).size(), std::size_t {kFiles});
     }
 

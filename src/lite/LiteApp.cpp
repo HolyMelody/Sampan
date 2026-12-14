@@ -1522,6 +1522,7 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
             // syncWithDisk）里，新文件的事件先进 m_journal，扫完才回放。这一段
             // 里新文件搜不到而 --status 仍说 ready，只有 refreshing 说得出来。
             out += QStringLiteral(",\"refreshing\":") + (m_index->isRefreshing() ? QStringLiteral("true") : QStringLiteral("false"));
+            out += QStringLiteral(",\"refresh_pending\":") + (m_index->hasDeferredWalk() ? QStringLiteral("true") : QStringLiteral("false"));
             // B7: what the change watcher really holds against what it was asked
             // to hold — the only place the silent fallback (a volume root that
             // could not be opened, replaced by its folders or by nothing) shows.
@@ -1577,9 +1578,16 @@ void LiteApp::onCliRequest(const std::shared_ptr<CliPipeCtx>& ctx, const QString
     }
     // --quit: the documented way out when no menu can be reached.
     if (obj.value(QStringLiteral("quit")).toBool()) {
+        const bool waitSave = obj.value(QStringLiteral("wait_save")).toBool();
+        const bool saved = !waitSave || !m_index || m_index->shutdown();
         {
             std::lock_guard lock(ctx->mutex);
-            ctx->response = QByteArrayLiteral("{\"ok\":true,\"quitting\":true}\n");
+            if (!waitSave)
+                ctx->response = QByteArrayLiteral("{\"ok\":true,\"quitting\":true,\"saved\":null}\n");
+            else if (saved)
+                ctx->response = QByteArrayLiteral("{\"ok\":true,\"quitting\":true,\"saved\":true}\n");
+            else
+                ctx->response = QByteArrayLiteral("{\"ok\":false,\"quitting\":true,\"saved\":false,\"error\":\"snapshot save failed\"}\n");
             ctx->done = true;
         }
         ctx->cv.notify_one();

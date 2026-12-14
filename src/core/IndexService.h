@@ -300,7 +300,9 @@ public:
     // goes on from its position; a walked one is read from its MFT when the
     // new access can. GUI thread.
     void setVolumeAccess(std::shared_ptr<ntfs::VolumeAccess> access);
-    void shutdown(); // stops threads, saves the snapshot; idempotent
+    // Stops threads and saves dirty state. False means the final snapshot could
+    // not be saved. Repeated calls return the same result. GUI thread only.
+    bool shutdown();
 
     // Moves the index files to `folder`, in the background: searches go on,
     // the content indexer waits meanwhile. Reports through moveProgress()
@@ -355,6 +357,10 @@ public:
     // far each is read. A change is told by sharesChanged().
     std::vector<remotecontent::Indexer::Status> shareContent() const { return m_shareContent->statuses(); }
     bool isRefreshing() const noexcept { return m_refreshing.load(); }
+    // Refresh planning or a delayed walk is still outstanding. This includes
+    // waiting for access after loading a snapshot that can already be queried.
+    // isRefreshing() means syncWithDisk is actively applying a walk.
+    bool hasDeferredWalk() const noexcept { return m_deferredWalkPending.load(); }
     // The snapshot is being written (every 30 minutes at most, and on exit).
     bool saving() const noexcept { return m_saving.load(); }
     std::size_t itemCount() const;
@@ -600,6 +606,7 @@ private:
     std::atomic<std::shared_ptr<const HiddenFolders>> m_hidden; // Options::hidden
     std::atomic<State> m_state {State::Idle};
     std::atomic<bool> m_refreshing {false};
+    std::atomic<bool> m_deferredWalkPending {false};
     // Which volumes are followed is known (contentVolumes): from a little
     // after a snapshot is loaded, when the index is Ready already.
     std::atomic<bool> m_volumesKnown {false};
@@ -714,6 +721,7 @@ private:
     mutable std::mutex m_foldersMutex;
     std::vector<FolderStatus> m_folderStatus; // folderStatuses(); guarded by m_foldersMutex
     bool m_stopped = false;
+    bool m_shutdownSaved = true;
 };
 
 // GitHub #52: the chosen folders to walk again now, as they stand

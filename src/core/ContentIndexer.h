@@ -114,17 +114,20 @@ public:
         std::size_t confirmed = 0; // files to check that their records showed unchanged (not opened)
         std::size_t verified = 0; // WINSHUN_BULK_VERIFY: read the usual way too and compared
         std::size_t verifyMismatches = 0;
-        std::uint64_t mostQueued = 0; // the most bytes delivered and waiting for a reader at once
+        std::uint64_t mostQueued = 0; // peak handoff reservations, including queued and reader-held payloads
     };
     BulkStats bulkStats() const noexcept;
-    // A session's files are fetched in batches of up to kBulkBatchBytes; what
-    // waits in memory for a reader and what is on its way stays within
-    // kBulkQueueBytes, for all sessions together. A batch larger than that
-    // (one large file) goes alone once nothing waits: it would wait for good
-    // otherwise. Measured 2026-11-05 (wsbench --service --content, 4 volumes,
-    // 495k files): with 256 MB and 64 MB batches, counted only once delivered,
-    // 310-385 MB waited, the main part of a 660-810 MB high; 64 and 16 MB,
-    // batches counted from the moment they are asked for, are as fast.
+    // A session's files are fetched in batches of up to kBulkBatchBytes. Raw
+    // payload reservations, queued allocations, and allocations held by readers
+    // stay within kBulkQueueBytes across sessions. A worker releases the raw
+    // allocation before returning its reservation, so dequeuing cannot make
+    // memory look free while the bytes are still live. Files larger than a batch use the
+    // ordinary bounded reader instead. This raw-byte budget excludes parsed
+    // grams, document-extractor memory, and BulkSource internal read buffers
+    // or unexpected deliveries rejected before enqueueing. It is not an RSS
+    // limit. Historical measurement from
+    // 2026-11-05 counted bytes only until delivery and therefore does not
+    // verify this bound or its current performance.
     static constexpr std::uint64_t kBulkBatchBytes = 16ull << 20;
     static constexpr std::uint64_t kBulkQueueBytes = 64ull << 20;
     struct Timing {

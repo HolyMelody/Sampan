@@ -1381,8 +1381,8 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
     };
 
     // The bulk way's hand-overs: files whose bytes a session delivered, for a
-    // reader thread to take the grams out of (`ready`: kBulkQueueBytes of
-    // them at most, with those of the batches on their way, `coming`), and
+    // reader thread to take the grams out of (queued and reader-held bytes,
+    // plus reserved batches on their way, share kBulkQueueBytes), and
     // files a session will not give, for the usual way (`late`). `feeders`:
     // sessions still at work.
     struct Ready {
@@ -1395,7 +1395,7 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
     std::condition_variable bulkRoom; // pending bytes went down (or the pass ends)
     std::deque<Ready> ready;
     std::deque<const Work*> late;
-    std::size_t pendingBytes = 0; // under bulkMutex
+    std::size_t pendingBytes = 0; // under bulkMutex: queued and reader-held allocations
     std::uint64_t comingBytes = 0; // under bulkMutex: of batches asked for, not delivered yet
     std::atomic<int> feeders {static_cast<int>(bulkVolumes.size())};
     const auto bulkLeft = [&] {
@@ -1591,17 +1591,23 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
                     if (!ready.empty()) {
                         delivered = std::move(ready.front());
                         ready.pop_front();
-                        pendingBytes -= delivered->bytes.size();
                     } else if (!late.empty()) {
                         lateWork = late.front();
                         late.pop_front();
                     }
                 }
                 if (delivered) {
-                    bulkRoom.notify_all();
                     if (!takeGrams(*delivered))
                         full = true;
-                    doneWith(*delivered->work);
+                    const Work* completed = delivered->work;
+                    const std::size_t bytes = delivered->bytes.size();
+                    delivered.reset(); // release the raw allocation before making its room available
+                    {
+                        std::lock_guard lock(bulkMutex);
+                        pendingBytes -= bytes;
+                    }
+                    bulkRoom.notify_all();
+                    doneWith(*completed);
                     busy.fetch_sub(1);
                     continue;
                 }
@@ -1802,6 +1808,12 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
         std::size_t at = 0;
         while (at < data.size() && !cancelled() && !full.load()) {
             activity.stage("bulk-wait-for-readers-or-search");
+            if (data[at]->size > kBulkBatchBytes) {
+                const std::uint32_t ticket = data[at++]->ticket;
+                got[ticket] = true; // ordinary reader handles this bounded file
+                back.push_back(ticketWork[ticket]);
+                continue;
+            }
             std::vector<std::uint32_t> tickets;
             std::uint64_t batchBytes = 0;
             while (at < data.size() && (tickets.empty() || batchBytes + data[at]->size <= kBulkBatchBytes)) {
@@ -1813,20 +1825,23 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
             {
                 // Room in memory, and nobody searching (the readers wait then
                 // too). The room is counted with the batches on their way:
-                // checked, then counted once delivered, every session's batch
-                // could come on top of a full queue (Docs: pitfalls). A batch
-                // larger than all the room goes once nothing waits or comes.
+                // if counted only once delivered, concurrent sessions could
+                // all land on top of a full queue (Docs: pitfalls).
                 std::unique_lock lock(bulkMutex);
                 const auto roomFor = [&] {
                     const std::uint64_t taken = pendingBytes + comingBytes;
-                    return taken == 0 || taken + batchBytes <= kBulkQueueBytes;
+                    return taken + batchBytes <= kBulkQueueBytes;
                 };
                 while (!cancelled() && !full.load()
                     && (!roomFor() || hold.load() || m_content->searching() || searchBoxHolds()))
                     bulkRoom.wait_for(lock, 100ms);
                 go = !cancelled() && !full.load();
-                if (go)
+                if (go) {
                     comingBytes += batchBytes;
+                    const std::uint64_t reserved = pendingBytes + comingBytes;
+                    if (reserved > m_bulk.mostQueued.load(std::memory_order_relaxed))
+                        m_bulk.mostQueued.store(reserved, std::memory_order_relaxed);
+                }
             }
             if (!go)
                 break;
@@ -1835,15 +1850,24 @@ bool ContentIndexer::pass(const Options& options, std::stop_token stop)
             const bool fetched = session->fetch(tickets, [&](std::uint32_t ticket, std::vector<std::byte>&& bytes) {
                 if (ticket >= ticketWork.size() || !byTicket[ticket] || got[ticket])
                     return;
+                if (std::find(tickets.begin(), tickets.end(), ticket) == tickets.end())
+                    return; // a source may only deliver tickets reserved for this batch
                 got[ticket] = true;
                 const ntfs::BulkFile& f = *byTicket[ticket];
                 std::lock_guard lock(bulkMutex);
-                const std::uint64_t counted = std::min<std::uint64_t>(bytes.size(), batchLeft);
-                batchLeft -= counted;
-                comingBytes -= counted;
+                // Each ticket owns its scanned size in the reservation, even
+                // when the source delivers fewer bytes or excess capacity.
+                batchLeft -= f.size;
+                comingBytes -= f.size;
+                if (bytes.size() != f.size || bytes.capacity() != bytes.size()) {
+                    std::vector<std::byte>().swap(bytes);
+                    back.push_back(ticketWork[ticket]);
+                    return; // changed during scan: use the bounded ordinary reader
+                }
                 pendingBytes += bytes.size();
-                if (pendingBytes > m_bulk.mostQueued.load(std::memory_order_relaxed))
-                    m_bulk.mostQueued.store(pendingBytes, std::memory_order_relaxed);
+                const std::uint64_t reserved = pendingBytes + comingBytes;
+                if (reserved > m_bulk.mostQueued.load(std::memory_order_relaxed))
+                    m_bulk.mostQueued.store(reserved, std::memory_order_relaxed);
                 ready.push_back({ticketWork[ticket], since,
                     ContentIndex::stampOf(static_cast<std::int64_t>(f.size), f.modified), std::move(bytes)});
                 room.notify_one();
