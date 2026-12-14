@@ -4664,6 +4664,53 @@ private slots:
         service.shutdown();
     }
 
+    void shutdownReportsSnapshotSaveAndIsIdempotent()
+    {
+        QTemporaryDir tree;
+        QTemporaryDir store;
+        QVERIFY(tree.isValid() && store.isValid());
+        QVERIFY(makeScopeTree(tree.path()));
+        const QString root = QDir::toNativeSeparators(tree.path());
+        auto options = walkedOptions(std::vector {root.toStdWString()});
+
+        IndexService saved(store.path(), options);
+        saved.start();
+        QTRY_VERIFY_WITH_TIMEOUT(allReady(saved), 30'000);
+        QVERIFY(saved.shutdown());
+        QVERIFY(saved.shutdown());
+        QVERIFY(QFileInfo::exists(indexfolder::snapshotPath(store.path())));
+
+        QTemporaryDir failedStore;
+        QVERIFY(failedStore.isValid());
+        // A directory at the snapshot filename makes atomic snapshot replacement
+        // fail without touching any user or deployed index. Startup treats it as
+        // a bad snapshot and builds from the isolated test tree.
+        QVERIFY(QDir().mkpath(indexfolder::snapshotPath(failedStore.path())));
+        IndexService failed(failedStore.path(), options);
+        failed.start();
+        QTRY_VERIFY_WITH_TIMEOUT(allReady(failed), 30'000);
+        QVERIFY(!failed.shutdown());
+        QVERIFY(!failed.shutdown());
+
+        QTemporaryDir scopeFailureStore;
+        QVERIFY(scopeFailureStore.isValid());
+        QVERIFY(QDir().mkpath(indexfolder::scopePath(scopeFailureStore.path())));
+        IndexService scopeFailed(scopeFailureStore.path(), options);
+        scopeFailed.start();
+        QTRY_VERIFY_WITH_TIMEOUT(allReady(scopeFailed), 30'000);
+        QVERIFY(!scopeFailed.shutdown());
+        QVERIFY(!scopeFailed.shutdown());
+        QVERIFY(QFileInfo(indexfolder::snapshotPath(scopeFailureStore.path())).isFile());
+        QVERIFY(QFileInfo(indexfolder::scopePath(scopeFailureStore.path())).isDir());
+
+        QTemporaryDir idleStore;
+        QVERIFY(idleStore.isValid());
+        IndexService idle(idleStore.path(), options);
+        QCOMPARE(idle.state(), IndexService::State::Idle);
+        QVERIFY(!idle.shutdown());
+        QVERIFY(!idle.shutdown());
+    }
+
     void selectedDrivesRespectAnEmptySelection()
     {
         QVERIFY(volumeSelected(L"C:", std::nullopt));

@@ -300,8 +300,9 @@ public:
     // goes on from its position; a walked one is read from its MFT when the
     // new access can. GUI thread.
     void setVolumeAccess(std::shared_ptr<ntfs::VolumeAccess> access);
-    // Stops threads and saves dirty state. False means the final snapshot could
-    // not be saved. Repeated calls return the same result. GUI thread only.
+    // Stops threads and saves dirty state. False means startup did not reach
+    // Ready, or the final snapshot or scope file could not be saved. Repeated
+    // calls return the same result. GUI thread only.
     bool shutdown();
 
     // Moves the index files to `folder`, in the background: searches go on,

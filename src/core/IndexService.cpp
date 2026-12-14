@@ -1700,7 +1700,11 @@ bool IndexService::shutdown()
     m_watcher.store(nullptr);
     if (m_pendingSave.valid())
         m_pendingSave.wait();
-    if (!m_options.snapshotOnly && unsaved().any())
+    // A startup interrupted before Ready has no complete in-memory snapshot
+    // to acknowledge, even if its dirty flags have not been set yet.
+    if (state() != State::Ready)
+        m_shutdownSaved = false;
+    else if (!m_options.snapshotOnly && unsaved().any())
         m_shutdownSaved = saveSnapshot(); // report failure to clients waiting for persistence
     m_shareContent->stop();
     m_shares->stop();
@@ -4058,8 +4062,11 @@ IndexService::Save IndexService::writeSnapshot(const QString& path, std::vector<
             }
         }
         scope.folders = folderStatuses();
-        if (!writeScopeFile(path, scope))
+        if (!writeScopeFile(path, scope)) {
             qWarning("WinShun: cannot save the chosen folders' state beside %ls", qUtf16Printable(QDir::toNativeSeparators(path)));
+            m_dirty = true;
+            return Save::Failed;
+        }
         return Save::Written;
     }
     m_dirty = true;
