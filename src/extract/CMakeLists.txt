@@ -34,6 +34,7 @@ target_include_directories(wsextract_api INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(wsextract STATIC
     Cfb.cpp Cfb.h
     Doc.cpp
+    Epub.cpp
     DocText.h
     Extract.cpp Extract.h
     Formats.h

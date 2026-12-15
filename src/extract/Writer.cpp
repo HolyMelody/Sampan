@@ -1,5 +1,7 @@
 #include "Writer.h"
 
+#include <algorithm>
+
 namespace ws::extract {
 
 using doctext::Place;
@@ -37,7 +39,11 @@ std::uint16_t Writer::addSheet(std::string_view utf8Name)
     if (m_out.sheets.size() >= doctext::kMaxSheets)
         return Place::kNoSheet;
     std::string name;
-    for (const char c : utf8Name.substr(0, 255))
+    std::size_t limit = std::min<std::size_t>(utf8Name.size(), 255);
+    while (limit < utf8Name.size() && limit > 0
+        && (static_cast<unsigned char>(utf8Name[limit]) & 0xC0) == 0x80)
+        --limit;
+    for (const char c : utf8Name.substr(0, limit))
         name.push_back(static_cast<unsigned char>(c) < 0x20 ? ' ' : c);
     m_out.sheets.push_back(std::move(name));
     return static_cast<std::uint16_t>(m_out.sheets.size() - 1);

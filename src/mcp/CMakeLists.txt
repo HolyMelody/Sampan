@@ -22,6 +22,7 @@ qt_add_library(wsmcp STATIC
     IsoTime.cpp IsoTime.h
     McpServer.cpp McpServer.h
     McpTools.cpp McpTools.h
+    ReadingLedger.cpp ReadingLedger.h
     PipeServer.cpp PipeServer.h
     Visibility.cpp Visibility.h
 )
@@ -36,3 +37,12 @@ set_target_properties(WinShunMcp PROPERTIES WIN32_EXECUTABLE OFF)
 target_link_libraries(WinShunMcp PRIVATE wsmcp_proto)
 
 install(TARGETS WinShunMcp RUNTIME DESTINATION .)
+
+# Sampan uses the same relay protocol without WinShun launch/task support.
+# Its default endpoint and cache are profile-specific, separate from WinShun.
+qt_add_executable(SampanMcp relay/main.cpp)
+set_target_properties(SampanMcp PROPERTIES WIN32_EXECUTABLE OFF)
+target_compile_definitions(SampanMcp PRIVATE SAMPAN_MCP)
+target_include_directories(SampanMcp PRIVATE ${PROJECT_SOURCE_DIR}/src/lite)
+target_link_libraries(SampanMcp PRIVATE wsmcp_proto)
+install(TARGETS SampanMcp RUNTIME DESTINATION .)

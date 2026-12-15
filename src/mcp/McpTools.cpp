@@ -10,6 +10,7 @@
 #include "PathText.h"
 #include "Pipe.h"
 #include "Query.h"
+#include "ReadingLedger.h"
 #include "SearchEngine.h"
 #include "ShareIndexer.h"
 #include "ShareLister.h"
@@ -20,6 +21,7 @@
 #include "Wtf8.h"
 
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -27,6 +29,7 @@
 #include <QFileInfo>
 #include <QPointer>
 #include <QJsonDocument>
+#include <QUuid>
 
 #include <windows.h>
 
@@ -866,6 +869,25 @@ Opened openGiven(AsideContext& aside, const QString& native, const std::vector<Q
     return opened;
 }
 
+// Task entries keep the indexed spelling shown to the caller, which may pass
+// through a junction or another path alias. Reopen it before checking
+// visibility so the permission check uses the same final path as task start.
+bool callerCanReadFile(AsideContext& aside, const QString& path, const std::vector<QString>& excluded,
+    const std::function<bool(const QString&)>& offline, QString* reason = nullptr)
+{
+    if (path.isEmpty() || excludedIndexPath(excluded, path)) {
+        if (reason) *reason = path.isEmpty() ? u"empty_path"_s : u"excluded_path"_s;
+        return false;
+    }
+    const Opened opened = openGiven(aside, nativePath(path), excluded, offline);
+    if (opened.reach != Reach::Ok) { if (reason) *reason = u"open_failed"_s; return false; }
+    if (opened.isDir()) { if (reason) *reason = u"path_is_directory"_s; return false; }
+    if (!aside.sees(opened.seen)) { if (reason) *reason = u"directory_not_visible"_s; return false; }
+    if (!aside.canRead(opened.seen)) { if (reason) *reason = u"file_not_readable"_s; return false; }
+    if (reason) reason->clear();
+    return true;
+}
+
 // search_content's timeout_ms, as the call has it (the handler says what is
 // wrong with it).
 int contentTimeout(const QJsonObject& arguments)
@@ -1032,6 +1054,7 @@ ToolHost::ToolHost(Services services, QObject* parent)
             return service && path.startsWith(u"\\\\") && service->shares().offline(path.toStdWString());
         };
     }
+    m_readingLedger = std::make_unique<ReadingLedger>();
     addTools();
     m_names = makeLane(m_services.engine);
     // Two lanes on one engine would cancel each other's searches: content
@@ -1704,6 +1727,8 @@ void ToolHost::addTools()
             {u"limit"_s, integer(u"How many matching files at most"_s, 1, kMaxContent, kDefaultContent)},
             {u"timeout_ms"_s, integer(u"How long to search before returning what was found"_s, kMinTimeoutMs, kMaxTimeoutMs, kDefaultTimeoutMs)},
             {u"include_system"_s, boolean(u"Also look in system, program and tool folders (node_modules, .git…)"_s, false)},
+            {u"extensions"_s, array(typed("string", u"Extension without the dot, e.g. cpp"_s), u"Only these extensions, intersected with query filters"_s)},
+            {u"exclude_folders"_s, array(typed("string", u"Full path"_s), u"Skip these folders and descendants before reading any files"_s)},
             {u"folders"_s, array(typed("string", u"Full path"_s), u"Only in these folders and the folders in them; default: everywhere. A folder named is searched even if it is a system or program folder."_s)}},
         {u"query"_s});
     content.outputSchema = object({{u"items"_s, array(object({{u"path"_s, typed("string", u"Full Windows path"_s)},
@@ -1723,6 +1748,63 @@ void ToolHost::addTools()
     content.engine = Tool::Engine::Content;
     content.run = [this](const std::shared_ptr<Call>& call) { searchContent(call); };
     m_tools.push_back(std::move(content));
+
+    Tool semantic;
+    semantic.name = u"search_semantic"_s;
+    semantic.title = u"Search document meaning"_s;
+    semantic.description = u"Find indexed documents by meaning rather than exact words. Uses the optional local semantic model; when unavailable, use search_content."_s;
+    semantic.inputSchema = object({{u"query"_s, typed("string", u"Question or concept to find"_s)},
+        {u"limit"_s, integer(u"How many matching passages at most"_s, 1, 100, 10)}}, {u"query"_s});
+    semantic.outputSchema = object({{u"state"_s, typed("string", u"ready, disabled, model_unavailable, indexing or error"_s)},
+        {u"hits"_s, array(object({{u"path"_s, typed("string", u"Source file"_s)}, {u"where"_s, typed("string", u"Passage location"_s)},
+            {u"snippet"_s, typed("string", u"Matching passage"_s)}, {u"score"_s, typed("number", u"Similarity score"_s)}}), u"Best passages"_s)}});
+    semantic.annotations = annotations(true, true); semantic.gate = Tool::Gate::Documents;
+    semantic.offered = static_cast<bool>(m_services.searchSemantic);
+    semantic.run = [this](const std::shared_ptr<Call>& call) { searchSemantic(call); }; m_tools.push_back(std::move(semantic));
+
+    Tool semanticInfo;
+    semanticInfo.name = u"semantic_status"_s; semanticInfo.title = u"Semantic search status"_s;
+    semanticInfo.description = u"Show whether the optional semantic index and local model are ready."_s;
+    semanticInfo.inputSchema = object({}); semanticInfo.outputSchema = object({{u"state"_s, typed("string", u"Semantic service state"_s)}});
+    semanticInfo.annotations = annotations(true, true); semanticInfo.gate = Tool::Gate::Documents;
+    semanticInfo.offered = static_cast<bool>(m_services.semanticStatus);
+    semanticInfo.run = [this](const std::shared_ptr<Call>& call) { semanticStatus(call); }; m_tools.push_back(std::move(semanticInfo));
+
+    Tool semanticIndex;
+    semanticIndex.name = u"index_semantic"_s; semanticIndex.title = u"Index documents for semantic search"_s;
+    semanticIndex.description = u"Read complete, visible indexed documents under the explicitly named folders and add their passages to semantic search. Limited to 500 files per call. Partial or changed reads do not replace existing vectors."_s;
+    semanticIndex.inputSchema = object({{u"folders"_s, array(typed("string", u"Full path; required to bound the scan"_s), u"Folders to index"_s)},
+        {u"limit"_s, integer(u"Maximum documents to process"_s, 1, 500, 100)}}, {u"folders"_s});
+    semanticIndex.outputSchema = object({{u"checked"_s, typed("integer", u"Documents examined"_s)}, {u"indexed"_s, typed("integer", u"Documents added"_s)},
+        {u"failed"_s, typed("integer", u"Documents skipped or failed"_s)}});
+    semanticIndex.annotations = annotations(false, true); semanticIndex.gate = Tool::Gate::Documents;
+    semanticIndex.offered = static_cast<bool>(m_services.indexSemanticDocument);
+    semanticIndex.run = [this](const std::shared_ptr<Call>& call) { indexSemantic(call); }; m_tools.push_back(std::move(semanticIndex));
+
+    Tool ocrSearch;
+    ocrSearch.name = u"search_ocr"_s; ocrSearch.title = u"Search OCR text in scanned documents"_s;
+    ocrSearch.description = u"Find text recognized from scanned PDF pages and images. Requires the optional OCR index; exact-text search remains available through search_content."_s;
+    ocrSearch.inputSchema = object({{u"query"_s, typed("string", u"Words to find"_s)}, {u"filters"_s, object({})}}, {u"query"_s});
+    ocrSearch.outputSchema = object({{u"state"_s, typed("string", u"OCR index state"_s)}, {u"hits"_s, array(object({{u"path"_s, typed("string", u"Source image or PDF"_s)},
+        {u"snippet"_s, typed("string", u"Recognized text"_s)}}), u"OCR matches"_s)}});
+    ocrSearch.annotations = annotations(true, true); ocrSearch.gate = Tool::Gate::Documents;
+    ocrSearch.offered = static_cast<bool>(m_services.searchOcr); ocrSearch.run = [this](const std::shared_ptr<Call>& call) { searchOcr(call); };
+    m_tools.push_back(std::move(ocrSearch));
+
+    Tool ocrInfo; ocrInfo.name = u"ocr_status"_s; ocrInfo.title = u"OCR index status"_s;
+    ocrInfo.description = u"Show OCR index availability and scan counts."_s; ocrInfo.inputSchema = object({});
+    ocrInfo.outputSchema = object({{u"state"_s, typed("string", u"disabled, missing, no_recognized_text, ready or error"_s)}});
+    ocrInfo.annotations = annotations(true, true); ocrInfo.gate = Tool::Gate::Documents; ocrInfo.offered = static_cast<bool>(m_services.ocrStatus);
+    ocrInfo.run = [this](const std::shared_ptr<Call>& call) { ocrStatus(call); }; m_tools.push_back(std::move(ocrInfo));
+
+    Tool ocrScan; ocrScan.name = u"scan_ocr"_s; ocrScan.title = u"Scan folders with OCR"_s;
+    ocrScan.description = u"Start a cancellable OCR scan of explicitly named folders. The result reports processed and pending files; it does not claim the whole library is complete unless the scan says so."_s;
+    ocrScan.inputSchema = object({{u"folders"_s, array(typed("string", u"Full folder path; at least one is required"_s), u"Folders to scan"_s)},
+        {u"retry"_s, boolean(u"Retry prior OCR errors"_s, false)}}, {u"folders"_s});
+    ocrScan.outputSchema = object({{u"checked"_s, typed("integer", u"Files checked"_s)}, {u"recognized"_s, typed("integer", u"Files with recognized text"_s)},
+        {u"recheck"_s, typed("integer", u"Files requiring later recheck"_s)}, {u"complete"_s, typed("boolean", u"Whether the scan finished"_s)}});
+    ocrScan.annotations = annotations(false, true); ocrScan.gate = Tool::Gate::Documents; ocrScan.offered = static_cast<bool>(m_services.startOcrScan);
+    ocrScan.run = [this](const std::shared_ptr<Call>& call) { scanOcr(call); }; m_tools.push_back(std::move(ocrScan));
 
     Tool recent;
     recent.name = u"recent_files"_s;
@@ -1986,14 +2068,16 @@ void ToolHost::addTools()
     text.description = u"The text of one file: a document's (Word, Excel, PowerPoint, PDF, WPS) as Win顺 read it out, "
                        "with [page N], [slide N] and [sheet Name] lines where those begin, or a text file's (txt, md, "
                        "csv, code…). Use it to see what a file found by search_files or search_content says. A long "
-                       "text comes in parts: pass next_offset as offset for the next one."_s;
+                       "text comes in parts: pass next_offset as offset and source_version as expected_version for the next one. A changed source returns source_changed without text."_s;
     text.inputSchema = object({{u"path"_s, typed("string", u"Full path of the file"_s)},
                                   {u"offset"_s, integer(u"Where to start, in characters"_s, 0, std::numeric_limits<int>::max(), 0)},
-                                  {u"max_chars"_s, integer(u"Characters at most"_s, kMinTextChars, kMaxTextChars, kDefaultTextChars)}},
+                                  {u"max_chars"_s, integer(u"Characters at most"_s, kMinTextChars, kMaxTextChars, kDefaultTextChars)},
+                                  {u"expected_version"_s, typed("string", u"Required when offset is greater than 0: source_version of the previous part"_s)}},
         {u"path"_s});
     text.outputSchema = object({{u"path"_s, typed("string", u"The file"_s)},
         {u"kind"_s, choice(u"A document or a text file"_s, {u"document"_s, u"text"_s}, u"text"_s)},
         {u"text"_s, typed("string", u"The text from offset"_s)}, {u"chars"_s, typed("integer", u"Length of the whole text"_s)},
+        {u"source_version"_s, typed("string", u"Opaque version of the opened source and returned extraction; not a hash of the original file bytes"_s)},
         {u"offset"_s, typed("integer", u"Where this part starts"_s)},
         {u"next_offset"_s, typed("integer", u"Where the rest starts; absent at the end"_s)},
         {u"cut"_s, typed("boolean", u"The file holds more than Win顺 reads (16 MB of text)"_s)},
@@ -2050,6 +2134,98 @@ void ToolHost::addTools()
     files.gate = Tool::Gate::Documents;
     files.run = [this](const std::shared_ptr<Call>& call) { listFiles(call); };
     m_tools.push_back(std::move(files));
+
+    Tool batch;
+    batch.name = u"reading_task_start"_s;
+    batch.title = u"Start a batch reading task"_s;
+    batch.description = u"Create a durable snapshot of files from list_documents for an AI reading task. The task records progress only; the AI client reads each file with read_file_text and writes summaries after a complete read. Paths are rechecked against current AI visibility and read permission."_s;
+    batch.inputSchema = object({{u"task_id"_s, typed("string", u"Optional unique task identifier; generated when omitted"_s)},
+        {u"title"_s, typed("string", u"Short human-readable task title"_s)},
+        {u"paths"_s, array(typed("string", u"Absolute file path returned by list_files or list_documents"_s), u"Files to include, at most 5000"_s)}},
+        {u"paths"_s});
+    batch.outputSchema = object({{u"task_id"_s, typed("string", u"Identifier used by the other reading_task tools"_s)},
+        {u"files"_s, typed("integer", u"Files in the durable snapshot"_s)},
+        {u"status"_s, typed("string", u"Initial task state"_s)}});
+    batch.annotations = annotations(false, false);
+    batch.gate = Tool::Gate::Documents;
+    batch.run = [this](const std::shared_ptr<Call>& call) { readingTaskStart(call); };
+    m_tools.push_back(std::move(batch));
+
+    Tool taskList;
+    taskList.name = u"reading_tasks"_s;
+    taskList.title = u"List saved reading tasks"_s;
+    taskList.description = u"List recent task summaries so an AI client can resume after restarting. File paths are checked against current AI visibility before they are returned."_s;
+    taskList.inputSchema = object({{u"limit"_s, integer(u"How many recent tasks at most"_s, 20, 1, 100)}});
+    taskList.outputSchema = object({{u"items"_s, array(object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"title"_s, typed("string", u"Task title"_s)}, {u"status"_s, typed("string", u"running, needs_review, or complete"_s)},
+        {u"visible_files"_s, typed("integer", u"Files still visible to AI"_s)}, {u"done"_s, typed("integer", u"Completed reads"_s)},
+        {u"pending"_s, typed("integer", u"Files awaiting reading"_s)}, {u"failed"_s, typed("integer", u"Failed or incomplete files"_s)},
+        {u"updated_at"_s, typed("string", u"Last update time"_s)}}), u"Recent task summaries"_s)}});
+    taskList.annotations = annotations(true, true);
+    taskList.gate = Tool::Gate::Documents;
+    taskList.run = [this](const std::shared_ptr<Call>& call) { readingTasks(call); };
+    m_tools.push_back(std::move(taskList));
+
+    Tool taskStatus;
+    taskStatus.name = u"reading_task_status"_s;
+    taskStatus.title = u"Read a task's saved progress"_s;
+    taskStatus.description = u"Get a page of the task snapshot and its checkpoints. Pending, reading, retry, done, failed, and incomplete states distinguish files that still need work. Current AI visibility is checked before paths are returned."_s;
+    taskStatus.inputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"cursor"_s, integer(u"Start item index"_s, 0, 0, 100000)}, {u"limit"_s, integer(u"Items on this page"_s, 50, 1, 100)}},
+        {u"task_id"_s});
+    taskStatus.outputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"title"_s, typed("string", u"Task title"_s)}, {u"status"_s, typed("string", u"Task state"_s)},
+        {u"items"_s, array(object({{u"path"_s, typed("string", u"Visible source path"_s)},
+            {u"status"_s, typed("string", u"pending, reading, retry, done, failed, or incomplete"_s)},
+            {u"source_version"_s, typed("string", u"Version used for the last read"_s)},
+            {u"next_offset"_s, typed("integer", u"Resume offset in characters"_s)},
+            {u"cut"_s, typed("boolean", u"True when source extraction was incomplete"_s)},
+            {u"retry_count"_s, typed("integer", u"Retries from the beginning"_s)},
+            {u"error"_s, typed("string", u"Last read error"_s)},
+            {u"summary"_s, typed("string", u"Summary supplied by the AI client"_s)}}), u"Page of visible files"_s)},
+        {u"returned"_s, typed("integer", u"Items in this page"_s)},
+        {u"visible_files"_s, typed("integer", u"Visible files in the task"_s)},
+        {u"next_cursor"_s, typed("integer", u"Start index for the next page"_s)}});
+    taskStatus.annotations = annotations(true, true);
+    taskStatus.gate = Tool::Gate::Documents;
+    taskStatus.run = [this](const std::shared_ptr<Call>& call) { readingTaskStatus(call); };
+    m_tools.push_back(std::move(taskStatus));
+
+    Tool checkpoint;
+    checkpoint.name = u"reading_task_checkpoint"_s;
+    checkpoint.title = u"Save reading progress and summary"_s;
+    checkpoint.description = u"Record the next_offset and source_version returned by read_file_text. For a changed source restart at offset 0. Set finished=true only at end of text; cut=true remains incomplete and cannot accept a summary. An optional summary is saved only after a complete, version-matched read. Sampan stores the client's summary but does not generate it."_s;
+    checkpoint.inputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"path"_s, typed("string", u"Source path from the task"_s)},
+        {u"source_version"_s, typed("string", u"source_version from read_file_text"_s)},
+        {u"next_offset"_s, integer(u"Next character offset; 0 restarts"_s, 0, 0, std::numeric_limits<int>::max())},
+        {u"finished"_s, boolean(u"True when no next_offset was returned"_s, false)},
+        {u"cut"_s, boolean(u"The extraction result's cut flag"_s, false)},
+        {u"error"_s, typed("string", u"Optional read/extraction failure"_s)},
+        {u"summary"_s, typed("string", u"Optional summary generated by the AI client; only saved for a complete read"_s)}},
+        {u"task_id"_s, u"path"_s, u"source_version"_s, u"next_offset"_s, u"finished"_s, u"cut"_s});
+    checkpoint.outputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"task_status"_s, typed("string", u"Updated overall task state"_s)},
+        {u"item_status"_s, typed("string", u"Updated file state"_s)},
+        {u"summary_saved"_s, typed("boolean", u"Whether the supplied summary was stored"_s)}});
+    checkpoint.annotations = annotations(false, true);
+    checkpoint.gate = Tool::Gate::Documents;
+    checkpoint.run = [this](const std::shared_ptr<Call>& call) { readingTaskCheckpoint(call); };
+    m_tools.push_back(std::move(checkpoint));
+
+    Tool retry;
+    retry.name = u"reading_task_retry"_s;
+    retry.title = u"Retry a failed reading task item"_s;
+    retry.description = u"Reset one failed or incomplete file to offset zero. The AI client then starts reading it again with read_file_text."_s;
+    retry.inputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"path"_s, typed("string", u"Visible source path"_s)}}, {u"task_id"_s, u"path"_s});
+    retry.outputSchema = object({{u"task_id"_s, typed("string", u"Task identifier"_s)},
+        {u"retry_count"_s, typed("integer", u"Updated retry count"_s)},
+        {u"status"_s, typed("string", u"Item state after reset"_s)}});
+    retry.annotations = annotations(false, false);
+    retry.gate = Tool::Gate::Documents;
+    retry.run = [this](const std::shared_ptr<Call>& call) { readingTaskRetry(call); };
+    m_tools.push_back(std::move(retry));
 
     // ws plugin: one handler in the app for them all (Services::plugins),
     // which reads the arguments itself. No schema: they are never listed.
@@ -2158,8 +2334,25 @@ void ToolHost::searchContent(const std::shared_ptr<Call>& call)
     const bool system = args.boolean(u"include_system"_s, false);
     const bool regex = args.boolean(u"regex"_s, false);
     QStringList folders = args.strings(u"folders"_s);
+    QStringList extensions = args.strings(u"extensions"_s);
+    QStringList excludedFolders = args.strings(u"exclude_folders"_s);
     if (!args.error().isEmpty())
         return finish(call, {{}, true, args.error()});
+    for (QString& ext : extensions) {
+        ext = ext.trimmed().toLower();
+        if (ext.startsWith(u'.'))
+            ext.remove(0, 1);
+        if (ext.isEmpty() || std::ranges::any_of(ext, [](QChar c) {
+                return !c.isLetterOrNumber() && c != u'_' && c != u'-' && c != u'+';
+            }))
+            return finish(call, failure(u"extensions must contain file extensions only, such as txt, md or cpp."_s));
+    }
+    for (QString& folder : excludedFolders) {
+        folder = folder.trimmed();
+        if (!isFullPath(folder) || isDevicePath(folder))
+            return finish(call, failure(u"exclude_folders must contain full ordinary folder paths."_s));
+        folder = nativePath(folder);
+    }
     if (query.isEmpty())
         return finish(call, {{}, true, u"query is empty"_s});
     // An expression that cannot be read finds nothing: said, so that the
@@ -2173,7 +2366,9 @@ void ToolHost::searchContent(const std::shared_ptr<Call>& call)
     const qint64 left = timeout - call->timer.elapsed();
     if (left <= 0)
         return finish(call, waitedTooLong(call->timer));
-    folders.removeIf([](const QString& folder) { return folder.trimmed().isEmpty(); });
+    if ((call->arguments.value(u"folders"_s).isString() && folders.isEmpty())
+        || std::ranges::any_of(folders, [](const QString& folder) { return folder.trimmed().isEmpty(); }))
+        return finish(call, failure(u"folders must contain non-empty folder paths; omit folders to search everywhere."_s));
     for (QString& folder : folders) {
         folder = folder.trimmed();
         if (excluded(folder))
@@ -2206,6 +2401,11 @@ void ToolHost::searchContent(const std::shared_ptr<Call>& call)
     request.maxContentResults = limit + 10;
     request.contentThreads = kContentThreads;
     request.contentFolders = std::move(folders);
+    request.contentFoldersAreBoundary = true;
+    request.contentTypes = std::move(extensions);
+    for (const QString& folder : m_excluded)
+        excludedFolders.push_back(folder);
+    request.contentExcludedFolders = std::move(excludedFolders);
     Lane& lane = laneOf(*call->tool);
     Active& active = *lane.active;
     active.content = true;
@@ -2725,21 +2925,24 @@ void ToolHost::readFileText(const std::shared_ptr<Call>& call)
 {
     Args args(call->arguments);
     const QString given = args.string(u"path"_s, true).trimmed();
+    const QString expectedVersion = args.string(u"expected_version"_s);
     const int offset = args.integer(u"offset"_s, 0, 0, std::numeric_limits<int>::max());
     const int maxChars = args.integer(u"max_chars"_s, kDefaultTextChars, kMinTextChars, call->limits().textChars);
     if (!args.error().isEmpty())
         return finish(call, {{}, true, args.error()});
     if (given.isEmpty())
         return finish(call, {{}, true, u"path is empty"_s});
+    if (offset > 0 && expectedVersion.isEmpty())
+        return finish(call, failure(u"expected_version is required when continuing a read; pass source_version from the previous part, or restart at offset 0"_s));
     const QString path = nativePath(given);
     if (std::optional<ToolResult> problem = pathProblem(m_excluded, remoteRoots(), given, path))
         return finish(call, *std::move(problem));
 
     if (!m_extractor)
         m_extractor = std::make_unique<DocExtractor>(1, DocExtractor::Priority::Normal);
-    filetext::Sources sources {m_services.index->index(), m_services.index->contentIndex(), m_extractor.get()};
+    filetext::Sources sources {m_services.index->index(), m_services.index->contentIndex(), m_extractor.get(), true};
     // The access checks, the disk and the extractor: aside.
-    AsideWork work = [path, sources, sizeLimits = m_policy.contentSizeLimits, offset, maxChars, cli = call->cli, excluded = m_excluded,
+    AsideWork work = [path, sources, sizeLimits = m_policy.contentSizeLimits, offset, maxChars, expectedVersion, cli = call->cli, excluded = m_excluded,
                          offline = m_services.offline](AsideContext& aside) -> ToolResult {
         // Only what the caller could read itself; the rest is, to it, not
         // there. What the path led to is what is checked, and read: through
@@ -2769,6 +2972,24 @@ void ToolHost::readFileText(const std::shared_ptr<Call>& call)
         case Status::Unreadable:
             return failure(u"The file could not be read (in use, no access, or damaged)."_s);
         }
+        // Bind continuation to the opened file identity, metadata and the
+        // actual extracted text. This is not a source-file content hash.
+        BY_HANDLE_FILE_INFORMATION after {};
+        if (!::GetFileInformationByHandle(opened.handle.get(), &after))
+            return failure(u"The source version could not be checked; retry reading the file."_s);
+        if (after.nFileSizeHigh != opened.info.nFileSizeHigh || after.nFileSizeLow != opened.info.nFileSizeLow
+            || ::CompareFileTime(&after.ftLastWriteTime, &opened.info.ftLastWriteTime) != 0)
+            return {{}, true, u"source_changed: The source changed while being read; restart at offset 0."_s, u"source_changed"_s};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        const QString identity = QString::number(after.dwVolumeSerialNumber) + u':'
+            + QString::number(after.nFileIndexHigh) + u':' + QString::number(after.nFileIndexLow) + u':'
+            + QString::number(after.nFileSizeHigh) + u':' + QString::number(after.nFileSizeLow) + u':'
+            + QString::number(after.ftLastWriteTime.dwHighDateTime) + u':' + QString::number(after.ftLastWriteTime.dwLowDateTime);
+        hash.addData(identity.toUtf8());
+        hash.addData(QByteArrayView(reinterpret_cast<const char*>(read.text.constData()), read.text.size() * sizeof(QChar)));
+        const QString version = QString::fromLatin1(hash.result().toHex());
+        if (!expectedVersion.isEmpty() && expectedVersion != version)
+            return {{}, true, u"source_changed: The source changed since the previous part; restart at offset 0."_s, u"source_changed"_s};
         const qsizetype chars = read.text.size();
         const qsizetype from = std::min<qsizetype>(offset, chars);
         qsizetype to = std::min<qsizetype>(from + maxChars, chars);
@@ -2779,7 +3000,7 @@ void ToolHost::readFileText(const std::shared_ptr<Call>& call)
         budget.takeBytes(stringJsonBytes(path) + 1024); // the rest of the answer
         to = fitText(read.text, from, to, budget.left());
         QJsonObject out {{u"path"_s, path}, {u"kind"_s, read.document ? u"document"_s : u"text"_s},
-            {u"text"_s, read.text.mid(from, to - from)}, {u"chars"_s, chars}, {u"offset"_s, from}, {u"cut"_s, read.cut}};
+            {u"source_version"_s, version}, {u"text"_s, read.text.mid(from, to - from)}, {u"chars"_s, chars}, {u"offset"_s, from}, {u"cut"_s, read.cut}};
         if (to < chars)
             out.insert(u"next_offset"_s, to);
         if (chars == 0)
@@ -2788,6 +3009,143 @@ void ToolHost::readFileText(const std::shared_ptr<Call>& call)
         return {out};
     };
     runAside(call, std::move(work));
+}
+
+void ToolHost::searchSemantic(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments);
+    const QString query = args.string(u"query"_s, true).trimmed();
+    const int limit = args.integer(u"limit"_s, 10, 1, 100);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    const auto search = m_services.searchSemantic; const auto excludedPaths = m_excluded;
+    runAside(call, [query, limit, search, excludedPaths](AsideContext& aside) {
+        if (aside.stopped()) return ToolResult {};
+        ToolResult result = search(query, limit); if (result.isError) return result;
+        QJsonArray visible; for (const QJsonValue& value : result.structured.value(u"hits"_s).toArray()) {
+            const QString path = value.toObject().value(u"path"_s).toString();
+            if (!path.isEmpty() && !excludedIndexPath(excludedPaths, path) && aside.sees(path) && aside.canRead(path)) visible.append(value);
+        }
+        result.structured.insert(u"hits"_s, visible); return result;
+    });
+}
+
+void ToolHost::semanticStatus(const std::shared_ptr<Call>& call)
+{
+    const auto status = m_services.semanticStatus;
+    runAside(call, [status](AsideContext& aside) { return aside.stopped() ? ToolResult {} : status(); });
+}
+
+void ToolHost::indexSemantic(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments); const QStringList requested = args.strings(u"folders"_s);
+    const int limit = args.integer(u"limit"_s, 100, 1, 500);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    if (requested.isEmpty()) return finish(call, {{}, true, u"folders must include at least one explicit folder"_s});
+    std::vector<QString> folders;
+    for (const QString& raw : requested) {
+        if (excluded(raw)) return finish(call, notFound(u"This folder is not visible to AI (excluded in Win顺's settings)."_s));
+        QString folder = nativePath(raw).toCaseFolded(); if (!folder.endsWith(u'\\')) folder += u'\\'; folders.push_back(folder);
+    }
+    const auto content = m_services.index->contentIndex();
+    if (!content || !m_services.index->contentIndexer()->enabled()) return finish(call, {{}, true, u"The content index is off."_s});
+    const auto service = m_services.index; const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    const auto indexDocument = m_services.indexSemanticDocument; const auto limits = m_policy.contentSizeLimits;
+    const auto requestedFolders = requested;
+    AsideWork work = [content, service, folders = std::move(folders), requestedFolders, excludedPaths, offline, indexDocument, limits, limit](AsideContext& aside) -> ToolResult {
+        std::vector<ContentIndex::DocInfo> docs = content->documents();
+        const auto index = service->index();
+        if (std::optional<ToolResult> problem = checkFolders(aside, lookUp(*index, requestedFolders), offline)) return *std::move(problem);
+        struct Row { QString path; EntryId entry; quint32 stamp; }; std::vector<Row> rows; bool more = false;
+        {
+            const auto lock = index->longReadLock();
+            for (const auto& doc : docs) {
+                if (doc.need != ContentIndex::Need::None || doc.entry >= index->slotCount()) continue;
+                const EntryScan& entry = index->scan(doc.entry); if (entry.isDeleted() || entry.isDir() || (entry.flags & EntryFlag::LowPriority)) continue;
+                const QString path = index->path(doc.entry), folded = path.toCaseFolded();
+                if (std::ranges::none_of(folders, [&](const QString& f) { return folded.startsWith(f); })) continue;
+                if (std::ssize(rows) >= limit) { more = true; break; }
+                rows.push_back({path, doc.entry, static_cast<quint32>(doc.stamp)});
+            }
+        }
+        DocExtractor extractor(1, DocExtractor::Priority::Normal);
+        filetext::Sources sources {index, content, &extractor, true};
+        int checked = 0, indexed = 0, failed = 0;
+        for (const Row& row : rows) {
+            if (aside.stopped()) break; ++checked;
+            if (excludedIndexPath(excludedPaths, row.path)) { ++failed; continue; }
+            const Opened opened = openGiven(aside, row.path, excludedPaths, offline);
+            if (opened.reach != Reach::Ok || !aside.sees(opened.seen) || !aside.canRead(opened.seen)) { ++failed; continue; }
+            const std::wstring final = opened.path.toStdWString();
+            const auto read = filetext::read(opened.handle.get(), final, sources, limits.of(final), [&aside] { return aside.stopped(); });
+            if (aside.stopped()) break;
+            BY_HANDLE_FILE_INFORMATION after {};
+            if (read.status != filetext::Status::Ok || read.cut || !::GetFileInformationByHandle(opened.handle.get(), &after)
+                || after.nFileSizeHigh != opened.info.nFileSizeHigh || after.nFileSizeLow != opened.info.nFileSizeLow
+                || ::CompareFileTime(&after.ftLastWriteTime, &opened.info.ftLastWriteTime) != 0) { ++failed; continue; }
+            const auto currentDocs = content->documents();
+            const auto found = std::ranges::find(currentDocs, row.entry, &ContentIndex::DocInfo::entry);
+            if (found == currentDocs.end() || found->stamp != row.stamp || found->need != ContentIndex::Need::None) { ++failed; continue; }
+            QString error;
+            if (indexDocument(row.path, row.stamp, read.text, true, &error)) ++indexed; else ++failed;
+        }
+        return {{{u"checked"_s, checked}, {u"indexed"_s, indexed}, {u"failed"_s, failed}, {u"complete"_s, !aside.stopped() && !more}}};
+    };
+    runAside(call, std::move(work));
+}
+
+void ToolHost::searchOcr(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments);
+    const QString query = args.string(u"query"_s, true).trimmed();
+    const QJsonObject filters = call->arguments.value(u"filters"_s).toObject();
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    const auto search = m_services.searchOcr; const auto excludedPaths = m_excluded;
+    runAside(call, [query, filters, search, excludedPaths, stop = call->stop.get_token()](AsideContext& aside) {
+        if (aside.stopped()) return ToolResult {};
+        ToolResult result = search(query, filters, stop); if (result.isError) return result;
+        QJsonArray visible; for (const QJsonValue& value : result.structured.value(u"hits"_s).toArray()) {
+            const QString path = value.toObject().value(u"path"_s).toString();
+            if (!path.isEmpty() && !excludedIndexPath(excludedPaths, path) && aside.sees(path) && aside.canRead(path)) visible.append(value);
+        }
+        result.structured.insert(u"hits"_s, visible); return result;
+    });
+}
+
+void ToolHost::ocrStatus(const std::shared_ptr<Call>& call)
+{
+    const auto status = m_services.ocrStatus;
+    runAside(call, [status](AsideContext& aside) { return aside.stopped() ? ToolResult {} : status(); });
+}
+
+void ToolHost::scanOcr(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments);
+    OcrScanRequest request; request.folders = args.strings(u"folders"_s); request.retry = args.boolean(u"retry"_s, false);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    if (request.folders.isEmpty()) return finish(call, {{}, true, u"folders must include at least one explicit folder"_s});
+    for (const QString& folder : request.folders) {
+        if (excluded(folder)) return finish(call, notFound(u"This folder is not visible to AI (excluded in Win顺's settings)."_s));
+    }
+    request.excludedFolders = m_policy.excludedPaths;
+    const auto start = m_services.startOcrScan;
+    m_others.push_back(call); QPointer<ToolHost> self(this); std::weak_ptr<Call> weak = call;
+    const auto index = m_services.index->index(); const auto offline = m_services.offline;
+    AsideWork validate = [index, folders = request.folders, offline](AsideContext& aside) -> ToolResult {
+        return checkFolders(aside, lookUp(*index, folders), offline).value_or(ToolResult {{{u"valid"_s, true}}});
+    };
+    aside(call, std::move(validate), [self, weak, request = std::move(request), start](ToolResult result) mutable {
+        const auto c = weak.lock();
+        if (!self || !c || std::ranges::find(self->m_others, c) == self->m_others.end()) return;
+        if (result.isError) { std::erase(self->m_others, c); self->finish(c, std::move(result)); return; }
+        start(c->id, request, c->stop.get_token(), [](const OcrScanProgress&) {},
+            [self, weak](ToolResult completed) mutable {
+                QMetaObject::invokeMethod(qApp, [self, weak, completed = std::move(completed)]() mutable {
+                    const auto active = weak.lock();
+                    if (!self || !active || std::ranges::find(self->m_others, active) == self->m_others.end()) return;
+                    std::erase(self->m_others, active); self->finish(active, std::move(completed));
+                }, Qt::QueuedConnection);
+            });
+    }, false);
 }
 
 void ToolHost::listDocuments(const std::shared_ptr<Call>& call)
@@ -2892,6 +3250,129 @@ void ToolHost::listDocuments(const std::shared_ptr<Call>& call)
         return {out};
     };
     runAside(call, std::move(work));
+}
+
+void ToolHost::readingTaskStart(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments);
+    QString taskId = args.string(u"task_id"_s).trimmed();
+    const QString title = args.string(u"title"_s).trimmed();
+    const QStringList paths = args.strings(u"paths"_s);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    if (paths.isEmpty() || paths.size() > 5000) return finish(call, {{}, true, u"paths must contain 1 to 5000 files"_s});
+    if (taskId.isEmpty()) taskId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto content = m_services.index->contentIndex();
+    if (!content || !m_services.index->contentIndexer()->enabled())
+        return finish(call, {{}, true, u"The content index is off; list_documents is unavailable."_s});
+    const auto service = m_services.index; const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    const auto ledger = m_readingLedger.get();
+    AsideWork work = [paths, taskId, title, content, service, excludedPaths, offline, ledger](AsideContext& aside) -> ToolResult {
+        std::vector<ContentIndex::DocInfo> docs = content->documents();
+        const auto index = service->index();
+        QVector<ReadingSource> sources; sources.reserve(paths.size());
+        for (const QString& requested : paths) {
+            if (aside.stopped()) return {};
+            QString found; qint64 stamp = -1;
+            {
+                const auto lock = index->longReadLock();
+                const EntryId entry = index->findPath(indexPath(nativePath(requested)));
+                if (entry != kNoEntry && entry < index->slotCount()) {
+                    const auto doc = std::ranges::find(docs, entry, &ContentIndex::DocInfo::entry);
+                    if (doc != docs.end() && doc->need == ContentIndex::Need::None) { found = index->path(entry); stamp = doc->stamp; }
+                }
+            }
+            if (found.isEmpty() || stamp < 0) return {{}, true, u"Every path must be a current, fully indexed file returned by list_documents: "_s + requested};
+            const Opened opened = openGiven(aside, nativePath(found), excludedPaths, offline);
+            if (opened.reach != Reach::Ok || !aside.sees(opened.seen) || !aside.canRead(opened.seen))
+                return notFound(u"There is no such file: "_s + requested);
+            const QFileInfo info(found);
+            sources.push_back({found, stamp, info.size(), info.lastModified().toSecsSinceEpoch()});
+        }
+        QString error;
+        if (!ledger->startTask(taskId, title, sources, &error)) return {{}, true, error};
+        return {{{u"task_id"_s, taskId}, {u"item_count"_s, sources.size()}, {u"status"_s, u"running"_s}}};
+    };
+    runAside(call, std::move(work));
+}
+
+void ToolHost::readingTasks(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments); const int limit = args.integer(u"limit"_s, 50, 1, 100);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+        const auto ledger = m_readingLedger.get(); const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    const auto index = m_services.index->index();
+    AsideWork work = [ledger, excludedPaths, offline, index, limit](AsideContext& aside) -> ToolResult {
+        QString error; QJsonArray tasks = ledger->tasks(limit, &error); if (!error.isEmpty()) return {{}, true, error};
+        QJsonArray visible;
+        for (const auto& value : tasks) {
+            QJsonObject job = value.toObject(); QJsonArray items, old = job.value(u"items"_s).toArray();
+            for (const auto& itemValue : old) {
+                QJsonObject item = itemValue.toObject(); const QString path = item.value(u"path"_s).toString();
+                if (!callerCanReadFile(aside, path, excludedPaths, offline)) continue;
+                items.append(item);
+            }
+            if (!items.isEmpty()) { job.insert(u"items"_s, items); job.insert(u"item_count"_s, items.size()); visible.append(job); }
+        }
+        return {{{u"tasks"_s, visible}}};
+    };
+    runAside(call, std::move(work));
+}
+
+void ToolHost::readingTaskStatus(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments); const QString taskId = args.string(u"task_id"_s, true);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    const auto ledger = m_readingLedger.get(); const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    AsideWork work = [ledger, taskId, excludedPaths, offline](AsideContext& aside) -> ToolResult {
+        QString error; QJsonObject job = ledger->task(taskId, &error); if (!error.isEmpty()) return {{}, true, error};
+        QJsonArray items; std::map<QString, int> hiddenReasons;
+        for (const auto& value : job.value(u"items"_s).toArray()) {
+            QJsonObject item = value.toObject(); const QString path = item.value(u"path"_s).toString();
+            QString reason;
+            if (!callerCanReadFile(aside, path, excludedPaths, offline, &reason)) { ++hiddenReasons[reason]; continue; }
+            items.append(item);
+        }
+        if (items.isEmpty()) {
+            QStringList counts;
+            for (const auto& [reason, count] : hiddenReasons) counts.append(reason + u"="_s + QString::number(count));
+            return notFound(u"No task items are currently visible to this caller ("_s + counts.join(u", "_s) + u")."_s);
+        }
+        job.insert(u"items"_s, items); job.insert(u"item_count"_s, items.size()); return {job};
+    };
+    runAside(call, std::move(work));
+}
+
+void ToolHost::readingTaskCheckpoint(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments); const QString taskId = args.string(u"task_id"_s, true); const QString given = args.string(u"path"_s, true);
+    const QString version = args.string(u"source_version"_s, true); const qint64 offset = args.integer(u"next_offset"_s, 0, 0, std::numeric_limits<int>::max());
+    const bool finished = args.boolean(u"finished"_s, false), cut = args.boolean(u"cut"_s, false);
+    const QString readError = args.string(u"error"_s), summary = args.string(u"summary"_s);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    const QString path = nativePath(given); if (auto problem = pathProblem(m_excluded, remoteRoots(), given, path)) return finish(call, *problem);
+    const auto ledger = m_readingLedger.get(); const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    AsideWork work = [ledger, taskId, path, given, version, offset, finished, cut, readError, summary, excludedPaths, offline](AsideContext& aside) -> ToolResult {
+        const Opened opened = openGiven(aside, path, excludedPaths, offline);
+        if (opened.reach != Reach::Ok || !aside.sees(opened.seen) || !aside.canRead(opened.seen)) return notFound(u"There is no such file: "_s + given);
+        QString error; if (!ledger->checkpoint(taskId, path, version, offset, finished, cut, readError, &error)) return {{}, true, error};
+        bool summarySaved = false;
+        if (!summary.isEmpty()) { if (!ledger->saveSummary(taskId, path, version, summary, &error)) return {{}, true, error}; summarySaved = true; }
+        return {{{u"task_id"_s, taskId}, {u"item_status"_s, finished ? (cut ? u"incomplete"_s : readError.isEmpty() ? u"done"_s : u"failed"_s) : u"reading"_s}, {u"summary_saved"_s, summarySaved}}};
+    }; runAside(call, std::move(work));
+}
+
+void ToolHost::readingTaskRetry(const std::shared_ptr<Call>& call)
+{
+    Args args(call->arguments); const QString taskId = args.string(u"task_id"_s, true); const QString given = args.string(u"path"_s, true);
+    if (!args.error().isEmpty()) return finish(call, {{}, true, args.error()});
+    const QString path = nativePath(given); if (auto problem = pathProblem(m_excluded, remoteRoots(), given, path)) return finish(call, *problem);
+    const auto ledger = m_readingLedger.get(); const auto excludedPaths = m_excluded; const auto offline = m_services.offline;
+    AsideWork work = [ledger, taskId, path, given, excludedPaths, offline](AsideContext& aside) -> ToolResult {
+        const Opened opened = openGiven(aside, path, excludedPaths, offline);
+        if (opened.reach != Reach::Ok || !aside.sees(opened.seen) || !aside.canRead(opened.seen)) return notFound(u"There is no such file: "_s + given);
+        QString error; if (!ledger->retryItem(taskId, path, &error)) return {{}, true, error};
+        return {{{u"task_id"_s, taskId}, {u"status"_s, u"retry"_s}}};
+    }; runAside(call, std::move(work));
 }
 
 // The files of some types, all of them, for a plugin that keeps something of

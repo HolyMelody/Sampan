@@ -21,7 +21,7 @@ using namespace ws;
 static int parseMain(int argc, char** argv)
 {
     for (int i = 2; i < argc; ++i) {
-        const QString query = QString::fromLocal8Bit(argv[i]);
+        const QString query = QCoreApplication::arguments().at(i);
         const std::optional<TypeSuffix> typed = splitTypeWords(query);
         if (!typed) {
             std::printf("%-28s text=\"%s\" kinds=none\n", argv[i], query.toUtf8().constData());
@@ -41,8 +41,8 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     if (argc > 2 && QByteArray(argv[1]) == "--parse")
         return parseMain(argc, argv);
-    const QString indexDir = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("D:/Book/_tmp/litehome/index");
-    const QString query = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QStringLiteral("winshun");
+    const QString indexDir = argc > 1 ? QCoreApplication::arguments().at(1) : QStringLiteral("D:/Book/_tmp/litehome/index");
+    const QString query = argc > 2 ? QCoreApplication::arguments().at(2) : QStringLiteral("winshun");
     const int runSeconds = argc > 3 ? QString::fromLatin1(argv[3]).toInt() : 60;
 
     IndexService::Options options;

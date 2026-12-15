@@ -32,6 +32,7 @@ const QSet<QString> kTextSuffixes {u"cpp"_s, u"h"_s, u"hpp"_s, u"c"_s, u"qml"_s,
 // The source files that meet the ANSI or OEM code page, and why. A new one
 // belongs here only with a reason; one no longer doing so leaves the list.
 const QHash<QString, QString> kCodePageUsers {
+    {u"src/lite/LitePreview.cpp"_s, u"legacy text preview uses the system ANSI code page after UTF detection"_s},
     {u"src/app/ClipFiles.cpp"_s, u"a .bat is written in the OEM code page cmd reads"_s},
     {u"src/stub/PasteAsFile.cpp"_s, u"a .bat is written in the OEM code page cmd reads"_s},
     {u"src/capture/RecordingWorker.cpp"_s, u"a recording worker's stderr that is not UTF-8: Qt's own log, in the ANSI code page"_s},

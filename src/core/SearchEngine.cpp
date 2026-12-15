@@ -3121,17 +3121,30 @@ void SearchEngine::runContentSearch(const Job& job)
     };
     const auto personalFolders = win32::userFolders();
     const auto localFolders = m_index->contentIndexer()->options().localFolders;
+    std::vector<std::wstring> contentExcludedFolders;
+    contentExcludedFolders.reserve(request.contentExcludedFolders.size());
+    for (const QString& path : request.contentExcludedFolders)
+        contentExcludedFolders.push_back(QDir::toNativeSeparators(QDir::cleanPath(path)).toStdWString());
+    std::vector<std::wstring> contentBoundaryFolders;
+    if (request.contentFoldersAreBoundary) {
+        contentBoundaryFolders.reserve(request.contentFolders.size());
+        for (const QString& path : request.contentFolders)
+            contentBoundaryFolders.push_back(QDir::toNativeSeparators(QDir::cleanPath(path)).toStdWString());
+    }
     if (set == ContentSet::Given) {
         // The files asked for, as they are now; none as the content index
         // knows it (as too large, or as it was when it fit the limit).
         const auto lock = index->readLock();
         UnderFolder inProfile(*index, personalFolders);
+        UnderFolder excludedContent(*index, contentExcludedFolders);
+        UnderFolder inBoundary(*index, contentBoundaryFolders);
         std::optional<UnderFolder> localScope;
         if (!localFolders.empty())
             localScope.emplace(*index, localFolders);
         for (const QString& file : request.contentOnly) {
             const EntryId id = index->findPath(file.toStdWString());
-            if (id == kNoEntry || index->scan(id).isDeleted())
+            if (id == kNoEntry || index->scan(id).isDeleted() || excludedContent(id)
+                || (!contentBoundaryFolders.empty() && !inBoundary(id)))
                 continue;
             if (localScope && !(index->scan(id).flags & EntryFlag::Remote) && !(*localScope)(id))
                 continue;
@@ -3163,6 +3176,8 @@ void SearchEngine::runContentSearch(const Job& job)
                 return;
             UnderFolder inProfile(*index, personalFolders);
             UnderFolders inScope(*index, scope);
+            UnderFolder excludedContent(*index, contentExcludedFolders);
+            UnderFolder inBoundary(*index, contentBoundaryFolders);
             std::optional<UnderFolder> localScope;
             if (!localFolders.empty())
                 localScope.emplace(*index, localFolders);
@@ -3177,6 +3192,8 @@ void SearchEngine::runContentSearch(const Job& job)
                 const EntryScan& e = entries[i];
                 const auto id = static_cast<EntryId>(first + i);
                 if (localScope && !(e.flags & EntryFlag::Remote) && !(*localScope)(id))
+                    continue;
+                if (excludedContent(id) || (!contentBoundaryFolders.empty() && !inBoundary(id)))
                     continue;
                 // Outside the folders named: neither read nor counted as passed over.
                 const auto within = scoped ? inScope(id) : UnderFolders::Where::Inside;

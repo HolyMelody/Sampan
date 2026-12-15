@@ -48,6 +48,13 @@ McpServer::McpServer(ToolHost* host, QString version, QObject* parent)
     connect(m_host, &ToolHost::toolsChanged, this, &McpServer::toolsChanged);
 }
 
+void McpServer::setIdentity(QString name, QString title, QString website)
+{
+    m_name = std::move(name);
+    m_title = std::move(title);
+    m_website = std::move(website);
+}
+
 McpServer::~McpServer()
 {
     stop();
@@ -213,10 +220,10 @@ void McpServer::handleRequest(Session& session, const QJsonValue& id, const QStr
                     // For ws (kCliContract); any client may see it, as it is said before the client is known.
                     {u"experimental"_s, QJsonObject {{QString::fromLatin1(kServerName), QJsonObject {{u"cli"_s, kCliContract}}}}}}},
             {u"serverInfo"_s,
-                QJsonObject {{u"name"_s, QString::fromLatin1(kServerName)}, {u"title"_s, u"Win顺 · WinShun"_s}, {u"version"_s, m_version},
-                    {u"description"_s, u"Search files, folders and text on this PC with Win顺"_s},
-                    {u"websiteUrl"_s, u"https://github.com/LingCore/WinShun"_s}}},
-            {u"instructions"_s, ToolHost::instructions()}});
+                QJsonObject {{u"name"_s, m_name}, {u"title"_s, m_title}, {u"version"_s, m_version},
+                    {u"description"_s, u"Search files, folders and text on this PC"_s},
+                    {u"websiteUrl"_s, m_website}}},
+            {u"instructions"_s, m_name == u"sampan" ? ToolHost::instructions().replace(u"Win顺 (WinShun)"_s, m_title).replace(u"Win顺"_s, m_title) : ToolHost::instructions()}});
         if (wasListed || session.listed())
             emit sessionsChanged();
         return;

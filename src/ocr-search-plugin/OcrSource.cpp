@@ -767,7 +767,8 @@ void scan(const QString& appDir, const QString& dataDir, const ScanOptions& opti
         worker = std::make_unique<Worker>(options.workerProgram, appDir, dataDir, recognizer, options.timeoutMs);
     ScanProgress state;
     state.recheck = store.recheckRemaining();
-    store.retainFolders(options.folders);
+    if (!options.preserveUnselected)
+        store.retainFolders(options.folders);
     // Every file seen this round (pathKey()s): what a complete walk did not
     // see is pruned. Unchanged files cost no write at all.
     QSet<QString> visited;

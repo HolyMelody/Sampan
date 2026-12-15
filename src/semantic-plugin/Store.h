@@ -59,6 +59,9 @@ public:
     std::unordered_map<std::string, std::uint32_t> stamps() const;
     std::size_t files() const;
     std::size_t passages() const;
+    // The vector width currently stored (or queued for the first flush).
+    // Zero means no vector-bearing passage has been written yet.
+    std::size_t dimensions() const;
 
     // Written at the next flush(); add() of a file it has replaces it.
     void add(NewFile file);

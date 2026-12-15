@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <cstddef>
+#include <optional>
 
 // The lite box's few settings, in <data>/settings.ini (QSettings INI).
 class LiteSettings {
@@ -44,6 +45,19 @@ public:
     // resolves through RecentOnDisk.
     QStringList history() const;
     void setHistory(const QStringList& paths);
+
+    // Read-only AI access is opt-in per profile. Folder exclusions apply to
+    // every shared search and read tool.
+    bool aiEnabled() const;
+    void setAiEnabled(bool enabled);
+    std::optional<QStringList> indexFolders() const;
+    QStringList aiExcludedFolders() const;
+    bool semanticEnabled() const;
+    void setSemanticEnabled(bool enabled);
+    QString semanticEndpoint() const;
+    void setSemanticEndpoint(const QString& endpoint);
+    QString semanticModel() const;
+    void setSemanticModel(const QString& model);
 
     QString dataDir() const { return m_dir; }
     QString indexDir() const { return m_dir + QStringLiteral("/index"); }

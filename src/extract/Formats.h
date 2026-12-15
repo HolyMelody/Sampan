@@ -14,6 +14,7 @@ class Cfb;
 class Zip;
 
 Status extractOoxml(Zip& zip, Writer& out, doctext::DocText& doc); // docx, xlsx, pptx
+Status extractEpub(Zip& zip, Writer& out); // EPUB 2/3, XHTML spine
 Status extractDoc(Cfb& cfb, Writer& out); // Word 97–2003
 Status extractXls(Cfb& cfb, Writer& out, unsigned codePage); // Excel 97–2003, 5.0/95
 Status extractPpt(Cfb& cfb, Writer& out); // PowerPoint 97–2003

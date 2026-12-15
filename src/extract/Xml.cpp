@@ -6,6 +6,7 @@ namespace {
 
 constexpr std::size_t kChunk = 64 * 1024;
 constexpr std::size_t kMaxTag = 1 << 20; // a tag longer than this is taken as broken
+constexpr std::size_t kMaxDepth = 256; // bounded stack for hostile nested XML
 constexpr std::size_t kTextPiece = 64 * 1024; // character data comes in pieces of about this size
 
 std::string_view localName(std::string_view qualified)
@@ -160,6 +161,7 @@ bool XmlReader::skipPast(std::string_view what)
             m_pos = m_buf.size() - (what.size() - 1);
         if (!more()) {
             m_pos = m_buf.size();
+            m_failed = true;
             return false;
         }
     }
@@ -171,8 +173,10 @@ bool XmlReader::skipDeclaration()
     int depth = 0;
     char quote = 0;
     for (;;) {
-        if (available() == 0 && !more())
+        if (available() == 0 && !more()) {
+            m_failed = true;
             return false;
+        }
         const char c = m_buf[m_pos++];
         if (quote) {
             if (c == quote)
@@ -201,8 +205,11 @@ XmlReader::Token XmlReader::next()
     if (m_inCdata)
         return readCdata();
     for (;;) {
-        if (available() == 0 && !more())
+        if (available() == 0 && !more()) {
+            if (!m_elements.empty() || m_roots != 1)
+                m_failed = true;
             return Token::Done;
+        }
         if (m_buf[m_pos] != '<')
             return readText();
         while (available() < 9 && more()) {
@@ -276,6 +283,7 @@ XmlReader::Token XmlReader::readCdata()
             m_text.assign(rest);
             m_pos = m_buf.size();
             m_inCdata = false;
+            m_failed = true;
             return Token::Text;
         }
         if (rest.size() >= kTextPiece) {
@@ -322,6 +330,11 @@ XmlReader::Token XmlReader::readTag()
         while (!tag.empty() && isSpace(tag.back()))
             tag.remove_suffix(1);
         m_name.assign(localName(tag));
+        if (m_elements.empty() || m_elements.back() != tag) {
+            m_failed = true;
+            return Token::Done;
+        }
+        m_elements.pop_back();
         return Token::End;
     }
     const bool selfClosing = tag.ends_with('/');
@@ -331,6 +344,14 @@ XmlReader::Token XmlReader::readTag()
     while (p < tag.size() && !isSpace(tag[p]))
         ++p;
     m_name.assign(localName(tag.substr(0, p)));
+    if (m_name.empty() || m_elements.size() >= kMaxDepth) {
+        m_failed = true;
+        return Token::Done;
+    }
+    if (m_elements.empty() && ++m_roots != 1) {
+        m_failed = true;
+        return Token::Done;
+    }
     for (;;) {
         while (p < tag.size() && isSpace(tag[p]))
             ++p;
@@ -358,6 +379,8 @@ XmlReader::Token XmlReader::readTag()
             ++p;
     }
     m_pendingEnd = selfClosing;
+    if (!selfClosing)
+        m_elements.emplace_back(tag.substr(0, tag.find_first_of(" \t\r\n")));
     return Token::Start;
 }
 

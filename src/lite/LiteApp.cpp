@@ -1,4 +1,6 @@
+#include "DiagnosticLog.h"
 #include "LiteApp.h"
+#include "LiteAi.h"
 #include "LiteInstance.h"
 #include "LiteProbe.h"
 #include "LiteQuery.h"
@@ -192,6 +194,7 @@ LiteApp::LiteApp(LiteSettings& settings, QObject* parent)
 LiteApp::~LiteApp()
 {
     m_cliAlive.store(false);
+    m_ai.reset(); // cancel AI sessions before the shared index shuts down
     if (m_watchdog.joinable())
         m_watchdog.join();
     if (m_index)
@@ -204,6 +207,8 @@ bool LiteApp::start()
     if (!m_window->create())
         return false;
 
+    if (qEnvironmentVariableIsSet("SAMPAN_DIAGNOSTICS"))
+        ws::diagnostics::initialize(m_settings.dataDir());
     const QString indexDir = m_settings.indexDir();
     QDir().mkpath(indexDir);
     // A save that was killed mid-write leaves index.bin.<random> behind (QSaveFile
@@ -250,6 +255,14 @@ bool LiteApp::start()
     options.walkThreads = 2;
     options.indexPrivateBudget = m_settings.indexPrivateBudget();
     options.volumeAccess = pickVolumeAccess();
+    if (const auto folders = m_settings.indexFolders()) {
+        options.volumeAccess = std::make_shared<ntfs::NoVolumeAccess>();
+        options.folders = std::vector<std::wstring>();
+        for (const QString& path : *folders)
+            options.folders->push_back(path.toStdWString());
+        if (folders->isEmpty())
+            options.selectedDrives = std::vector<std::wstring>();
+    }
     // The content index reads the listed types once, in the background, and
     // keeps its segments on disk: a 内容 search then asks it first instead of
     // opening every candidate file each time (which takes minutes).
@@ -257,6 +270,8 @@ bool LiteApp::start()
     options.content.extensions = kContentExtensions;
     options.content.documents = true;
     options.content.local = true;
+    // An explicitly selected library may live in a dot/tool folder.
+    options.content.includeLowPriority = m_settings.indexFolders().has_value();
 
     m_index = std::make_unique<IndexService>(indexDir, std::move(options));    // Apps and Windows settings pages join the name search; both catalogs
     // read the shell in the background and cost a few MB, nothing like the
@@ -374,6 +389,7 @@ bool LiteApp::start()
     // read-only about the index: it opens the folder, it does not move it.
     m_window->setPreviewEnabled(m_settings.previewEnabled());
     m_window->onPreviewEnabled = [this](bool on) { m_settings.setPreviewEnabled(on); };
+    m_window->onAiEnabled = [this](bool on) { return setAiEnabled(on); };
     m_window->setSettingsInfo(m_settings.dataDir(), m_settings.indexDir());
     m_window->setModeBadge({});
     // Saved scope, start list and the paths opened before: the tabs and the
@@ -394,9 +410,33 @@ bool LiteApp::start()
     refreshFooter();
     updateStatus();
     startCliServer();
+    const bool aiStarted = setAiEnabled(m_settings.aiEnabled());
+    m_window->setAiEnabled(aiStarted && m_settings.aiEnabled());
 
     m_index->start();
     startHangWatchdog();
+    return true;
+}
+
+bool LiteApp::setAiEnabled(bool enabled)
+{
+    if (!enabled) {
+        m_ai.reset();
+        m_settings.setAiEnabled(false);
+        return true;
+    }
+    if (!m_ai)
+        m_ai = std::make_unique<LiteAi>();
+    QString error;
+    const std::wstring pipe = LR"(Sampan.Ai)" + lite_instance::tag();
+    if (!m_ai->start(m_index.get(), kContentExtensions, m_settings.aiExcludedFolders(), pipe, &error,
+            m_settings.dataDir(), m_settings.semanticEnabled(), m_settings.semanticEndpoint(), m_settings.semanticModel())) {
+        qWarning("Sampan AI: %s", qPrintable(error));
+        m_ai.reset();
+        m_window->setStatus(QStringLiteral("AI connection failed: %1").arg(error));
+        return false;
+    }
+    m_settings.setAiEnabled(true);
     return true;
 }
 
@@ -720,6 +760,10 @@ void LiteApp::doSubmitSearch(const QString& text)
         request.contentDocuments = true;
         request.contentThreads = 4;
         request.maxContentResults = 300;
+        // An explicit index folder is the user's boundary for this profile.
+        // It may be a dot/tool directory, so content search must include the
+        // same low-priority entries that the indexer was asked to process.
+        request.contentInLowPriority = m_settings.indexFolders().has_value();
     }
     // The numbers after the chips: how many rows each kind would bring. One
     // pass of the name search counts them all (Request::countTypes, tallied on

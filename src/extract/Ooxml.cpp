@@ -15,10 +15,6 @@ namespace {
 using doctext::PlaceKind;
 using Token = XmlReader::Token;
 
-// Text in a Word body beyond this many bytes, without a page break in it,
-// is more than a page: the document was not laid out by Word (generated, or
-// saved by another program), so its pages are not known.
-constexpr std::size_t kOnePageBytes = 5000;
 constexpr std::size_t kMaxRelationships = 100000;
 constexpr std::size_t kMaxSharedStringBytes = 64u << 20;
 
@@ -68,6 +64,8 @@ std::vector<Relationship> readRelationships(Zip& zip, std::string_view part)
             continue;
         out.push_back({xml.attribute("Id"), xml.attribute("Type"), resolvePartPath(part, xml.attribute("Target"))});
     }
+    if (xml.failed())
+        zip.markIncomplete();
     return out;
 }
 
@@ -86,7 +84,9 @@ std::string rootElementOf(Zip& zip, std::size_t index)
     const auto entry = zip.open(index);
     if (!entry)
         return {};
-    XmlReader xml(fillFrom(*entry));
+    // Only sniff the root; do not spend 64 KiB of the package budget on a
+    // second read of the body before the actual extraction starts.
+    XmlReader xml([&](char* buffer, std::size_t n) { return entry->read(buffer, std::min<std::size_t>(n, 64)); });
     for (Token t = xml.next(); t != Token::Done; t = xml.next()) {
         if (t == Token::Start)
             return std::string(xml.name());
@@ -97,14 +97,20 @@ std::string rootElementOf(Zip& zip, std::size_t index)
 template <typename F> bool readPart(Zip& zip, std::string_view part, F&& f)
 {
     const auto index = zip.find(part);
-    if (!index)
+    if (!index) {
+        zip.markIncomplete();
         return false;
+    }
     const auto entry = zip.open(*index);
-    if (!entry)
+    if (!entry) {
+        zip.markIncomplete();
         return false;
+    }
     XmlReader xml(fillFrom(*entry));
     f(xml);
-    return true;
+    if (xml.failed())
+        zip.markIncomplete();
+    return !xml.failed();
 }
 
 // Cell text on one line: line breaks in a cell (Alt+Enter) and tabs become spaces.
@@ -233,17 +239,17 @@ private:
 Status readWord(Zip& zip, const std::string& main, Writer& out, doctext::DocText& doc)
 {
     const std::size_t placesBefore = doc.places.size();
-    const std::size_t bytesBefore = out.bytes();
     out.place(PlaceKind::Page, 1);
     FlowText body(out, true);
-    if (!readPart(zip, main, [&](XmlReader& xml) { body.read(xml); }))
-        return Status::Broken;
+    const bool bodyOk = readPart(zip, main, [&](XmlReader& xml) { body.read(xml); });
     out.newline();
-    if (!body.sawPageBreak() && out.bytes() - bytesBefore > kOnePageBytes) {
+    if (!body.sawPageBreak()) {
         doc.places.erase(std::remove_if(doc.places.begin() + static_cast<std::ptrdiff_t>(placesBefore),
                              doc.places.end(), [](const doctext::Place& p) { return p.kind == PlaceKind::Page; }),
             doc.places.end());
     }
+    if (!bodyOk)
+        return Status::Broken;
 
     // Then what is outside the body: notes, comments, headers and footers.
     out.place(PlaceKind::None, 0);

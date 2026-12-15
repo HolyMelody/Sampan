@@ -39,7 +39,7 @@ struct DocText {
     std::string text; // UTF-8, every line ends with '\n'
     std::vector<Place> places; // ascending by line
     std::vector<std::string> sheets; // names, UTF-8
-    bool truncated = false; // stopped at the size limit
+    bool truncated = false; // incomplete: size/unpack limit or a damaged/missing document part
 
     friend bool operator==(const DocText&, const DocText&) = default;
 };

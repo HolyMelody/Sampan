@@ -72,6 +72,8 @@ public:
 
     McpServer(ToolHost* host, QString version, QObject* parent = nullptr);
     ~McpServer() override;
+    // Configure product identity before opening sessions; protocol stays shared.
+    void setIdentity(QString name, QString title, QString website);
 
     // The pipe: start serving on `name` (Pipe.h); false with the Win32 code
     // when it cannot be made.
@@ -108,6 +110,9 @@ private:
 
     ToolHost* m_host;
     QString m_version;
+    QString m_name = QStringLiteral("winshun");
+    QString m_title = QStringLiteral("Win顺 · WinShun");
+    QString m_website = QStringLiteral("https://github.com/LingCore/WinShun");
     std::unique_ptr<pipe::Server> m_pipe;
     std::map<SessionId, std::unique_ptr<Session>> m_sessions;
     SessionId m_nextLocalId = SessionId {1} << 40; // in-process sessions, apart from the pipe's ids

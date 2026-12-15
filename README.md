@@ -1,3 +1,5 @@
+> **Sampan AI 内容搜索分支 / AI search branch**：当前产品、便携包与 MCP 接入请阅读 [Sampan 产品说明](README.sampan.md)。以下保留上游 WinShun 说明，其中完整主程序和插件能力不代表本分支已经接入。
+
 <p align="center">
   <img src="docs/images/icon.png" width="128" height="128" alt="Win顺 app icon">
 </p>

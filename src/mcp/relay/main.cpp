@@ -19,7 +19,12 @@
 //       --start-winshun: a tool call may start Win顺 when it is not running
 
 #include "JsonRpc.h"
+#ifdef SAMPAN_MCP
+#include "LiteInstance.h"
+#include <QCryptographicHash>
+#else
 #include "Launch.h"
+#endif
 #include "Pipe.h"
 
 #include <QByteArray>
@@ -55,14 +60,22 @@ namespace {
 constexpr const char* kProtocolVersions[] = {"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
 constexpr DWORD kConnectTimeoutMs = 2000; // for a free instance of a busy pipe
 constexpr DWORD kHandshakeTimeoutMs = 5000;
+#ifdef SAMPAN_MCP
+const QLatin1StringView kRelayIdPrefix("sampan-relay-");
+constexpr const char* kProgram = "SampanMcp";
+constexpr const char* kHost = "Sampan";
+#else
 constexpr int kStartWaitMs = 12000; // for Win顺 to come up after its task was run
 const QLatin1StringView kRelayIdPrefix("winshun-relay-");
+constexpr const char* kProgram = "WinShunMcp";
+constexpr const char* kHost = "Win顺";
+#endif
 
 void logLine(const char* format, ...)
 {
     std::va_list args;
     va_start(args, format);
-    std::fputs("[WinShunMcp] ", stderr);
+    std::fprintf(stderr, "[%s] ", kProgram);
     std::vfprintf(stderr, format, args);
     std::fputc('\n', stderr);
     std::fflush(stderr);
@@ -72,8 +85,24 @@ void logLine(const char* format, ...)
 // %LOCALAPPDATA%\WinShun\mcp-tools.json: the tools Win顺 last listed, for
 // answering tools/list while it is not running. In a portable copy, in the
 // "data" folder beside the program (Settings::portableFolder).
-QString cachePath()
+QString cachePath(const std::wstring& pipeName)
 {
+#ifdef SAMPAN_MCP
+    // Match LiteSettings' default AppLocalDataLocation (WinShun/Sampan), or
+    // its explicit profile. Each endpoint has its own cache, including a
+    // --pipe override; a WinShun tools cache is never used as a fallback.
+    QString home = qEnvironmentVariable("SAMPAN_HOME");
+    if (home.isEmpty()) {
+        const QString local = qEnvironmentVariable("LOCALAPPDATA");
+        if (local.isEmpty())
+            return {};
+        home = local + u"/WinShun/Sampan"_s;
+    }
+    const QByteArray endpoint = QString::fromStdWString(pipeName).toUtf8();
+    const QString key = QString::fromLatin1(QCryptographicHash::hash(endpoint, QCryptographicHash::Sha256).toHex().left(16));
+    return QDir::toNativeSeparators(QDir(home).filePath(u"ai-mcp-tools-"_s + key + u".json"_s));
+#else
+    Q_UNUSED(pipeName);
     wchar_t exe[MAX_PATH * 2] = {};
     const DWORD length = ::GetModuleFileNameW(nullptr, exe, static_cast<DWORD>(std::size(exe)));
     if (length > 0 && length < std::size(exe)) {
@@ -86,13 +115,36 @@ QString cachePath()
     if (local.isEmpty())
         return {};
     return QDir::toNativeSeparators(local + u"\\WinShun\\mcp-tools.json"_s);
+#endif
 }
 
+#ifndef SAMPAN_MCP
 using launch::startWinShun;
 using launch::winShunRunning;
+#endif
+
+bool hostRunning()
+{
+#ifdef SAMPAN_MCP
+    const HANDLE mutex = ::OpenMutexW(SYNCHRONIZE, FALSE, lite_instance::mutexName().c_str());
+    if (mutex) {
+        ::CloseHandle(mutex);
+        return true;
+    }
+    return ::GetLastError() == ERROR_ACCESS_DENIED;
+#else
+    return winShunRunning();
+#endif
+}
 
 QString offlineText()
 {
+#ifdef SAMPAN_MCP
+    return u"Sampan's local AI search connection is unavailable. Start Sampan with the same SAMPAN_HOME and "
+           "SAMPAN_INSTANCE as this relay, turn on AI connection in Settings (Ctrl+,), or enable [Ai] Enabled=true in that profile's settings.ini and restart "
+           "Sampan. Then call the tool again; restarting the AI client is not required. This relay never starts "
+           "WinShun or uses its default search endpoint."_s;
+#else
     if (winShunRunning()) {
         return u"Win顺 (WinShun) is running, but its AI connection is off (or this version of Win顺 has none), so "
                "this tool cannot answer. Ask the user to turn on 允许 AI 助手和命令行连接 (Allow AI assistants and the "
@@ -104,6 +156,16 @@ QString offlineText()
            "Ask the user to start Win顺 (Start menu › Win顺, or the tray icon), then call the tool again: "
            "there is no need to restart the AI client. "
            "／Win顺 没有运行，这个工具暂时用不了。请启动 Win顺（开始菜单里的 Win顺），然后再试一次，不用重启 AI 客户端。"_s;
+#endif
+}
+
+QString stoppedText()
+{
+#ifdef SAMPAN_MCP
+    return u"Sampan stopped while answering"_s;
+#else
+    return u"Win顺 (WinShun) stopped while answering"_s;
+#endif
 }
 
 QJsonObject toolError(const QString& text)
@@ -121,11 +183,19 @@ QJsonObject toolValue(const QJsonObject& structured)
 // The one tool answered here while Win顺 is away: index_status, saying so.
 QJsonObject statusTool()
 {
+#ifdef SAMPAN_MCP
+    return {{u"name"_s, u"index_status"_s}, {u"title"_s, u"Sampan status"_s},
+        {u"description"_s, u"Whether Sampan is running and its local AI search connection is available."_s},
+        {u"inputSchema"_s, QJsonObject {{u"type"_s, u"object"_s}, {u"additionalProperties"_s, false}}},
+        {u"annotations"_s,
+            QJsonObject {{u"readOnlyHint"_s, true}, {u"destructiveHint"_s, false}, {u"idempotentHint"_s, true}, {u"openWorldHint"_s, false}}}};
+#else
     return {{u"name"_s, u"index_status"_s}, {u"title"_s, u"Win顺 status"_s},
         {u"description"_s, u"Whether Win顺 (WinShun) is running and its index is ready."_s},
         {u"inputSchema"_s, QJsonObject {{u"type"_s, u"object"_s}, {u"additionalProperties"_s, false}}},
         {u"annotations"_s,
             QJsonObject {{u"readOnlyHint"_s, true}, {u"destructiveHint"_s, false}, {u"idempotentHint"_s, true}, {u"openWorldHint"_s, false}}}};
+#endif
 }
 
 class Relay {
@@ -206,7 +276,7 @@ private:
                 logLine("cannot open the pipe (%lu)", error);
             return false;
         }
-        logLine("connected to Win顺");
+        logLine("connected to %s", kHost);
         {
             const std::lock_guard lock(m_mutex);
             m_online = true;
@@ -217,7 +287,7 @@ private:
             m_reader.join(); // the previous connection's reader has ended
         m_reader = std::thread([this] { readPipe(); });
         if (m_clientInitialized && !handshake()) {
-            logLine("Win顺 did not answer initialize");
+            logLine("%s did not answer initialize", kHost);
             disconnect();
             return false;
         }
@@ -266,7 +336,7 @@ private:
         while (m_client.readLine(line)) {
             const std::optional<jsonrpc::Message> message = jsonrpc::parse(line);
             if (!message) {
-                logLine("unreadable line from Win顺 (%lld bytes)", static_cast<long long>(line.size()));
+                logLine("unreadable line from %s (%lld bytes)", kHost, static_cast<long long>(line.size()));
                 continue;
             }
             if (message->isResponse()) {
@@ -300,15 +370,15 @@ private:
             pending.swap(m_pending);
         }
         m_handshakeCv.notify_all();
-        logLine("Win顺 went away (%zu requests pending)", pending.size());
+        logLine("%s went away (%zu requests pending)", kHost, pending.size());
         for (const auto& [key, method] : pending) {
             const QJsonValue id = QJsonDocument::fromJson((u"["_s + key + u"]"_s).toUtf8()).array().at(0);
             if (method == u"initialize")
                 writeOut(jsonrpc::response(id, localInitialize()));
             else if (method == u"tools/call")
-                writeOut(jsonrpc::response(id, toolError(u"Win顺 (WinShun) stopped while answering. "_s + offlineText())));
+                writeOut(jsonrpc::response(id, toolError(stoppedText() + u". "_s + offlineText())));
             else
-                writeOut(jsonrpc::errorResponse(id, jsonrpc::kUnavailable, u"Win顺 (WinShun) stopped while answering"_s));
+                writeOut(jsonrpc::errorResponse(id, jsonrpc::kUnavailable, stoppedText()));
         }
     }
 
@@ -339,6 +409,14 @@ private:
             if (requested == QLatin1StringView(known))
                 version = requested;
         }
+#ifdef SAMPAN_MCP
+        return {{u"protocolVersion"_s, version}, {u"capabilities"_s,
+                QJsonObject {{u"tools"_s, QJsonObject {{u"listChanged"_s, true}}}, {u"prompts"_s, QJsonObject {{u"listChanged"_s, false}}}}},
+            {u"serverInfo"_s,
+                QJsonObject {{u"name"_s, u"sampan"_s}, {u"title"_s, u"Sampan"_s}, {u"version"_s, QStringLiteral(WINSHUN_VERSION)},
+                    {u"description"_s, u"Search local files, code and document contents with Sampan"_s}}},
+            {u"instructions"_s, offlineText()}};
+#else
         return {{u"protocolVersion"_s, version}, {u"capabilities"_s,
                 QJsonObject {{u"tools"_s, QJsonObject {{u"listChanged"_s, true}}}, {u"prompts"_s, QJsonObject {{u"listChanged"_s, false}}}}},
             {u"serverInfo"_s,
@@ -348,12 +426,14 @@ private:
                 u"Win顺 (WinShun) searches the files, folders and text on this PC. It is not running at the moment: "
                 "its tools answer with an error until the user starts it (Start menu › Win顺); then they work again "
                 "without restarting this client. index_status tells whether it is running."_s}};
+#endif
     }
 
     QJsonArray loadCache() const
     {
-        QFile file(cachePath());
-        if (cachePath().isEmpty() || !file.open(QIODevice::ReadOnly))
+        const QString path = cachePath(m_pipeName);
+        QFile file(path);
+        if (path.isEmpty() || !file.open(QIODevice::ReadOnly))
             return {};
         return QJsonDocument::fromJson(file.readAll()).array();
     }
@@ -364,7 +444,7 @@ private:
             const std::lock_guard lock(m_mutex);
             m_cache = tools;
         }
-        const QString path = cachePath();
+        const QString path = cachePath(m_pipeName);
         if (path.isEmpty() || tools.isEmpty())
             return;
         QDir().mkpath(QFileInfo(path).absolutePath());
@@ -431,6 +511,9 @@ private:
         }
         if (method == u"tools/call") {
             const QString tool = message->params.value(u"name"_s).toString();
+#ifdef SAMPAN_MCP
+            ensureConnected();
+#else
             if (!ensureConnected() && m_mayStart && !m_triedStart && !winShunRunning()) {
                 // The first call with Win顺 not running at all: start it, as
                 // the taskbar button would, and wait a little for it. Never
@@ -448,13 +531,14 @@ private:
                     logLine("Win顺 is not running and could not be started");
                 }
             }
+#endif
             if (connected() && forward(line, id, method))
                 return;
             if (tool == u"index_status") {
                 // `running` is the truth (the model reads the field, not
                 // only the hint): a Win顺 that runs without the pipe is running.
                 writeOut(jsonrpc::response(id,
-                    toolValue({{u"running"_s, winShunRunning()}, {u"connected"_s, false}, {u"hint"_s, offlineText()}})));
+                    toolValue({{u"running"_s, hostRunning()}, {u"connected"_s, false}, {u"hint"_s, offlineText()}})));
             } else {
                 writeOut(jsonrpc::response(id, toolError(offlineText())));
             }
@@ -501,7 +585,12 @@ private:
 int main()
 {
     ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#ifdef SAMPAN_MCP
+    // PipeClient adds the Windows pipe prefix; LiteAi uses this short name.
+    std::wstring pipeName = L"Sampan.Ai" + lite_instance::tag();
+#else
     std::wstring pipeName = pipe::defaultName();
+#endif
     bool mayStart = false;
     int count = 0;
     if (LPWSTR* args = ::CommandLineToArgvW(::GetCommandLineW(), &count)) {
@@ -510,21 +599,48 @@ int main()
             if (arg == L"--pipe" && i + 1 < count) {
                 pipeName = args[++i];
             } else if (arg == L"--start-winshun") {
+#ifdef SAMPAN_MCP
+                std::fputs("SampanMcp: --start-winshun is not supported; start Sampan explicitly.\n", stderr);
+                ::LocalFree(args);
+                return 2;
+#else
                 mayStart = true;
+#endif
             } else if (arg == L"--version") {
-                std::printf("WinShunMcp %s\n", WINSHUN_VERSION);
+                std::printf("%s %s\n", kProgram, WINSHUN_VERSION);
                 ::LocalFree(args);
                 return 0;
             } else if (arg == L"--help" || arg == L"-h" || arg == L"/?") {
+#ifdef SAMPAN_MCP
+                std::printf("SampanMcp.exe [--pipe <short-name>]\n"
+                            "Read-only local AI search relay (stdio) for a running Sampan.\n"
+                            "  Default pipe: Sampan.Ai[.SAMPAN_INSTANCE]\n"
+                            "  SAMPAN_HOME: Sampan profile and independent tools-cache directory\n"
+                            "  Enable [Ai] Enabled=true in that profile, then restart Sampan.\n"
+                            "  This relay does not start Sampan or WinShun.\n");
+#else
                 std::printf("WinShunMcp.exe [--pipe <name>] [--start-winshun]\n"
                             "The MCP server (stdio) of Win顺 · WinShun; add it to your AI client.\n"
                             "  --start-winshun   a tool call may start Win顺 (through its autostart task) when it is not running\n");
+#endif
                 ::LocalFree(args);
                 return 0;
+#ifdef SAMPAN_MCP
+            } else {
+                std::fputs("SampanMcp: unknown or incomplete option; use --help.\n", stderr);
+                ::LocalFree(args);
+                return 2;
+#endif
             }
         }
         ::LocalFree(args);
     }
+#ifdef SAMPAN_MCP
+    if (pipeName.empty() || pipeName.find(L'\\') != std::wstring::npos || pipeName.find(L'/') != std::wstring::npos) {
+        std::fputs("SampanMcp: --pipe expects a nonempty short name such as Sampan.Ai.test.\n", stderr);
+        return 2;
+    }
+#endif
     Relay relay(std::move(pipeName), mayStart);
     return relay.run();
 }

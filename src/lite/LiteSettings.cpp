@@ -14,8 +14,9 @@ namespace {
 // portable copy or a test profile.
 QString liteDir()
 {
-    if (const char* home = std::getenv("SAMPAN_HOME"); home && *home)
-        return QDir::fromNativeSeparators(QString::fromLocal8Bit(home));
+    const QString home = qEnvironmentVariable("SAMPAN_HOME");
+    if (!home.isEmpty())
+        return QDir::fromNativeSeparators(home);
     QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (dir.isEmpty())
         dir = QDir::tempPath() + QStringLiteral("/Sampan");
@@ -127,4 +128,71 @@ QStringList LiteSettings::history() const
 void LiteSettings::setHistory(const QStringList& paths)
 {
     m_settings.setValue(QStringLiteral("Window/History"), paths);
+}
+
+bool LiteSettings::aiEnabled() const
+{
+    return m_settings.value(QStringLiteral("Ai/Enabled"), false).toBool();
+}
+
+QStringList LiteSettings::aiExcludedFolders() const
+{
+    return m_settings.value(QStringLiteral("Ai/ExcludedFolders")).toStringList();
+}
+
+bool LiteSettings::semanticEnabled() const
+{
+    return m_settings.value(QStringLiteral("Semantic/Enabled"), false).toBool();
+}
+
+void LiteSettings::setSemanticEnabled(bool enabled)
+{
+    m_settings.setValue(QStringLiteral("Semantic/Enabled"), enabled);
+    m_settings.sync();
+}
+
+QString LiteSettings::semanticEndpoint() const
+{
+    return m_settings.value(QStringLiteral("Semantic/Endpoint"),
+        QStringLiteral("http://127.0.0.1:11434/v1")).toString().trimmed();
+}
+
+void LiteSettings::setSemanticEndpoint(const QString& endpoint)
+{
+    m_settings.setValue(QStringLiteral("Semantic/Endpoint"), endpoint.trimmed());
+    m_settings.sync();
+}
+
+QString LiteSettings::semanticModel() const
+{
+    return m_settings.value(QStringLiteral("Semantic/Model"),
+        QStringLiteral("qwen3-embedding:0.6b")).toString().trimmed();
+}
+
+void LiteSettings::setSemanticModel(const QString& model)
+{
+    m_settings.setValue(QStringLiteral("Semantic/Model"), model.trimmed());
+    m_settings.sync();
+}
+
+void LiteSettings::setAiEnabled(bool enabled)
+{
+    m_settings.setValue(QStringLiteral("Ai/Enabled"), enabled);
+    m_settings.sync();
+}
+
+std::optional<QStringList> LiteSettings::indexFolders() const
+{
+    if (!m_settings.contains(QStringLiteral("Index/Folders")))
+        return std::nullopt;
+    QStringList folders;
+    for (const QString& entry : m_settings.value(QStringLiteral("Index/Folders")).toStringList()) {
+        const QString path = QDir::cleanPath(QDir::fromNativeSeparators(entry.trimmed()));
+        // Explicit local paths only. An invalid scope fails closed.
+        if (path.size() < 3 || !path.at(0).isLetter() || path.at(1) != u':' || path.at(2) != u'/')
+            continue;
+        folders.append(QDir::toNativeSeparators(path));
+    }
+    folders.removeDuplicates();
+    return folders;
 }

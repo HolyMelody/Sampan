@@ -23,6 +23,8 @@ public:
     Zip& operator=(const Zip&) = delete;
 
     bool ok() const noexcept { return m_ok; }
+    bool incomplete() const noexcept { return m_incomplete; }
+    void markIncomplete() noexcept { m_incomplete = true; }
     std::size_t count() const noexcept { return m_names.size(); }
     const std::string& name(std::size_t i) const { return m_names[i]; }
     std::optional<std::size_t> find(std::string_view name) const; // ASCII case-insensitive; a leading '/' is ignored
@@ -36,13 +38,15 @@ public:
 
     private:
         friend class Zip;
-        Entry(Zip& zip, void* state)
+        Entry(Zip& zip, void* state, std::uint64_t remaining)
             : m_zip(zip)
             , m_state(state)
+            , m_remaining(remaining)
         {
         }
         Zip& m_zip;
         void* m_state;
+        std::uint64_t m_remaining;
     };
     std::unique_ptr<Entry> open(std::size_t i);
     // The whole entry, up to `limit` bytes. False if it could not be read.
@@ -55,6 +59,7 @@ private:
     std::unordered_map<std::string, std::size_t> m_byName; // folded
     std::uint64_t m_budget;
     bool m_ok = false;
+    bool m_incomplete = false;
 };
 
 // "word/document.xml" + "../media/a.png" → "media/a.png": a relationship's

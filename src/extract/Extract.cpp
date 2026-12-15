@@ -53,7 +53,9 @@ Status extract(Source& source, const Options& options, doctext::DocText& out)
     Status status = Status::Unsupported;
     if (head.starts_with("PK\x03\x04")) {
         Zip zip(source, options.unpackBudget);
-        status = zip.ok() ? extractOoxml(zip, writer, out) : Status::Broken;
+        status = !zip.ok() ? Status::Broken : zip.find("META-INF/container.xml")
+            ? extractEpub(zip, writer) : extractOoxml(zip, writer, out);
+        out.truncated = out.truncated || zip.incomplete();
     } else if (Cfb::isCfb(head)) {
         Cfb cfb(source);
         if (!cfb.ok())
@@ -73,6 +75,8 @@ Status extract(Source& source, const Options& options, doctext::DocText& out)
         bytes.resize(source.read(0, bytes.data(), bytes.size()));
         status = looksLikeMarkup(head) ? extractMarkup(bytes, writer, codePage) : extractPlain(bytes, writer, codePage);
     }
+    if (status == Status::Broken && !out.text.empty())
+        out.truncated = true;
     writer.finish();
     // What was read before a part turned out broken still counts.
     if (!out.text.empty())

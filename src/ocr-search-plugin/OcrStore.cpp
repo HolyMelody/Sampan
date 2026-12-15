@@ -977,11 +977,26 @@ QList<Hit> Store::search(const QString& words, int limit, const QJsonObject& fil
             QRegularExpression::CaseInsensitiveOption));
     const QString folder = filters.value(u"folder"_s).toString();
     const QString picked = filters.value(u"contentPick"_s).toString();
+    QStringList folders;
+    for (const auto& value : filters.value(u"folders"_s).toArray())
+        if (!value.toString().isEmpty())
+            folders.append(value.toString());
+    QStringList excludedFolders;
+    for (const auto& value : filters.value(u"excludedFolders"_s).toArray())
+        if (!value.toString().isEmpty())
+            excludedFolders.append(value.toString());
     const auto extensions = filters.value(u"extensions"_s).toArray();
     const auto excludedExtensions = filters.value(u"excludedExtensions"_s).toArray();
     // From the path alone, before any text is read or the file is looked at.
     const auto acceptedPath = [&](const QFileInfo& info) {
         const QString path = info.absoluteFilePath();
+        if (std::any_of(excludedFolders.begin(), excludedFolders.end(), [&](const QString& excluded) {
+                return inside(path, excluded);
+            }))
+            return false;
+        if (!folders.isEmpty()
+            && std::none_of(folders.begin(), folders.end(), [&](const QString& included) { return inside(path, included); }))
+            return false;
         if (scope.folders.empty() && !folder.isEmpty() && !inside(path, folder))
             return false;
         if (!scope.folders.empty()) {

@@ -1,5 +1,12 @@
 find_package(Qt6 6.8 REQUIRED COMPONENTS Test QuickTest)
 
+qt_add_executable(tst_extractcontent tst_extractcontent.cpp)
+target_link_libraries(tst_extractcontent PRIVATE wsextract miniz Qt6::Test)
+set_target_properties(tst_extractcontent PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+add_test(NAME tst_extractcontent COMMAND tst_extractcontent -o -,txt)
+set_tests_properties(tst_extractcontent PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_windowsearch tst_windowsearch.cpp ${PROJECT_SOURCE_DIR}/src/app/platform/WindowSearch.cpp)
 target_include_directories(tst_windowsearch PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
 target_link_libraries(tst_windowsearch PRIVATE wscore Qt6::Test user32 dwmapi)
@@ -133,6 +140,12 @@ add_dependencies(tst_ocrsearch WinShunOcrSearch WinShunOcrSearchApp WinShunPlugi
 set_target_properties(tst_ocrsearch PROPERTIES WIN32_EXECUTABLE FALSE QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 add_test(NAME tst_ocrsearch COMMAND tst_ocrsearch -o -,txt)
 set_tests_properties(tst_ocrsearch PROPERTIES TIMEOUT 180
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# Sampan's direct OCR service adapter tests use the same OCR store and worker
+# code as the plugin, while the registration lives in this enabled CTest dir.
+add_test(NAME tst_sampanocradapter COMMAND tst_sampanocradapter -o -,txt)
+set_tests_properties(tst_sampanocradapter PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 
 qt_add_executable(tst_contentdetails tst_contentdetails.cpp
@@ -1836,6 +1849,37 @@ set_tests_properties(tst_shellcontext PROPERTIES RUN_SERIAL TRUE
 # pipe, and the relay WinShunMcp.exe, whose path it is told; and the
 # plugins' commands as tools (plugin::AiBridge), with plugin_fake.exe through
 # the runner as in tst_plugin.
+qt_add_executable(tst_liteai tst_liteai.cpp
+    ${PROJECT_SOURCE_DIR}/src/lite/LiteAi.cpp
+    ${PROJECT_SOURCE_DIR}/src/lite/LiteSemantic.cpp
+    ${PROJECT_SOURCE_DIR}/src/lite/LiteSettings.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Chunker.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Store.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Embedder.cpp)
+target_include_directories(tst_liteai PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/lite
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin
+    ${PROJECT_SOURCE_DIR}/src/ocr-search-plugin
+    ${PROJECT_SOURCE_DIR}/src/plugins-sdk)
+target_link_libraries(tst_liteai PRIVATE winshun_options wsmcp wsocrsearch Qt6::Test winhttp)
+set_target_properties(tst_liteai PROPERTIES WIN32_EXECUTABLE FALSE)
+add_test(NAME tst_liteai COMMAND tst_liteai)
+set_tests_properties(tst_liteai PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+# Sampan opt-in adapter over the existing semantic passages, embeddings, and vector store.
+qt_add_executable(tst_litesemantic tst_litesemantic.cpp
+    ${PROJECT_SOURCE_DIR}/src/lite/LiteSemantic.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Chunker.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Store.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Embedder.cpp)
+target_include_directories(tst_litesemantic PRIVATE ${PROJECT_SOURCE_DIR}/src/lite ${PROJECT_SOURCE_DIR}/src/semantic-plugin ${PROJECT_SOURCE_DIR}/src/plugins-sdk)
+target_link_libraries(tst_litesemantic PRIVATE winshun_options Qt6::Test winhttp)
+set_target_properties(tst_litesemantic PROPERTIES WIN32_EXECUTABLE FALSE)
+add_test(NAME tst_litesemantic COMMAND tst_litesemantic -o -,txt)
+set_tests_properties(tst_litesemantic PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
 qt_add_executable(tst_mcp tst_mcp.cpp)
 target_link_libraries(tst_mcp PRIVATE wsmcp wsplugin Qt6::Test)
 target_compile_definitions(tst_mcp PRIVATE
@@ -2176,6 +2220,10 @@ add_test(NAME tst_ocr COMMAND tst_ocr)
 add_test(NAME tst_tools COMMAND tst_tools)
 add_test(NAME tst_semantic COMMAND tst_semantic)
 add_test(NAME tst_mcp COMMAND tst_mcp)
+
+qt_add_executable(tst_readingledger tst_readingledger.cpp)
+target_link_libraries(tst_readingledger PRIVATE wsmcp Qt6::Test)
+add_test(NAME tst_readingledger COMMAND tst_readingledger)
 add_test(NAME tst_cli COMMAND tst_cli)
 add_test(NAME tst_plugin COMMAND tst_plugin -o -,txt)
 add_test(NAME tst_pluginsdk COMMAND tst_pluginsdk -o -,txt)

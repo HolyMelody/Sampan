@@ -40,6 +40,10 @@ struct ScanOptions {
     QString workerProgram;
     int timeoutMs = 60000;
     bool retry = false;
+    // A caller may scan an ad hoc selected scope while keeping OCR rows for
+    // other configured libraries. The default full-index round still prunes
+    // rows outside its configured roots.
+    bool preserveUnselected = false;
 };
 struct ScanProgress {
     int checked = 0;

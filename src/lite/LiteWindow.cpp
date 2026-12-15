@@ -381,6 +381,63 @@ int helpContentHeight(UINT dpi)
 
 // QString::utf16() is const ushort*; the W APIs want wchar_t* (same 16 bits).
 LPCWSTR u16(const QString& s) { return reinterpret_cast<LPCWSTR>(s.utf16()); }
+void drawFittedText(HDC dc, const QString& text, const RECT& rc, UINT flags);
+
+QString contentLocation(const ws::SearchResult& result)
+{
+    const int number = result.placeNumber > 0 ? result.placeNumber : result.line;
+    switch (result.where) {
+    case ws::SearchResult::Where::Page:
+        return number > 0 ? QStringLiteral("第 %1 页").arg(number) : QStringLiteral("PDF 正文");
+    case ws::SearchResult::Where::Slide:
+        return number > 0 ? QStringLiteral("第 %1 张幻灯片").arg(number) : QStringLiteral("幻灯片正文");
+    case ws::SearchResult::Where::Row:
+        return number > 0 ? (result.sheet.isEmpty()
+                ? QStringLiteral("第 %1 行").arg(number)
+                : QStringLiteral("%1 · 第 %2 行").arg(result.sheet).arg(number))
+                          : result.sheet;
+    case ws::SearchResult::Where::Document:
+        return result.line > 0 ? QStringLiteral("正文文本行 %1").arg(result.line) : QStringLiteral("正文片段");
+    case ws::SearchResult::Where::Line:
+    default:
+        return result.line > 0 ? QStringLiteral("行 %1").arg(result.line) : QString();
+    }
+}
+
+void drawHighlightedSnippet(HDC dc, const QString& text,
+    const QList<std::pair<qsizetype, qsizetype>>& matches, const RECT& rc)
+{
+    if (matches.isEmpty()) {
+        drawFittedText(dc, text, rc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+        return;
+    }
+    const int saved = ::SaveDC(dc);
+    ::IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
+    TEXTMETRICW tm {};
+    ::GetTextMetricsW(dc, &tm);
+    int x = rc.left;
+    const int y = rc.top + std::max(0, (static_cast<int>(rc.bottom - rc.top) - static_cast<int>(tm.tmHeight)) / 2);
+    qsizetype cursor = 0;
+    const auto drawPart = [&](qsizetype from, qsizetype length, COLORREF color) {
+        if (length <= 0)
+            return;
+        const QString part = text.mid(from, length);
+        SIZE size {};
+        ::GetTextExtentPoint32W(dc, u16(part), static_cast<int>(part.size()), &size);
+        ::SetTextColor(dc, color);
+        ::TextOutW(dc, x, y, u16(part), static_cast<int>(part.size()));
+        x += size.cx;
+    };
+    for (const auto& [start, length] : matches) {
+        const qsizetype from = std::clamp(start, cursor, text.size());
+        const qsizetype to = std::clamp(start + length, from, text.size());
+        drawPart(cursor, from - cursor, ltheme::kSnippet);
+        drawPart(from, to - from, ltheme::kCaret);
+        cursor = to;
+    }
+    drawPart(cursor, text.size() - cursor, ltheme::kSnippet);
+    ::RestoreDC(dc, saved);
+}
 
 // DrawText with DT_END_ELLIPSIS lays the whole string out twice — it measures
 // every glyph run to find where the "+" belongs. On a 150% display a path line
@@ -1848,8 +1905,7 @@ void LiteWindow::addContentResults(const QList<ws::SearchResult>& results)
         m_rows.append({r, true});
     if (m_selected < 0 && !m_rows.isEmpty()) {
         m_selected = 0;
-        if (m_previewOpen)
-            requestPreview(); // the card may have been closed for "no rows"
+        selectionChanged(); // opens the hit preview in content mode, or refreshes an open card
     }
     fitWindowHeight();
     // Appends only dirty the tail: rows already on screen stay put.
@@ -2402,10 +2458,23 @@ void LiteWindow::setFooterChoices(const QStringList& labels, int current,
 void LiteWindow::setScopeTab(int tab, bool folders)
 {
     tab = std::clamp(tab, 0, 2);
-    if (tab == m_scopeTab && folders == m_scopeFolders)
+    const bool changed = tab != m_scopeTab || folders != m_scopeFolders;
+    if (!changed)
         return;
     m_scopeTab = tab;
     m_scopeFolders = folders;
+    if (m_frame) {
+        RECT wr {};
+        if (::GetWindowRect(m_frame, &wr)) {
+            const int targetW = px(tab == 2 ? ltheme::kContentWindowWidth : ltheme::kWindowWidth, m_dpi);
+            const int currentW = wr.right - wr.left;
+            if (currentW != targetW) {
+                const int x = wr.left - (targetW - currentW) / 2;
+                ::SetWindowPos(m_frame, nullptr, x, wr.top, targetW, wr.bottom - wr.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
     layout(); // the 文件 tab's width may change, and so may the card's
     invalidateInputRegion();
     invalidateStatusStrip();
@@ -2616,6 +2685,11 @@ void LiteWindow::selectionChanged()
 {
     disarmDelete(); // a new selection must never inherit an armed delete
     invalidateStatusStrip(); // only the bottom strip shows the selected path
+    if (m_scopeTab == 2 && m_previewEnabled && m_selected >= 0 && m_selected < m_rows.size()
+        && m_rows.at(m_selected).content && !m_previewOpen) {
+        m_previewOpen = true;
+        layoutPreview();
+    }
     // The card follows the selection: walking the list with the arrow keys
     // re-previews, which is the point of having it open.
     if (m_previewOpen)
@@ -3256,6 +3330,16 @@ void LiteWindow::setPreviewEnabled(bool on)
         closePreview();
 }
 
+void LiteWindow::setAiEnabled(bool on)
+{
+    if (m_aiEnabled == on)
+        return;
+    m_aiEnabled = on;
+    releaseSettingsPage();
+    if (m_settingsMode)
+        invalidateResultsRegion();
+}
+
 void LiteWindow::setSettingsInfo(const QString& dataDir, const QString& indexDir)
 {
     if (m_settingsDataDir == dataDir && m_settingsIndexDir == indexDir)
@@ -3672,8 +3756,7 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
             ::SelectObject(dc, oldFont);
             const QString dir = parentPath(row.result.path);
             if (row.content) {
-                const int line = row.result.line;
-                const QString where = line > 0 ? QStringLiteral("行 %1").arg(line) : QString();
+                const QString where = contentLocation(row.result);
                 RECT sub1 {textX, top + px(24, m_dpi), area.right - padX, top + px(40, m_dpi)};
                 oldFont = ::SelectObject(dc, m_fontSub);
                 ::SetTextColor(dc, ltheme::kSub);
@@ -3683,9 +3766,7 @@ void LiteWindow::paintResults(HDC dc, const RECT& rc, const RECT& dirty)
                 drawFittedText(dc, sub, sub1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 if (!row.result.snippet.isEmpty()) {
                     RECT sub2 {textX, top + px(41, m_dpi), area.right - padX, top + rh - px(3, m_dpi)};
-                    ::SetTextColor(dc, ltheme::kSnippet);
-                    drawFittedText(dc, row.result.snippet, sub2,
-                        DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    drawHighlightedSnippet(dc, row.result.snippet, row.result.snippetMatches, sub2);
                 }
                 ::SelectObject(dc, oldFont);
             } else {
@@ -4050,16 +4131,18 @@ void LiteWindow::scrollHelp(int dy)
 
 namespace {
 
-// The three cards, in logical px. They are fixed: the page is a form, not a
+// The four cards, in logical px. They are fixed: the page is a form, not a
 // list, so its height never depends on the content.
 constexpr int kSetCard1H = 118; // 窗口材质
 constexpr int kSetCard2H = 104; // 预览
+constexpr int kSetAiCardH = 104;
 constexpr int kSetCard3H = 122; // 存放位置
 constexpr int kSetGap = 10;
 
 struct SettingsGeom {
-    RECT cards[3] {};
+    RECT cards[4] {};
     RECT chips[3] {};  // 自动 / 磨砂 / 关闭
+    RECT aiSw {};
     RECT sw {};        // the 预览 switch
     RECT openIndex {}; // 打开 the index folder
     RECT openData {};
@@ -4069,7 +4152,7 @@ struct SettingsGeom {
 int settingsPageHeight(UINT dpi)
 {
     return px(4, dpi) + px(kSetCard1H, dpi) + px(kSetGap, dpi) + px(kSetCard2H, dpi)
-        + px(kSetGap, dpi) + px(kSetCard3H, dpi);
+        + px(kSetGap, dpi) + px(kSetAiCardH, dpi) + px(kSetGap, dpi) + px(kSetCard3H, dpi);
 }
 
 // Every rect the page draws is also a rect it hit-tests, so both come from
@@ -4078,9 +4161,9 @@ SettingsGeom settingsGeom(HDC dc, UINT dpi, int pageW)
 {
     SettingsGeom g;
     const int padX = px(14, dpi);
-    const int hs[3] = {px(kSetCard1H, dpi), px(kSetCard2H, dpi), px(kSetCard3H, dpi)};
+    const int hs[4] = {px(kSetCard1H, dpi), px(kSetCard2H, dpi), px(kSetAiCardH, dpi), px(kSetCard3H, dpi)};
     int y = px(4, dpi);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         g.cards[i] = RECT {0, y, pageW, y + hs[i]};
         y += hs[i] + px(kSetGap, dpi);
     }
@@ -4108,9 +4191,11 @@ SettingsGeom settingsGeom(HDC dc, UINT dpi, int pageW)
         g.sw = RECT {c.right - padX - w, c.top + px(42, dpi), c.right - padX,
             c.top + px(42, dpi) + h};
     }
+    g.aiSw = g.sw;
+    ::OffsetRect(&g.aiSw, 0, g.cards[2].top - g.cards[1].top);
     // Card 3: the two 打开 links, flush right on their rows.
     {
-        const RECT& c = g.cards[2];
+        const RECT& c = g.cards[3];
         const int lw = px(30, dpi);
         const int lh = px(22, dpi);
         g.openIndex = RECT {c.right - padX - lw, c.top + px(40, dpi), c.right - padX,
@@ -4186,8 +4271,8 @@ void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
     HGDIOBJ oldPen = ::SelectObject(dc, borderPen);
     HBRUSH cardBrush = ::CreateSolidBrush(ltheme::kEditBg);
     const int radius = px(10, m_dpi) * 2;
-    const wchar_t* titles[3] = {L"窗口材质", L"预览", L"存放位置"};
-    for (int i = 0; i < 3; ++i) {
+    const wchar_t* titles[4] = {L"窗口材质", L"预览", L"AI 连接", L"存放位置"};
+    for (int i = 0; i < 4; ++i) {
         RECT card = g.cards[i];
         ::OffsetRect(&card, originX, originY);
         HGDIOBJ oldBrush = ::SelectObject(dc, cardBrush);
@@ -4231,11 +4316,12 @@ void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
         ::SelectObject(dc, oldFont);
     }
     // Card 2: one switch, its name on the left and its state word beside it.
-    {
+    for (int card = 1; card <= 2; ++card) {
+        const bool enabled = card == 1 ? m_previewEnabled : m_aiEnabled;
         HGDIOBJ oldFont = ::SelectObject(dc, m_fontSub);
-        RECT r = g.sw;
+        RECT r = card == 1 ? g.sw : g.aiSw;
         ::OffsetRect(&r, originX, originY);
-        HBRUSH fill = ::CreateSolidBrush(m_previewEnabled ? ltheme::kCaret : RGB(0xCE, 0xC9, 0xC9));
+        HBRUSH fill = ::CreateSolidBrush(enabled ? ltheme::kCaret : RGB(0xCE, 0xC9, 0xC9));
         HGDIOBJ ob = ::SelectObject(dc, fill);
         HGDIOBJ op = ::SelectObject(dc, ::GetStockObject(NULL_PEN));
         const int pillH = r.bottom - r.top;
@@ -4245,27 +4331,28 @@ void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
         ::DeleteObject(fill);
         const int pad = px(2, m_dpi);
         const int d = pillH - pad * 2;
-        const int kx = m_previewEnabled ? (r.right - pad - d) : (r.left + pad);
+        const int kx = enabled ? (r.right - pad - d) : (r.left + pad);
         HBRUSH knob = ::CreateSolidBrush(RGB(255, 255, 255));
         HGDIOBJ ob2 = ::SelectObject(dc, knob);
         ::Ellipse(dc, kx, r.top + pad, kx + d, r.bottom - pad);
         ::SelectObject(dc, ob2);
         ::DeleteObject(knob);
-        ::SetTextColor(dc, m_previewEnabled ? ltheme::kTitle : ltheme::kSub);
+        ::SetTextColor(dc, enabled ? ltheme::kTitle : ltheme::kSub);
         RECT w {r.left - px(40, m_dpi), r.top, r.left - px(8, m_dpi), r.bottom};
-        ::DrawTextW(dc, m_previewEnabled ? L"开" : L"关", -1, &w,
+        ::DrawTextW(dc, enabled ? L"开" : L"关", -1, &w,
             DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
         ::SetTextColor(dc, ltheme::kTitle);
-        RECT n {g.cards[1].left + padX, r.top, w.left - px(8, m_dpi), r.bottom};
-        ::DrawTextW(dc, L"Alt+P 预览选中的文件", -1, &n,
+        RECT n {g.cards[card].left + padX + originX, r.top, w.left - px(8, m_dpi), r.bottom};
+        ::DrawTextW(dc, card == 1 ? L"Alt+P 预览选中的文件" : L"允许 AI 只读检索本地内容", -1, &n,
             DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         ::SetTextColor(dc, ltheme::kSub);
-        RECT d2 {g.cards[1].left + padX, g.cards[1].top + px(74, m_dpi),
-            g.cards[1].right - padX, g.cards[1].top + px(98, m_dpi)};
+        RECT d2 {g.cards[card].left + padX, g.cards[card].top + px(74, m_dpi),
+            g.cards[card].right - padX, g.cards[card].top + px(98, m_dpi)};
         ::OffsetRect(&d2, originX, originY);
         drawFittedText(dc,
-            m_previewEnabled ? QStringLiteral("打开后按 Alt+P 出右侧浮层卡片，再按一次关闭")
-                             : QStringLiteral("已关闭：Alt+P 不响应，列表只剩文件名"),
+            card == 2 ? QStringLiteral("使用 SampanMcp 接入；排除目录对 AI 搜索和读取生效")
+                      : (enabled ? QStringLiteral("打开后按 Alt+P 出右侧浮层卡片，再按一次关闭")
+                                 : QStringLiteral("已关闭：Alt+P 不响应，列表只剩文件名")),
             d2, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
         ::SelectObject(dc, oldFont);
     }
@@ -4286,8 +4373,8 @@ void LiteWindow::drawSettingsCards(HDC dc, int originX, int originY)
                 RECT {}, false},
         };
         for (int i = 0; i < 3; ++i) {
-            RECT row {g.cards[2].left + padX, g.cards[2].top + px(40 + 26 * i, m_dpi),
-                g.cards[2].right - padX, g.cards[2].top + px(40 + 26 * i, m_dpi) + px(22, m_dpi)};
+            RECT row {g.cards[3].left + padX, g.cards[3].top + px(40 + 26 * i, m_dpi),
+                g.cards[3].right - padX, g.cards[3].top + px(40 + 26 * i, m_dpi) + px(22, m_dpi)};
             ::OffsetRect(&row, originX, originY);
             ::SetTextColor(dc, ltheme::kSub);
             RECT kr {row.left, row.top, row.left + keyW, row.bottom};
@@ -4404,6 +4491,8 @@ void LiteWindow::paintSettings(HDC dc)
         m_setChips[i] = g.chips[i];
         ::OffsetRect(&m_setChips[i], area.left, area.top);
     }
+    m_setAiSwitch = g.aiSw;
+    ::OffsetRect(&m_setAiSwitch, area.left, area.top);
     m_setSwitch = g.sw;
     m_setOpenIndex = g.openIndex;
     m_setOpenData = g.openData;
@@ -4419,6 +4508,8 @@ int LiteWindow::settingsHitAt(int x, int y) const
         if (::PtInRect(&m_setChips[i], pt))
             return i;
     }
+    if (::PtInRect(&m_setAiSwitch, pt))
+        return 6;
     if (::PtInRect(&m_setSwitch, pt))
         return 3;
     if (::PtInRect(&m_setOpenIndex, pt))
@@ -4442,6 +4533,10 @@ void LiteWindow::settingsClickAt(int x, int y)
             closePreview();
         if (onPreviewEnabled)
             onPreviewEnabled(m_previewEnabled);
+    } else if (hit == 6) {
+        const bool next = !m_aiEnabled;
+        if (onAiEnabled && onAiEnabled(next))
+            m_aiEnabled = next;
     } else if (hit == 4) {
         openFolderInShell(m_settingsIndexDir);
         return; // the folder opens instead of the page redrawing
@@ -4584,6 +4679,8 @@ void LiteWindow::closePreview()
     m_previewData = lpreview::Content {};
     m_previewLines.clear();
     m_previewLinesW = 0;
+    m_previewHitSnippet.clear();
+    m_previewHitMatches.clear();
     if (m_frame)
         ::InvalidateRect(m_frame, &m_resultsRect, FALSE);
 }
@@ -4635,6 +4732,9 @@ void LiteWindow::requestPreview()
     m_previewLinesW = 0;
     m_previewScroll = 0;
     m_previewNote.clear();
+    m_previewHitSnippet = row.content ? row.result.snippet : QString();
+    m_previewHitMatches = row.content ? row.result.snippetMatches
+                                      : QList<std::pair<qsizetype, qsizetype>> {};
 
     QString name = row.result.name;
     if (name.isEmpty()) {
@@ -4652,6 +4752,11 @@ void LiteWindow::requestPreview()
         bits << when;
     if (!row.result.isDir)
         bits << QString::fromStdWString(lpreview::typeLabel(m_previewData.path));
+    if (row.content) {
+        const QString location = contentLocation(row.result);
+        if (!location.isEmpty())
+            bits << location;
+    }
     m_previewSub = bits.join(QStringLiteral("  ·  ")).toStdWString();
 
     if (row.result.isDir) {
@@ -4793,6 +4898,16 @@ void LiteWindow::paintPreview(HDC dc)
     ::DeleteObject(divBrush);
 
     RECT body {textL, divY + px(10, m_dpi), textR, card.bottom - px(28, m_dpi)};
+    if (!m_previewHitSnippet.isEmpty()) {
+        RECT label {body.left, body.top, body.right, body.top + px(16, m_dpi)};
+        ::SelectObject(dc, m_fontSub);
+        ::SetTextColor(dc, ltheme::kSub);
+        drawFittedText(dc, QStringLiteral("搜索命中"), label,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+        RECT hit {body.left, label.bottom, body.right, label.bottom + px(22, m_dpi)};
+        drawHighlightedSnippet(dc, m_previewHitSnippet, m_previewHitMatches, hit);
+        body.top = hit.bottom + px(8, m_dpi);
+    }
     const int bodyW = body.right - body.left;
     const int bodyH = body.bottom - body.top;
 

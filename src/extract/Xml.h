@@ -54,6 +54,8 @@ private:
     std::string m_name;
     std::vector<std::pair<std::string_view, std::string_view>> m_attributes; // qualified name, raw value
     std::string m_text;
+    std::vector<std::string> m_elements; // validates nesting; documents are untrusted input
+    std::size_t m_roots = 0;
 };
 
 // Appends `raw` with the predefined entities and character references decoded.

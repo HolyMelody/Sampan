@@ -38,6 +38,8 @@ inline constexpr int kEditCornerRadius = 6;
 // 720 是"Apple 布局 + Everything 内容量"的折中；若接入方想更像
 // Spotlight 可降到 660，路径会多出一行省略号，属可接受代价。
 inline constexpr int kWindowWidth = 720;
+// Content hits need room for the source position and a readable excerpt.
+inline constexpr int kContentWindowWidth = 960;
 
 // 窗口最大高度。现状固定 460px；600px 约可见 9-10 行结果。
 // macOS 列表本身就偏"高而窄"，600 与 Spotlight 的纵横比接近。

@@ -20,6 +20,7 @@
 #include "SearchEngine.h"
 #include "Visibility.h"
 #include "ShareIndexer.h"
+#include "Win32Util.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -1170,7 +1171,8 @@ private slots:
         QCOMPARE(out.structured.value(u"text"_s).toString().size(), 1000);
         QCOMPARE(out.structured.value(u"chars"_s).toInt(), 2500);
         QCOMPARE(out.structured.value(u"next_offset"_s).toInt(), 1000);
-        out = read(7, u"long.txt"_s, {{u"max_chars"_s, 1000}, {u"offset"_s, 2000}});
+        const QString version = out.structured.value(u"source_version"_s).toString();
+        out = read(7, u"long.txt"_s, {{u"max_chars"_s, 1000}, {u"offset"_s, 2000}, {u"expected_version"_s, version}});
         QCOMPARE(out.structured.value(u"text"_s).toString().size(), 500);
         QVERIFY(!out.structured.contains(u"next_offset"_s));
         out = read(8, u"empty.txt"_s);
@@ -1184,6 +1186,131 @@ private slots:
         out = read(11, u"private\\p.txt"_s);
         QVERIFY(out.isError);
         QVERIFY2(out.text.contains(u"not visible to AI"), qPrintable(out.text));
+    }
+
+    void readFileTextVersionedContinuation()
+    {
+        Fixture f;
+        const QString relative = u"book.txt"_s;
+        const QString path = f.write(relative, QByteArray(2500, 'a'), 1'700'000'000);
+        WIN32_FILE_ATTRIBUTE_DATA original {};
+        QVERIFY(::GetFileAttributesExW(path.toStdWString().c_str(), GetFileExInfoStandard, &original));
+        Session s(f.server.get());
+        QVERIFY(s.initialize());
+        const auto read = [&](int id, QJsonObject args) {
+            args.insert(u"path"_s, path);
+            const auto reply = s.exchange(callLine(id, u"read_file_text"_s, args), 20000);
+            return reply ? outcomeOf(*reply) : Outcome {};
+        };
+        Outcome first = read(2, {{u"max_chars"_s, 1000}});
+        QVERIFY2(!first.isError, qPrintable(first.text));
+        const QString version = first.structured.value(u"source_version"_s).toString();
+        QVERIFY(!version.isEmpty());
+        Outcome missingVersion = read(3, {{u"offset"_s, 1000}, {u"max_chars"_s, 1000}});
+        QVERIFY(missingVersion.isError);
+        QVERIFY2(missingVersion.text.contains(u"expected_version"_s), qPrintable(missingVersion.text));
+        Outcome next = read(4, {{u"offset"_s, 1000}, {u"max_chars"_s, 1000}, {u"expected_version"_s, version}});
+        QVERIFY2(!next.isError, qPrintable(next.text));
+        QCOMPARE(next.structured.value(u"source_version"_s).toString(), version);
+        QCOMPARE(next.structured.value(u"text"_s).toString(), QString(1000, u'a'));
+        // A same-size rewrite must not silently splice a new book into a
+        // previous page, even if coarse file metadata is unchanged.
+        f.write(relative, QByteArray(2500, 'b'), 1'700'000'000);
+        {
+            win32::UniqueHandle file(::CreateFileW(path.toStdWString().c_str(), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+            QVERIFY(file.valid());
+            QVERIFY(::SetFileTime(file.get(), nullptr, nullptr, &original.ftLastWriteTime));
+        }
+        next = read(5, {{u"offset"_s, 1000}, {u"max_chars"_s, 1000}, {u"expected_version"_s, version}});
+        QVERIFY(next.isError);
+        QVERIFY(next.text.contains(u"source_changed"));
+        QVERIFY(!next.structured.contains(u"text"_s));
+        next = read(6, {{u"offset"_s, 0}, {u"max_chars"_s, 1000}});
+        QVERIFY(!next.isError);
+        QVERIFY(next.structured.value(u"source_version"_s).toString() != version);
+        QCOMPARE(next.structured.value(u"text"_s).toString(), QString(1000, u'b'));
+    }
+
+    void searchContentStructuredExtensions()
+    {
+        Fixture f;
+        for (const QString& relative : {u"a.txt"_s, u"b.md"_s, u"c.cpp"_s})
+            f.write(relative, "needle", 1'700'000'000);
+        Session s(f.server.get());
+        QVERIFY(s.initialize());
+        const auto search = [&](int id, const QString& query, const QJsonArray& extensions) {
+            const auto reply = s.exchange(callLine(id, u"search_content"_s,
+                {{u"query"_s, query}, {u"extensions"_s, extensions}}), 20000);
+            return reply ? outcomeOf(*reply) : Outcome {};
+        };
+        Outcome out = search(2, u"needle"_s, {u".MD"_s});
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(names(out.structured), QStringList {u"b.md"_s});
+        out = search(3, u"needle ext:txt"_s, {u"md"_s});
+        QVERIFY(!out.isError);
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 0); // intersection
+        out = search(4, u"needle"_s, {u"txt ext:cpp"_s});
+        QVERIFY(out.isError); // never reinterpret an extension as query syntax
+    }
+
+    void searchContentFolderBoundary()
+    {
+        Fixture f;
+        f.write(u"allowed/inside.txt"_s, "needle", 1'700'000'000);
+        f.write(u"allowed/nested/inside.txt"_s, "needle", 1'700'000'000);
+        f.write(u"outside/outside.txt"_s, "needle", 1'700'000'000);
+        Session s(f.server.get());
+        QVERIFY(s.initialize());
+        const auto search = [&](int id, const QString& typed) {
+            const auto reply = s.exchange(callLine(id, u"search_content"_s,
+                {{u"query"_s, u"needle "_s + QChar(34) + f.root + u"/"_s + typed + u"/"_s + QChar(34)},
+                    {u"folders"_s, QJsonArray {f.root + u"/allowed"_s}}}), 20000);
+            return reply ? outcomeOf(*reply) : Outcome {};
+        };
+        Outcome out = search(2, u"outside"_s);
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 0);
+        out = search(3, u"allowed/nested"_s);
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 1);
+        out = search(4, u""_s); // a broader typed folder still respects the explicit boundary
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 2);
+        auto reply = s.exchange(callLine(5, u"search_content"_s,
+            {{u"query"_s, u"needle"_s}, {u"folders"_s, QJsonArray {u" "_s}}}), 20000);
+        QVERIFY(reply);
+        out = outcomeOf(*reply);
+        QVERIFY(out.isError);
+        QVERIFY(out.text.contains(u"non-empty"));
+        reply = s.exchange(callLine(6, u"search_content"_s,
+            {{u"query"_s, u"needle"_s}, {u"folders"_s, u","_s}}), 20000);
+        QVERIFY(reply);
+        QVERIFY(outcomeOf(*reply).isError);
+    }
+
+    void searchContentExcludedFolders()
+    {
+        Fixture f;
+        for (const QString& name : {u"kept.txt"_s, u"skip/hidden.txt"_s, u"skip/deep/hidden.txt"_s, u"skipper/kept.txt"_s})
+            f.write(name, "needle", 1'700'000'000);
+        Session s(f.server.get());
+        QVERIFY(s.initialize());
+        const auto search = [&](int id, const QString& folder) {
+            const auto reply = s.exchange(callLine(id, u"search_content"_s,
+                {{u"query"_s, u"needle"_s}, {u"exclude_folders"_s, QJsonArray {folder}}}), 20000);
+            return reply ? outcomeOf(*reply) : Outcome {};
+        };
+        Outcome out = search(2, f.root + u"/skip"_s);
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 2);
+        for (const QJsonValue& value : out.structured.value(u"items"_s).toArray())
+            QVERIFY(value.toObject().value(u"path"_s).toString().contains(u"kept.txt"));
+        out = search(3, u"skip"_s);
+        QVERIFY(out.isError); // never interpret a relative path against the server's cwd
+        out = search(4, f.root + u"/does-not-exist"_s);
+        QVERIFY2(!out.isError, qPrintable(out.text));
+        QCOMPARE(out.structured.value(u"returned"_s).toInt(), 4);
     }
 
     void recentAndFolder()
@@ -2994,7 +3121,9 @@ private slots:
         QVERIFY2(first >= 2'000'000 && first < 3'000'000, qPrintable(QString::number(first)));
         QCOMPARE(out.structured.value(u"chars"_s).toInt(), 3'000'000);
         QCOMPARE(out.structured.value(u"next_offset"_s).toInt(), first);
-        reply = cli.exchange(callLine(11, u"read_file_text"_s, {{u"path"_s, control}, {u"max_chars"_s, 4'000'000}, {u"offset"_s, first}}), 60000);
+        const QString version = out.structured.value(u"source_version"_s).toString();
+        QVERIFY(!version.isEmpty());
+        reply = cli.exchange(callLine(11, u"read_file_text"_s, {{u"path"_s, control}, {u"max_chars"_s, 4'000'000}, {u"offset"_s, first}, {u"expected_version"_s, version}}), 60000);
         QVERIFY(reply);
         out = outcomeOf(*reply);
         QCOMPARE(out.structured.value(u"text"_s).toString().size(), 3'000'000 - first);

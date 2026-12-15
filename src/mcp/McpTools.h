@@ -39,6 +39,7 @@ class IndexService;
 class SearchEngine;
 
 namespace mcp {
+class ReadingLedger;
 
 class AsideWorkers;
 struct AsideContext;
@@ -126,6 +127,19 @@ struct ScreenshotTaken {
     int width = 0;
     int height = 0;
     QString monitor; // which, in words
+};
+
+struct OcrScanRequest {
+    QStringList folders;
+    QStringList excludedFolders;
+    bool retry = false;
+};
+struct OcrScanProgress {
+    int checked = 0;
+    int recognized = 0;
+    int recheck = 0;
+    QString current;
+    QString message;
 };
 
 struct ToolResult {
@@ -263,6 +277,17 @@ struct Services {
     // The screenshot history, newest first, `query` in the words read in
     // them (pinyin too), at most `limit`.
     std::function<std::vector<ScreenshotSummary>(const QString& query, int limit)> screenshots;
+    // Optional OCR search plugin integration. Scan is cancellable and reports
+    // progress from its worker; done must be marshalled to ToolHost's thread.
+    std::function<void(std::uint64_t callId, const OcrScanRequest&, std::stop_token,
+        std::function<void(const OcrScanProgress&)>, std::function<void(ToolResult)>)> startOcrScan;
+    std::function<ToolResult(const QString& query, const QJsonObject& filters, std::stop_token)> searchOcr;
+    std::function<ToolResult()> ocrStatus;
+    // Optional local semantic index; all may block and are called on aside workers.
+    std::function<ToolResult(const QString& query, int limit)> searchSemantic;
+    std::function<ToolResult()> semanticStatus;
+    std::function<bool(const QString& path, quint32 stamp, const QString& fullText, bool complete, QString* error)> indexSemanticDocument;
+    std::function<void(const QString& path)> removeSemanticDocument;
     // Shows the user who asks and for which monitor; only 允许 takes the
     // picture. `done` once, on any thread: the PNG, or why not (refused,
     // no answer in time, another request waiting). Only the AI host's:
@@ -428,6 +453,17 @@ private:
     void readFileText(const std::shared_ptr<Call>& call);
     void listDocuments(const std::shared_ptr<Call>& call);
     void listFiles(const std::shared_ptr<Call>& call);
+    void readingTaskStart(const std::shared_ptr<Call>& call);
+    void readingTasks(const std::shared_ptr<Call>& call);
+    void readingTaskStatus(const std::shared_ptr<Call>& call);
+    void readingTaskCheckpoint(const std::shared_ptr<Call>& call);
+    void readingTaskRetry(const std::shared_ptr<Call>& call);
+    void searchSemantic(const std::shared_ptr<Call>& call);
+    void semanticStatus(const std::shared_ptr<Call>& call);
+    void indexSemantic(const std::shared_ptr<Call>& call);
+    void searchOcr(const std::shared_ptr<Call>& call);
+    void ocrStatus(const std::shared_ptr<Call>& call);
+    void scanOcr(const std::shared_ptr<Call>& call);
     void getSettings(const std::shared_ptr<Call>& call);
     void changeSettings(const std::shared_ptr<Call>& call);
     void applySettings(const std::shared_ptr<Call>& call, SettingsApply apply);
@@ -454,6 +490,7 @@ private:
     // work aside, a search's once its engine answered.
     std::vector<std::shared_ptr<Call>> m_others;
     std::unique_ptr<DocExtractor> m_extractor; // read_file_text: documents the content index has no text of
+    std::unique_ptr<ReadingLedger> m_readingLedger; // local progress/summaries for AI batch reading
     // The work aside (aside()). Last: stopped and joined before the rest goes.
     std::unique_ptr<AsideWorkers> m_workers;
 };

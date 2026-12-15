@@ -95,6 +95,7 @@ public:
     // nothing and an open card closes. The app owns persistence.
     void setPreviewEnabled(bool on);
     bool previewEnabled() const noexcept { return m_previewEnabled; }
+    void setAiEnabled(bool on);
     // Where the index and the data live, for the settings page's 存放位置 card.
     // Read-only: the page shows them and opens the folder, nothing else.
     void setSettingsInfo(const QString& dataDir, const QString& indexDir);
@@ -129,6 +130,7 @@ public:
     std::function<void()> onShown; // the box just came up: the start list is due
     std::function<void()> onQuit; // tray menu "退出"
     std::function<void(int)> onBackdropMode; // tray menu picked a material mode
+    std::function<bool(bool)> onAiEnabled;
     std::function<void(bool)> onPreviewEnabled; // the settings page's 预览 switch
 
 private:
@@ -349,6 +351,8 @@ private:
     std::wstring m_previewName;   // header, known before the content lands
     std::wstring m_previewSub;    // "12.3 KB · 2026-12-10 14:22 · PDF 文档"
     std::wstring m_previewNote;   // what the loader had to say ("只显示前 192 KB")
+    QString m_previewHitSnippet;
+    QList<std::pair<qsizetype, qsizetype>> m_previewHitMatches;
     // Click-away: the mouse button is sampled every frame, so a press that lands
     // outside the frame closes it at once — regardless of who owns the foreground.
     bool m_clickDown = false;
@@ -356,10 +360,12 @@ private:
     // repaint, not a new search.
     bool m_settingsMode = false;
     bool m_previewEnabled = true;
+    bool m_aiEnabled = false;
     QString m_settingsDataDir;
     QString m_settingsIndexDir;
     QString m_statusBeforeSettings;
     RECT m_setChips[3] {};   // 自动 / 磨砂 / 关闭
+    RECT m_setAiSwitch {};
     RECT m_setSwitch {};     // the 预览 switch
     RECT m_setOpenIndex {};  // 打开 the index folder
     RECT m_setOpenData {};

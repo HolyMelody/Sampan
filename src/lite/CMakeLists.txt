@@ -5,15 +5,24 @@
 qt_add_executable(WinShunLite WIN32
     main.cpp
     LiteApp.h LiteApp.cpp
+    LiteAi.h LiteAi.cpp
+    LiteSemantic.h LiteSemantic.cpp
     LiteSettings.h LiteSettings.cpp
     LiteQuery.h LiteQuery.cpp
     LiteWindow.h LiteWindow.cpp LiteTheme.h LiteBackdrop.h LiteBackdrop.cpp
     LiteInlineEdit.h LiteInlineEdit.cpp
     LitePreview.h LitePreview.cpp
     ${PROJECT_SOURCE_DIR}/resources/sampan.rc)
-target_link_libraries(WinShunLite PRIVATE wscore Qt6::Core gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32 dwmapi windowscodecs) # msimg32: TransparentBlt for the baked help page; dwmapi: the real material; windowscodecs: WIC for the preview card
-target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/resources) # resources: the .rc finds app-lite.ico beside itself
+target_link_libraries(WinShunLite PRIVATE wscore wsmcp wsocrsearch Qt6::Core winhttp gdi32 user32 comctl32 shell32 dbghelp imm32 msimg32 dwmapi windowscodecs) # OCR worker uses the existing plugin scanner and storage
+target_include_directories(WinShunLite PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src/semantic-plugin ${PROJECT_SOURCE_DIR}/src/ocr-search-plugin ${PROJECT_SOURCE_DIR}/resources) # resources: the .rc finds app-lite.ico beside itself
 set_target_properties(WinShunLite PROPERTIES WIN32_EXECUTABLE ON OUTPUT_NAME Sampan)
+target_include_directories(WinShunLite PRIVATE ${PROJECT_SOURCE_DIR}/src/plugins-sdk)
+target_sources(WinShunLite PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Chunker.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Embedder.cpp
+    ${PROJECT_SOURCE_DIR}/src/semantic-plugin/Store.cpp)
+target_include_directories(WinShunLite PRIVATE ${PROJECT_SOURCE_DIR}/src/plugins-common)
+target_link_libraries(WinShunLite PRIVATE psapi iphlpapi)
 
 # liteprobe: console harness — the query parser on its own (--parse), or one
 # content search against an index folder with LiteApp's options, to isolate

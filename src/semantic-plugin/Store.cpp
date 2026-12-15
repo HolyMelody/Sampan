@@ -332,6 +332,12 @@ std::size_t Store::passages() const
     return m_passages.size() - m_deadPassages;
 }
 
+std::size_t Store::dimensions() const
+{
+    const std::shared_lock lock(m_mutex);
+    return m_dims != 0 ? m_dims : m_pendingDims;
+}
+
 std::size_t Store::pending() const
 {
     const std::shared_lock lock(m_mutex);

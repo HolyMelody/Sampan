@@ -283,6 +283,11 @@ public:
         // go first. A folder named so is looked in even if it is a system,
         // program or tool folder.
         QStringList contentFolders;
+        // Programmatic callers may require these roots as a hard boundary;
+        // typed folder queries then narrow it instead of replacing it.
+        bool contentFoldersAreBoundary = false;
+        // Excluded before candidate counting and file reads, including descendants.
+        QStringList contentExcludedFolders;
         // A folder named as typed (ContentFolderSpec::typed: "abc/") that
         // stands for several, and the one of them to look in alone.
         struct ContentPick {

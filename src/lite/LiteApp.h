@@ -22,6 +22,8 @@
 #include <optional>
 #include <thread>
 
+class LiteAi;
+
 // Wires the pieces together on the GUI thread: the index service keeps the
 // FileIndex current, the search engine answers, the window shows. The only
 // Qt event loop needed is QCoreApplication's (signals across threads).
@@ -50,6 +52,7 @@ private:
     void setTypeChip(int chip); // a chip of the type strip
     void applySort(); // write the current mode into the window and the next request
     void updateStatus();
+    bool setAiEnabled(bool enabled);
 
     // IndexService / SearchEngine signals (queued to this thread).
     void onResultsReady(quint64 id, const ws::SearchResults& results, qint64 total, qint64 elapsedUs);
@@ -142,6 +145,7 @@ private:
     std::unique_ptr<ws::AppCatalog> m_apps;
     std::unique_ptr<ws::SystemCatalog> m_places;
     std::unique_ptr<ws::SearchEngine> m_engine;
+    std::unique_ptr<LiteAi> m_ai;
     bool m_contentMode = false;
     int m_sortMode = 0;       // index into kSortModes (LiteApp.cpp)
     int m_scopeTab = 0;       // 0 全部 / 1 文件 / 2 内容 (Window/Scope)

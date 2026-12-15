@@ -106,15 +106,15 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "usage: wsab <indexDir> <queriesFile> <outFile> [limit] [runs] [--check <golden>]\n");
         return 2;
     }
-    const QString indexDir = QString::fromLocal8Bit(argv[1]);
-    const QString queriesFile = QString::fromLocal8Bit(argv[2]);
-    const QString outFile = QString::fromLocal8Bit(argv[3]);
+    const QString indexDir = QCoreApplication::arguments().at(1);
+    const QString queriesFile = QCoreApplication::arguments().at(2);
+    const QString outFile = QCoreApplication::arguments().at(3);
     const int limit = argc > 4 ? QString::fromLatin1(argv[4]).toInt() : 1000;
     const int runs = argc > 5 ? QString::fromLatin1(argv[5]).toInt() : 3;
     QString goldenFile;
     for (int i = 4; i < argc - 1; ++i) {
         if (QString::fromLatin1(argv[i]) == u"--check")
-            goldenFile = QString::fromLocal8Bit(argv[i + 1]);
+            goldenFile = QCoreApplication::arguments().at(i + 1);
     }
 
 

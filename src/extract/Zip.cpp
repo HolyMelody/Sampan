@@ -44,7 +44,9 @@ Zip::Zip(Source& source, std::uint64_t budget)
     if (!mz_zip_reader_init(&m_archive->zip, source.size(), 0))
         return;
     m_ok = true;
-    const mz_uint n = std::min<mz_uint>(mz_zip_reader_get_num_files(&m_archive->zip), kMaxEntries);
+    const mz_uint files = mz_zip_reader_get_num_files(&m_archive->zip);
+    m_incomplete = files > kMaxEntries;
+    const mz_uint n = std::min<mz_uint>(files, kMaxEntries);
     m_names.reserve(n);
     char name[1024];
     for (mz_uint i = 0; i < n; ++i) {
@@ -75,17 +77,29 @@ bool Zip::encrypted(std::size_t i) const
 
 Zip::Entry::~Entry()
 {
-    mz_zip_reader_extract_iter_free(static_cast<mz_zip_reader_extract_iter_state*>(m_state));
+    // miniz verifies the final CRC when the iterator is freed. A deliberate
+    // root sniff leaves bytes unread and must not be treated as corruption.
+    const bool complete = m_remaining == 0;
+    const bool ok = mz_zip_reader_extract_iter_free(static_cast<mz_zip_reader_extract_iter_state*>(m_state));
+    if (complete && !ok)
+        m_zip.markIncomplete();
 }
 
 std::size_t Zip::Entry::read(char* buffer, std::size_t capacity)
 {
-    if (m_zip.m_budget == 0)
+    if (m_remaining == 0 || capacity == 0)
         return 0;
+    if (m_zip.m_budget == 0) {
+        m_zip.markIncomplete();
+        return 0;
+    }
     capacity = static_cast<std::size_t>(std::min<std::uint64_t>(capacity, m_zip.m_budget));
     const std::size_t got
         = mz_zip_reader_extract_iter_read(static_cast<mz_zip_reader_extract_iter_state*>(m_state), buffer, capacity);
     m_zip.m_budget -= std::min<std::uint64_t>(got, m_zip.m_budget);
+    m_remaining -= std::min<std::uint64_t>(got, m_remaining);
+    if (got == 0 && m_remaining != 0)
+        m_zip.markIncomplete();
     return got;
 }
 
@@ -94,11 +108,14 @@ std::unique_ptr<Zip::Entry> Zip::open(std::size_t i)
     if (!m_ok || i >= m_names.size() || encrypted(i)
         || !mz_zip_reader_is_file_supported(&m_archive->zip, static_cast<mz_uint>(i)))
         return nullptr;
+    mz_zip_archive_file_stat stat {};
+    if (!mz_zip_reader_file_stat(&m_archive->zip, static_cast<mz_uint>(i), &stat))
+        return nullptr;
     mz_zip_reader_extract_iter_state* state
         = mz_zip_reader_extract_iter_new(&m_archive->zip, static_cast<mz_uint>(i), 0);
     if (!state)
         return nullptr;
-    return std::unique_ptr<Entry>(new Entry(*this, state));
+    return std::unique_ptr<Entry>(new Entry(*this, state, stat.m_uncomp_size));
 }
 
 bool Zip::readAll(std::size_t i, std::string& out, std::size_t limit)
@@ -117,7 +134,12 @@ bool Zip::readAll(std::size_t i, std::string& out, std::size_t limit)
         if (got == 0)
             break;
     }
-    return true;
+    char extra;
+    if (entry->read(&extra, 1) != 0) {
+        markIncomplete();
+        return false;
+    }
+    return !incomplete();
 }
 
 std::string resolvePartPath(std::string_view base, std::string_view target)
