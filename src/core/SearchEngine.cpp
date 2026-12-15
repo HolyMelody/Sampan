@@ -3389,7 +3389,8 @@ void SearchEngine::runContentSearch(const Job& job)
     std::mutex batchMutex;
     SearchResults batch;
     // Opt-in until whole-source statistics have been measured on larger libraries.
-    // Scores describe this complete candidate set, never the entire library.
+    // Matching-hit-set BM25: N, df and avgdl come only from actual matching
+    // documents after the scan completes, never the candidate set or library.
     constexpr int kLexicalCandidates = 512;
     const std::string lexicalQuery = terms.join(u' ').toUtf8().toStdString();
     bool lexicalPending = candidates.size() <= kLexicalCandidates
