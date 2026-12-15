@@ -14,6 +14,7 @@ qt_add_library(wscore STATIC
     ContentIndexer.cpp ContentIndexer.h
     ContentPattern.cpp ContentPattern.h
     ContentScanner.cpp ContentScanner.h
+    LexicalIndex.cpp LexicalIndex.h
     ContentDetails.cpp ContentDetails.h
     ContentReport.cpp ContentReport.h
     Crawler.cpp Crawler.h

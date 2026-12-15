@@ -583,6 +583,7 @@ QString ContentScanner::decode(const char* data, std::size_t length, TextEncodin
 std::optional<ContentMatch> ContentScanner::scan(
     const ReadFn& read, std::size_t chunkSize, const CancelFn& cancelled) const
 {
+    if (m_textSink) m_textSink->complete = false;
     if (!isValid())
         return std::nullopt;
     chunkSize = std::max<std::size_t>(chunkSize, 16) & ~std::size_t {1}; // even: keeps UTF-16 aligned
@@ -604,6 +605,43 @@ std::optional<ContentMatch> ContentScanner::scan(
 
     std::size_t bom = 0;
     const TextEncoding encoding = detect({data, windowLength}, &bom);
+    // Only new bytes reach the observer. Matching retains its existing overlap
+    // window and snippet; after a hit the same reader is drained for statistics.
+    QStringDecoder statisticsDecoder(encoding == TextEncoding::Utf16LE ? QStringConverter::Utf16LE
+        : encoding == TextEncoding::Utf16BE ? QStringConverter::Utf16BE : QStringConverter::Utf8);
+    std::size_t statisticsBytes = 0;
+    std::string statisticsTail;
+    const auto observe = [&](const char* bytes, std::size_t count) {
+        if (!m_textSink || encoding == TextEncoding::Ansi) return;
+        statisticsBytes += count;
+        if (count >= 4) statisticsTail.assign(bytes + count - 4, 4);
+        else {
+            statisticsTail.append(bytes, count);
+            if (statisticsTail.size() > 4) statisticsTail.erase(0, statisticsTail.size() - 4);
+        }
+        const QString text = statisticsDecoder(QByteArrayView(bytes, static_cast<qsizetype>(count)));
+        if (m_textSink->consume) m_textSink->consume(text);
+    };
+    const auto completeStatistics = [&] {
+        if (!m_textSink || encoding == TextEncoding::Ansi || statisticsDecoder.hasError()
+            || (cancelled && cancelled())) return;
+        if (encoding == TextEncoding::Utf8 && !statisticsTail.empty()) {
+            std::size_t start = statisticsTail.size() - 1;
+            while (start > 0 && (static_cast<unsigned char>(statisticsTail[start]) & 0xc0) == 0x80) --start;
+            if (!isUtf8(std::string_view(statisticsTail).substr(start), false)) return;
+        } else if (encoding != TextEncoding::Utf8) {
+            if (statisticsBytes % 2 != 0) return;
+            if (statisticsTail.size() >= 2) {
+                const auto n = statisticsTail.size();
+                const auto a = static_cast<unsigned char>(statisticsTail[n - 2]);
+                const auto b = static_cast<unsigned char>(statisticsTail[n - 1]);
+                const unsigned lastUnit = encoding == TextEncoding::Utf16LE ? a | (b << 8) : (a << 8) | b;
+                if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) return;
+            }
+        }
+        m_textSink->complete = true;
+    };
+    observe(data + bom, windowLength - bom);
     const auto bit = [](std::size_t t) { return std::uint32_t {1} << t; };
     std::vector<const ByteFinder*> finders(m_terms.size(), nullptr); // none: an expression, or a term that cannot be
     std::uint32_t dead = 0; // the terms that cannot be in this file
@@ -878,10 +916,21 @@ std::optional<ContentMatch> ContentScanner::scan(
             ContentMatch match = matchIn(best.line, best.number, best.has, others);
             match.longLine = best.longLine;
             match.termCount = std::popcount(shown);
+            if (m_textSink) {
+                while (!last) {
+                    if (cancelled && cancelled()) return match;
+                    const std::size_t got = fill(read, data, chunkSize);
+                    observe(data, got);
+                    last = got < chunkSize;
+                }
+                completeStatistics();
+            }
             return match;
         }
-        if (last)
+        if (last) {
+            completeStatistics();
             return std::nullopt;
+        }
 
         // Slide the window, keeping a tail so matches across chunks are
         // found, and the lines no expression was run on yet.
@@ -894,6 +943,7 @@ std::optional<ContentMatch> ContentScanner::scan(
         linesBeforeWindow += countNewlines(data, windowLength - keep, encoding);
         std::memmove(data, data + windowLength - keep, keep);
         const std::size_t got = fill(read, data + keep, chunkSize);
+        observe(data + keep, got);
         if (got == 0 && tail == 0)
             return std::nullopt;
         last = got < chunkSize;
@@ -947,7 +997,9 @@ std::optional<ContentMatch> ContentScanner::scanFile(
         }
         return got;
     };
-    return scan(read, kChunkBytes, cancelled);
+    const auto match = scan(read, kChunkBytes, cancelled);
+    if (unreadable && *unreadable && m_textSink) m_textSink->complete = false;
+    return match;
 }
 
 } // namespace ws

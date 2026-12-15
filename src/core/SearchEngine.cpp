@@ -6,6 +6,7 @@
 #include "AppCatalog.h"
 #include "ContentIndex.h"
 #include "ContentScanner.h"
+#include "LexicalIndex.h"
 #include "Crawler.h"
 #include "DocExtractor.h"
 #include "Documents.h"
@@ -3387,6 +3388,18 @@ void SearchEngine::runContentSearch(const Job& job)
     std::atomic<int> found {0};
     std::mutex batchMutex;
     SearchResults batch;
+    // Opt-in until whole-source statistics have been measured on larger libraries.
+    // Scores describe this complete candidate set, never the entire library.
+    constexpr int kLexicalCandidates = 512;
+    const std::string lexicalQuery = terms.join(u' ').toUtf8().toStdString();
+    bool lexicalPending = candidates.size() <= kLexicalCandidates
+        && candidates.size() < static_cast<std::size_t>(std::max(request.maxContentResults, 0))
+        && request.rankBy == RankBy::Match
+        && qEnvironmentVariableIntValue("SAMPAN_BM25") == 1
+        && !lexicalQuery.empty() && std::ranges::none_of(pattern.needles, [](const auto& n) { return n.regex; });
+    std::atomic<bool> collectLexical {lexicalPending};
+    LexicalIndex lexical;
+    bool lexicalMissing = false;
     std::mutex doneMutex;
     std::condition_variable doneCv;
     const int threadCount = static_cast<int>(
@@ -3398,6 +3411,7 @@ void SearchEngine::runContentSearch(const Job& job)
         SearchResults out;
         {
             std::lock_guard lock(batchMutex);
+            if (!finished && lexicalPending) return;
             out.swap(batch);
         }
         if (stale())
@@ -3471,10 +3485,21 @@ void SearchEngine::runContentSearch(const Job& job)
                     bool unreadable = false;
                     const bool document = isDocumentPath(path);
                     fileIsDocument = document;
+                    const bool statisticsEnabled = collectLexical.load();
+                    LexicalIndex::StatisticsBuilder statistics(statisticsEnabled ? lexicalQuery : std::string {});
+                    ContentScanner::TextSink textSink {[&](QStringView text) { statistics.feed(text); }};
+                    std::optional<ContentScanner> statisticsScanner;
+                    if (statisticsEnabled) {
+                        statisticsScanner.emplace(scanner);
+                        statisticsScanner->setTextSink(&textSink);
+                    }
+                    const ContentScanner& fileScanner = statisticsScanner ? *statisticsScanner : scanner;
+                    bool completeSource = true;
                     const auto scanText = [&](const doctext::DocText& text) {
+                        completeSource = !text.truncated;
                         std::size_t at = 0;
                         const std::string& s = text.text;
-                        return scanner.scan(
+                        return fileScanner.scan(
                             [&](char* buffer, std::size_t capacity) {
                                 const std::size_t n = std::min(capacity, s.size() - at);
                                 std::memcpy(buffer, s.data() + at, n);
@@ -3529,13 +3554,13 @@ void SearchEngine::runContentSearch(const Job& job)
                         }
                     } else if (!candidate.indexed && intake.wants(path)) {
                         const std::uint64_t since = intake.since();
-                        ContentIndexer::Scanned read = ContentIndexer::scanFile(path, maxBytes, scanner, stale);
+                        ContentIndexer::Scanned read = ContentIndexer::scanFile(path, maxBytes, fileScanner, stale);
                         intake.take(candidate.id, read.text, since);
                         match = std::move(read.match);
                         overLimit = read.text.large;
                         unreadable = read.text.error != 0 && !overLimit;
                     } else {
-                        match = scanner.scanFile(path, maxBytes, stale, &overLimit, &unreadable);
+                        match = fileScanner.scanFile(path, maxBytes, stale, &overLimit, &unreadable);
                     }
                     if (unreadable && candidate.fresh) {
                         // Still held by its writer, most likely: the indexer reads it later.
@@ -3586,6 +3611,18 @@ void SearchEngine::runContentSearch(const Job& job)
                         modified ? now - static_cast<std::int64_t>(modified) : -1);
                     std::lock_guard lock(batchMutex);
                     if (found.load() < request.maxContentResults) {
+                        if (lexicalPending) {
+                            if (!textSink.complete || !completeSource || unreadable) {
+                                lexicalMissing = true;
+                                lexicalPending = false;
+                                collectLexical.store(false);
+                            }
+                            if (found.load() >= kLexicalCandidates) {
+                                lexicalPending = false;
+                            } else if (!lexicalMissing) {
+                                lexical.upsert(r.path.toUtf8().toStdString(), statistics.finish());
+                            }
+                        }
                         batch.push_back(std::move(r));
                         found.fetch_add(1);
                     }
@@ -3620,6 +3657,19 @@ void SearchEngine::runContentSearch(const Job& job)
                 first = false;
             }
             flush(false);
+        }
+    }
+    // No progressive rows escaped while eligible. A limit, cancellation,
+    // absent statistics or too many hits leaves every original score intact.
+    if (lexicalPending && !lexicalMissing && !stale() && scanned.load() == total
+        && found.load() < request.maxContentResults && found.load() <= kLexicalCandidates) {
+        const auto hits = lexical.search(lexicalQuery, kLexicalCandidates);
+        if (hits.size() == static_cast<std::size_t>(batch.size()) && !hits.empty()) {
+            std::unordered_map<std::string, int> scores;
+            for (const auto& hit : hits)
+                scores.emplace(hit.documentId, static_cast<int>(hit.score / hits.front().score * 100000000.0));
+            for (SearchResult& result : batch)
+                result.relevance = scores.at(result.path.toUtf8().toStdString());
         }
     }
     flush(true);

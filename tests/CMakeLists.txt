@@ -1249,6 +1249,12 @@ foreach(scale IN ITEMS 1 1.25 1.5 2)
 endforeach()
 
 qt_add_executable(tst_core tst_core.cpp)
+qt_add_executable(tst_lexicalindex tst_lexicalindex.cpp)
+target_link_libraries(tst_lexicalindex PRIVATE wscore Qt6::Test)
+add_test(NAME tst_lexicalindex COMMAND tst_lexicalindex)
+set_target_properties(tst_lexicalindex PROPERTIES WIN32_EXECUTABLE FALSE)
+set_tests_properties(tst_lexicalindex PROPERTIES TIMEOUT 60
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 # The file grew past the object-file format's 65 536 sections (a Debug compile
 # has no /GL to pack them): C1128 stopped the whole Debug build.
 target_compile_options(tst_core PRIVATE /bigobj)

@@ -74,6 +74,14 @@ public:
     using ReadFn = std::function<std::size_t(char* buffer, std::size_t capacity)>; // 0 = end of file
     using CancelFn = std::function<bool()>;
 
+    // Internal per-file observer: decoded source bytes once, without overlap.
+    // complete is true only after EOF with supported, valid decoding.
+    struct TextSink {
+        std::function<void(QStringView)> consume;
+        bool complete = false;
+    };
+    void setTextSink(TextSink* sink) noexcept { m_textSink = sink; }
+
     explicit ContentScanner(const ContentPattern& pattern, unsigned ansiCodePage = 0 /* 0 = system */);
     // Every one of these, as they are. At most kMaxTerms; empty ones are left out.
     explicit ContentScanner(const QStringList& terms, unsigned ansiCodePage = 0)
@@ -138,6 +146,7 @@ private:
     std::vector<Term> m_terms;
     std::vector<std::uint32_t> m_ways; // ContentPattern::ways
     std::uint32_t m_regexTerms = 0; // which of the terms are expressions
+    TextSink* m_textSink = nullptr;
     unsigned m_codePage = 0;
 };
 

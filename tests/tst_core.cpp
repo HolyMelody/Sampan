@@ -18054,6 +18054,106 @@ private slots:
         QVERIFY(O::kKnown < O::kProfile && O::kProfile < O::kOther && O::kOther < O::kHidden && O::kHidden < O::kCrowded);
     }
 
+    void contentBm25UsesWholeTextAndFallsBack()
+    {
+        const QByteArray old = qgetenv("SAMPAN_BM25");
+        const bool had = qEnvironmentVariableIsSet("SAMPAN_BM25");
+        const auto restore = qScopeGuard([&] {
+            if (had) qputenv("SAMPAN_BM25", old);
+            else qunsetenv("SAMPAN_BM25");
+        });
+        QTemporaryDir tree;
+        QTemporaryDir store;
+        QVERIFY(tree.isValid() && store.isValid());
+        const QString top = QDir::toNativeSeparators(tree.path());
+        IndexService::Options options;
+        options.content.enabled = false;
+        IndexService service(store.path(), options);
+        const auto index = service.index();
+        EntryId folder = kNoEntry;
+        {
+            const auto lock = index->writeLock();
+            folder = index->addRoot(top.left(2).toStdString());
+            for (const QString& name : top.mid(3).split(u'\\', Qt::SkipEmptyParts))
+                folder = index->add(folder, name.toStdString(), EntryFlag::Directory);
+        }
+        QStringList paths;
+        const auto now = static_cast<FileTime>(QDateTime::currentSecsSinceEpoch());
+        // The first match and its surrounding text are identical. Only the
+        // text beyond the snippet distinguishes the weak and strong files.
+        const QByteArray prefix = QByteArray(400, 'x') + " needle " + QByteArray(400, 'x');
+        for (int i = 0; i < 513; ++i) {
+            const QString name = u"sample%1.txt"_s.arg(i, 3, 10, QChar(u'0'));
+            const QString path = QDir::toNativeSeparators(tree.filePath(name));
+            const QByteArray tail = QByteArray(1000, 'y') + (i == 1 ? " needle " : " absent ");
+            const QByteArray text = prefix + tail.repeated(40);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(text), qint64(text.size()));
+            file.close();
+            const auto lock = index->writeLock();
+            const EntryId id = index->add(folder, name.toStdString(), 0);
+            index->setModified(id, now);
+            index->setCreated(id, now);
+            index->setSize(id, packSize(static_cast<std::uint64_t>(text.size())));
+            paths.append(path);
+        }
+        SearchEngine engine(&service);
+        quint64 asked = 0;
+        bool done = false;
+        SearchResults found;
+        connect(&engine, &SearchEngine::contentResults, this, [&](quint64 id, const SearchResults& rows) {
+            if (id == asked) found.append(rows);
+        });
+        connect(&engine, &SearchEngine::contentProgress, this, [&](quint64 id, quint64, quint64, bool finished) {
+            if (id == asked && finished) done = true;
+        });
+        SearchEngine::Request request;
+        request.scope = Scope::Content;
+        request.text = u"needle"_s;
+        request.contentExtensions = {u"txt"_s};
+        request.contentThreads = 1;
+        request.contentSet = SearchEngine::ContentSet::Given;
+        request.contentOnly = paths.mid(0, 2);
+        request.maxContentResults = 600;
+        const auto search = [&](bool enabled) {
+            qputenv("SAMPAN_BM25", enabled ? "1" : "0");
+            done = false;
+            found.clear();
+            asked = engine.submit(request);
+            [&] { QTRY_VERIFY_WITH_TIMEOUT(done, 15'000); }();
+            return found;
+        };
+        const auto scores = [](const SearchResults& rows) {
+            QMap<QString, int> result;
+            for (const auto& row : rows) result.insert(row.path, row.relevance);
+            return result;
+        };
+        const SearchResults baseline = search(false);
+        QCOMPARE(baseline.size(), qsizetype(2));
+        QCOMPARE(baseline[0].snippet, baseline[1].snippet);
+        QCOMPARE(baseline[0].relevance, baseline[1].relevance);
+        const SearchResults ranked = search(true);
+        QCOMPARE(ranked.size(), qsizetype(2));
+        QCOMPARE(ranked.front().path, paths[1]);
+        QVERIFY(ranked.front().relevance > ranked.back().relevance);
+        request.rankBy = RankBy::Newest;
+        QCOMPARE(scores(search(true)), scores(search(false)));
+        request.rankBy = RankBy::Match;
+        request.maxContentResults = 1;
+        QCOMPARE(scores(search(true)), scores(search(false)));
+        request.maxContentResults = 600;
+        request.contentOnly = paths.mid(0, 512);
+        const SearchResults boundary = search(true);
+        QCOMPARE(boundary.size(), qsizetype(512));
+        QCOMPARE(boundary.front().path, paths[1]);
+        QVERIFY(boundary.front().relevance > boundary.back().relevance);
+        request.contentOnly = paths;
+        const SearchResults overLimit = search(true);
+        QCOMPARE(overLimit.size(), qsizetype(513));
+        QCOMPARE(scores(overLimit), scores(search(false)));
+    }
+
     void localContentFolders()
     {
         QTemporaryDir tree;
