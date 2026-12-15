@@ -48,10 +48,10 @@ SAG-Wiki/SAG2、Zarc、RAGFlow/DeepDoc 和 PageIndex 的上游能力、来源、
 | 项目 | 已有证据 | 当前状态与门禁 |
 | --- | --- | --- |
 | 基础只读接入、范围、版本续读、EPUB | 基线 McpTools/Extract 实现；[历史验证记录](../validation/ai-search/README.md)中的样本 | 历史样本可引用；新 binary 仍需逐项核对，不能外推任意书库/UI 通过 |
-| A1 持久阅读账本 | ReadingLedger、reading_task_*；owner 提交 fb074a7e40d6db9a21cdcf365a848b9f7138036e，含 additive/atomic/retry_count 和协议修复 | Sampan 持久化状态与客户端摘要，Agent 调度并生成 summary；定向构建 exit0，tst_readingledger 1/1 通过（4.52s），node --check/diff 通过；实时 MCP/PG19 和同 profile 新宿主恢复未跑 |
+| A1 持久阅读账本 | ReadingLedger、reading_task_*；owner 提交 fb074a7e40d6db9a21cdcf365a848b9f7138036e，含 additive/atomic/retry_count 和协议修复 | Sampan 持久化状态与客户端摘要，Agent 调度并生成 summary；定向构建 exit0，tst_readingledger 1/1 通过（4.52s），node --check/diff 通过；fixture/validator 状态为 not_run；实时 MCP/PG19 和同 profile 新宿主恢复未跑 |
 | A2 内容定位与 OCR | owner 首批提交 cb74a768；[交付记录](C:/Users/xyh/.codex/worktrees/codex-sampan-ocr-ui/Sampan/docs/validation/ocr-ui/README.md) | WinShunLite 定向构建曾成功，GUI 未实跑；Enter/双击预览和 Shift+Enter 默认应用尚待 UI 验收；外部打开只传 path，无精确位置承诺 |
-| A2 OCR 样本 | 旧记录仅为 MCP 命中 PNG ZEPHYR/扫描 PDF QUARTZ；新隔离复跑 ok:false、scan_ocr 300 秒超时 | 本轮 PNG/PDF、UI 高亮、真实 page/line 均未通过；NEBULA 7/11/17/9 仅输入 fixture；重复 line3 未复现 |
-| A3 matching-hit-set BM25 | owner 提交 4d41a4cb51fd019adb90722e52df3cd1bda12d2f 与术语修正 5454a7093c0ad6585e6891b52aa87ef14e7617d7；仅静态 diff 检查通过 | 尚未编译/运行测试或 PG19；不宣称 UI/MCP 可用或性能提升 |
+| A2 OCR 样本 | 旧记录仅为 MCP 命中 PNG ZEPHYR/扫描 PDF QUARTZ；新隔离复跑 ok:false、scan_ocr 300 秒超时（timed_out） | 本轮 PNG/PDF、UI 高亮、真实 page/line 均未通过；NEBULA 7/11/17/9 仅输入 fixture；重复 line3 未复现 |
+| A3 matching-hit-set BM25 | owner 提交 4d41a4cb51fd019adb90722e52df3cd1bda12d2f 与 terminology-only 术语修正 5454a7093c0ad6585e6891b52aa87ef14e7617d7（仅两行注释，无行为变化）；仅静态 diff 检查通过 | 尚未编译/运行测试或 PG19；不宣称 UI/MCP 可用或性能提升 |
 | 可选语义与打包 | LiteSemantic/provider 与 package 脚本入口 | 模型可用性、实际包依赖/许可、离线启动和召回需另验；不声称单包完成 |
 
 A3 设计边界：同一遍 ReadFn 对实际扫描全文累计 length/query TF，不保存全文或再次打开。SAMPAN_BM25=1 为 opt-in；仅 RankBy::Match、候选≤512、候选数小于 maxResults、自然扫描完成且每个命中统计有效时整批重排。N/df/avgdl 来自扫描完成后的实际命中文档，故称 **matching-hit-set BM25**，不是全候选集或全库精确 BM25。取消、缺统计、ANSI、抽取截断、regex、超 512、结果上限风险按 owner 说明回退旧排序；新 binary 尚待验证这些门禁。

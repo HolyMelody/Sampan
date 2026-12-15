@@ -1,0 +1,358 @@
+{
+  "contract": "lite-content-hit-preview",
+  "status": "mock; unrun; candidate for isolated-profile interaction acceptance",
+  "basedOnCommit": "cb74a768940b1b30177414f5e2ad184ca87cbea6",
+  "productionFilesChanged": false,
+  "sourceSha256AtBase": {
+    "src/lite/LiteWindow.cpp": "1c6aa674d74a23bd3bbf9c58314e7f4e43aaa70bcc6691e345e4725cd6ca7631",
+    "src/lite/LiteWindow.h": "2e5ddefb63195c1274d41737d7f8fc7af41947251b1142d98e42713545b3abdf",
+    "src/lite/LitePreview.cpp": "070d0407b23350e146b4bcbc4f152bd538892e0a5b153456ed062598914a9673",
+    "src/lite/LitePreview.h": "e844c8efd9396377ca55e9e1fd01e793b74717e84b89ab1b2665978608e1ca77"
+  },
+  "validator": {
+    "result": "ok:false",
+    "reason": "scan_ocr tools/call timed out after 300 seconds",
+    "png": "ZEPHYR hit not verified",
+    "scannedPdf": "QUARTZ hit not verified"
+  },
+  "cases": [
+    {
+      "id": "same-path-new-hit",
+      "input": {
+        "path": "same-file.txt",
+        "old": {
+          "where": "Line",
+          "line": 7,
+          "snippet": "NEBULA alpha NEBULA",
+          "snippetMatches": [
+            [
+              0,
+              6
+            ],
+            [
+              13,
+              6
+            ]
+          ]
+        },
+        "new": {
+          "where": "Line",
+          "line": 37,
+          "snippet": "QUASAR beta QUASAR",
+          "snippetMatches": [
+            [
+              0,
+              6
+            ],
+            [
+              12,
+              6
+            ]
+          ]
+        },
+        "querySequence": [
+          "NEBULA",
+          "QUASAR"
+        ],
+        "initialPreview": {
+          "open": true,
+          "selectedResult": "same-file.txt:7",
+          "sourceLine": 7,
+          "scroll": "near-old-hit"
+        }
+      },
+      "expected": "Header, selected source line, snippet, and body highlights reflect only the new result; no old selection or location remains.",
+      "execution": "mock/unrun",
+      "steps": [
+        "Show the old content result and activate it with Enter.",
+        "Replace it with the new result for the same path and activate with Enter or double-click.",
+        "Repeat the change while the decode is still Loading."
+      ],
+      "expectedOutput": {
+        "selectedResult": "same-file.txt:37",
+        "locationLabel": "行 37",
+        "snippet": "QUASAR beta QUASAR",
+        "snippetMatches": [
+          [
+            0,
+            6
+          ],
+          [
+            12,
+            6
+          ]
+        ],
+        "bodyHighlightTerms": [
+          "QUASAR"
+        ],
+        "sourceJumpLine": 37,
+        "scroll": "reset and jump to new hit, clamped to the available viewport",
+        "absentStaleState": [
+          "行 7",
+          "NEBULA highlight",
+          "old snippet",
+          "old selected hit or old hit scroll"
+        ]
+      }
+    },
+    {
+      "id": "snippet-multiple-highlights",
+      "input": {
+        "path": "same-file.txt",
+        "where": "Line",
+        "line": 7,
+        "snippet": "星🌟 NEBULA + QUASAR + NEBULA",
+        "snippetMatches": [
+          [
+            4,
+            6
+          ],
+          [
+            13,
+            6
+          ],
+          [
+            22,
+            6
+          ]
+        ],
+        "bodyLine": "星🌟 NEBULA + QUASAR + NEBULA"
+      },
+      "expected": "Highlight both different query terms and the repeated occurrence; preserve UTF-16 ranges after the non-BMP prefix.",
+      "execution": "mock/unrun",
+      "expectedOutput": {
+        "snippetHighlightedRuns": [
+          {
+            "start": 4,
+            "length": 6,
+            "text": "NEBULA"
+          },
+          {
+            "start": 13,
+            "length": 6,
+            "text": "QUASAR"
+          },
+          {
+            "start": 22,
+            "length": 6,
+            "text": "NEBULA"
+          }
+        ],
+        "bodyHighlightTerms": [
+          "NEBULA",
+          "QUASAR"
+        ],
+        "occurrenceCount": 3,
+        "unhighlightedPrefix": "星🌟 "
+      }
+    },
+    {
+      "id": "line-page-labels",
+      "input": [
+        {
+          "where": "Line",
+          "line": 11,
+          "placeNumber": 2
+        },
+        {
+          "where": "Page",
+          "line": 11,
+          "placeNumber": 5
+        },
+        {
+          "where": "Page",
+          "line": 11,
+          "placeNumber": 0
+        },
+        {
+          "where": "Line",
+          "line": 0,
+          "placeNumber": 5
+        },
+        {
+          "where": "Row",
+          "line": 11,
+          "placeNumber": 9,
+          "sheet": "Sheet B"
+        },
+        {
+          "where": "Row",
+          "line": 11,
+          "placeNumber": 0,
+          "sheet": "Sheet B"
+        },
+        {
+          "where": "Slide",
+          "line": 11,
+          "placeNumber": 0,
+          "sheet": "ignored outside Row"
+        }
+      ],
+      "expected": [
+        "Line label uses line 11 even when placeNumber is set.",
+        "Page label uses page 5 even when line is set.",
+        "Missing Page placeNumber is unavailable; line must not be substituted.",
+        "Missing Line line is unavailable; placeNumber must not be substituted.",
+        "Row label uses row 9 and sheet Sheet B.",
+        "Missing Row placeNumber is unavailable while retaining sheet Sheet B.",
+        "Missing Slide placeNumber is unavailable; line is not a slide and sheet is not displayed."
+      ],
+      "execution": "mock/unrun",
+      "expectedLabels": [
+        "行 11",
+        "第 5 页",
+        "页码不可用",
+        "行号不可用",
+        "Sheet B · 第 9 行",
+        "Sheet B · 行号不可用",
+        "幻灯片位置不可用"
+      ]
+    },
+    {
+      "id": "preview-failure-and-unreadable-document",
+      "input": [
+        {
+          "path": "missing.pdf",
+          "where": "Page",
+          "placeNumber": 5,
+          "snippet": "QUASAR",
+          "snippetMatches": [
+            [
+              0,
+              6
+            ]
+          ],
+          "extractStatus": "Failed",
+          "line": 11
+        },
+        {
+          "path": "damaged.docx",
+          "where": "Document",
+          "line": 11,
+          "snippet": "NEBULA",
+          "snippetMatches": [
+            [
+              0,
+              6
+            ]
+          ],
+          "extractStatus": "Failed"
+        },
+        {
+          "path": "missing.txt",
+          "where": "Line",
+          "line": 37,
+          "snippet": "QUASAR",
+          "snippetMatches": [
+            [
+              0,
+              6
+            ]
+          ],
+          "readStatus": "CreateFileW failed"
+        }
+      ],
+      "expected": "Keep the hit snippet and its highlights visible, show a readable preview-unavailable reason, and allow Shift+Enter to open the path in the default app.",
+      "execution": "mock/unrun",
+      "expectedOutput": {
+        "previewKind": "Meta",
+        "location": "retains each result location; Page uses placeNumber and Line/Document use line",
+        "snippet": "retains the current result snippet and snippetMatches",
+        "failureMessage": "visible non-empty reason; not a permanent Loading card or a previous document body",
+        "externalOpen": {
+          "trigger": "Shift+Enter",
+          "argument": "current result path only",
+          "preciseLocationGuaranteed": false
+        }
+      }
+    },
+    {
+      "id": "cancel-stale-request",
+      "input": [
+        {
+          "generation": 1,
+          "path": "same-file.txt",
+          "query": "NEBULA",
+          "line": 7,
+          "completion": "delayed"
+        },
+        {
+          "generation": 2,
+          "path": "same-file.txt",
+          "query": "QUASAR",
+          "line": 37,
+          "completion": "first"
+        }
+      ],
+      "expected": "Only generation 2 may update the new query's preview; a late generation 1 completion cannot restore its snippet, line, body, or scroll position. Closing the preview also invalidates pending work.",
+      "execution": "mock/unrun",
+      "steps": [
+        "Queue generation 1 for the old hit.",
+        "Queue generation 2 for the new hit before generation 1 finishes.",
+        "Deliver generation 2, then a delayed generation 1.",
+        "In a separate run, close the preview before either completion."
+      ],
+      "expectedOutput": {
+        "acceptedGeneration": 2,
+        "rejectedGenerations": [
+          1
+        ],
+        "currentHit": {
+          "path": "same-file.txt",
+          "line": 37,
+          "query": "QUASAR"
+        },
+        "lateCompletionMayChange": [],
+        "afterClose": {
+          "previewOpen": false,
+          "pendingCompletionsMayReopen": false,
+          "staleBitmapMustBeReleased": true
+        }
+      }
+    }
+  ],
+  "limits": [
+    "For a PDF or other document, line is the extracted-text line and Page/Slide/Row labels come from placeNumber; capture DocText.places and both fields to verify their relationship.",
+    "An arbitrary default application receives only the path; exact external page/line navigation and highlighting are unsupported.",
+    "Cases describe expected behavior and are not runtime evidence."
+  ],
+  "validation": {
+    "build": "not run for this fixture",
+    "tests": "not run",
+    "gui": "not run",
+    "ocr": "validator timeout recorded above",
+    "fixtureSyntax": "pass: JSON parsed, UTF-16 snippet ranges and base source hashes checked; no product/UI execution"
+  },
+  "fixtureRevision": {
+    "baselineCommit": "721f61a2f94c416b36344429f9e644bc3675509a",
+    "originalFixtureSha256": "f488f4bbf5e13004888d99e8f9c968c3ecd323cc8f7987298ed6742f61ef4266",
+    "scope": "Only this JSON fixture is changed in this revision; existing uncommitted UI edits are excluded.",
+    "changes": [
+      "Explicit mock/unrun markers",
+      "Structured output assertions for refresh, multiword highlights, read failure and cancellation",
+      "Ordered interaction steps and isolated-profile handoff requirements"
+    ]
+  },
+  "inputConventions": {
+    "result": "SearchResult fields; Where names encode the existing enum, not a new runtime schema.",
+    "snippetMatches": "Pairs of UTF-16 snippet-local start and length; these are not source-file offsets.",
+    "loaderEvents": "Synthetic Loader::request/take and DocExtractor failure events; not actual calls or captured completions.",
+    "observations": "Expected LiteWindow UI state, not a new public API or a claim that a harness executed these checks."
+  },
+  "demoHandoff": {
+    "canSupplyTonight": "Fixture, source inputs, expected outputs and acceptance sequence are ready for handoff.",
+    "actualInteractionStatus": "unrun; no isolated-profile or GUI pass is claimed",
+    "requiredBeforeRun": [
+      "A0 obtains the shared-machine execution window; use jobs=1 if rebuilding.",
+      "Use the verified candidate binary in a separate output directory and record its SHA-256; cb74a768 is a source base, not a new acceptance pass.",
+      "Use a fresh --profile directory plus SAMPAN_INSTANCE scoped to the test; disable Launcher ExplorerMenu and UriProtocol, and do not address PID 5556.",
+      "Capture actual path/where/placeNumber/line/sheet/snippetMatches, DocText.places for documents, and screenshots or logs for each interaction."
+    ],
+    "fixtureDoesNotProvide": [
+      "an executable GUI harness",
+      "a rebuilt candidate binary",
+      "real OCR hits",
+      "proof that repeated line 3 is fixed"
+    ]
+  }
+}
