@@ -175,3 +175,18 @@ early HEAD `102d25b4873f8f185a3522fd7fe930cab91622ac` 当前9个tracked修改、
 ## Git归档提交范围
 
 在E:/My_New/Sampan-Light新建独立归档仓库，分支codex/light-archive-20261216，仅提交权威档案和精选证据，不提交原工作树dirty产品代码、preservation中的branch bundle、源码ZIP或用户索引。Gitee远端同名目标分支查询成功且不存在；GitHub HTTPS查询没有及时返回，已中断该只读查询，不能声称GitHub目标已确认。原始证据中的空行/上游Python空白保留，不因归档改写原件；Git工作区关闭换行转换，入库blob须与COPY-MANIFEST及文件原字节相同。
+
+## 共享来源删除与完整证据保全回执
+
+Pro负责人已确认A16/A20/A36的Pro部分覆盖于E:/My_New/Sampan-Pro/PROJECT-ARCHIVE.md，并指定Light唯一删除owner。Light部分已在本文件覆盖。以下delete_thread逐条返回deleted:true：
+- A16 01a27a2f-7dd3-7652-a16a-f9202e19d99a
+- A20 01a27a3d-5f29-7113-85e1-eb45ce90b3ab
+- A36 01a27a5d-721f-7972-8bf8-6de66113191e
+
+累计真实删除9条，not-found未重复计数。
+
+六个Light证据目录3014个文件、1274586120字节已全部复制到preservation/complete-evidence并逐文件匹配源与副本SHA256。COPY-MANIFEST.json SHA256 ACA888F421853A06F63EF6AAB9C598502D902C3BAC23818530457F100C208438。源文件未删除。完整副本含用户索引，保存在本机忽略目录，不提交或推送。
+
+acrylic dirty 8个文件157578字节、phase4 dirty 39个文件19896488字节已分别保全并核验，manifest分别82F11C6D29613CD12A52D6AE25D8075A0BA61F38487AA2C20AE1EB722DEA580C和C2F874B5B9892E9BDB3A82192DF04CED251FCC41FE9ED0417B87083256DD5E1F。
+
+七个feat refs的bundle只是共享仓库workspace历史保全，未逐个审计为纯Light；bundle及源码ZIP均在本机忽略目录中，不进入归档提交。Pro SearchEngine正文diff及BM25未跟踪测试已由Pro负责人原样复制到E:/My_New/Sampan-Pro/evidence/cross-worktree-bm25；D盘原件均未删改。
