@@ -20,7 +20,7 @@ Light 是本机文件名/路径搜索的轻量缝合产品：借鉴 Everything�
 
 本档案覆盖且已有历史deleted:true记录的9个来源ID：01a27529-e739-7800-a057-843c950436fb、01a272f3-bfea-7b11-9c3a-fcf208f1dea8、01a27738-ca57-7cb3-994e-47cd104c50ce、01a27053-cef9-7a72-b3e5-25090fbcabfe、01a27968-d415-7170-a3fc-40d71a61262f、01a27a30-36d4-7ef3-b9d4-3444e6949f36、01a27a2f-7dd3-7652-a16a-f9202e19d99a、01a27a3d-5f29-7113-85e1-eb45ce90b3ab、01a27a5d-721f-7972-8bf8-6de66113191e。A16/A20/A36已由Pro负责人确认其Pro边界事实也落入E:/My_New/Sampan-Pro/PROJECT-ARCHIVE.md；Light为唯一删除owner。当前重试三条均返回“No Codex thread found”，完整历史分页未列出这些ID；这是无新增删除回执，不重复计数。Pro负责人提供的Pro档案复核值：64,425字节，SHA256 e5d5679b027a808b1cffabc3a248a28b8ce6f4bef783d3ed43f0e16a8c41d151。
 
-A8来源 01a27a42-2bae-75a0-ba2e-c4ceaca0662e，turn 01a27a42-710f-77b2-9dbe-49a065cbe1ff，2026-12-15 23:11:44–23:26:55（北京时间）。本档案现已补入上述静态审查摘要；删除结果需以实际delete_thread回执单独记录。唯一愿景线程01a27c88-7f38-7460-9d9e-72f89d001ca3保留。除愿景和已覆盖来源外，剩余历史中大量为Pro材料；不要按标题误删。Skill来源均不纳入。
+A8来源 01a27a42-2bae-75a0-ba2e-c4ceaca0662e，turn 01a27a42-710f-77b2-9dbe-49a065cbe1ff，2026-12-15 23:11:44–23:26:55（北京时间）。本档案已补入上述静态审查摘要；该来源删除结果见下方实际回执。唯一愿景线程01a27c88-7f38-7460-9d9e-72f89d001ca3保留。除愿景和已覆盖来源外，剩余历史中大量为Pro材料；不要按标题误删。Skill来源均不纳入。
 
 ## 分支、dirty与可复用产物
 
@@ -40,3 +40,5 @@ A8来源 01a27a42-2bae-75a0-ba2e-c4ceaca0662e，turn 01a27a42-710f-77b2-9dbe-49a
 归档提交边界：仅PROJECT-ARCHIVE.md及精选小型证据，不含preservation、用户索引或构建缓存。远端只允许gitee与mine（GitHub HolyMelody/Sampan），禁止origin。愿景线程保持等待用户/后续AI指令。
 
 - A8 01a27a42-2bae-75a0-ba2e-c4ceaca0662e：核心摘要落盘并核实后调用 delete_thread(source=codex)，实际回执 deleted:true（host local），2026-12-16北京时间。
+
+8个 detached worktree（C:/Users/xyh/.codex/worktrees/{0b17,1414,63e5,8619,aa69,bbfb,c627,e936}/WinShunLite-early）均为HEAD 474aefafc7a57607e0b3429ca6d0d30a5033d428，16项dirty清单hash相同（manifest SHA256 7129BD04193FC42DE3C0A15F14280AEC053ADB5147B9370B3B66B8562054D561），但内容混有Light、Pro及共享改动。E盘只证明精确保全其中4项，ChineseForms.cpp/.h、OpenCC README/TSPhrases.txt及其他tracked patch尚无完整逐文件副本证明；不得据相同hash或bundle推断dirty已全保全，也不得回收这些worktree。
