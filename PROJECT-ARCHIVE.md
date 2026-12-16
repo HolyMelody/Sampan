@@ -76,3 +76,8 @@ D盘清理实际0文件/0 bytes。唯一有逐项manifest的D:/Wu/WinShunLite-ea
 本次新增删除C:/Users/xyh/.codex/worktrees/sampan-integrated/Sampan下9组已完整保全的构建/交付副本：build/{search-v03-20261216-a3,search-test-plan,search-gui-plan,search-build-env-diagnosis,search-demo-corpus,search-demo-evidence,search-preview-integration,search-bm25-activation}及dist/search-demo-v01-20261216。共1585文件、471548560 bytes，1636个空目录；每个文件删除前均与E盘副本重新核对长度与SHA256，删除后又核验E盘1585/1585、471548560 bytes仍完全匹配。保留位置为evidence/integrated-worktree/相同相对路径。C盘旧产物路径现已删除，历史执行证据请按该E盘路径读取。源码/dirty/论文/分支工作树均未删；D盘活动Light树未删。没有自动审批拒绝或删除错误。
 
 完整逐文件清单：evidence/cleanup-preflight.json；逐文件真实删除回执：evidence/file-cleanup-receipts.jsonl；目录汇总：evidence/file-cleanup-summary.json。以前“缺统一manifest/尚未删除源证据目录”的状态被本段新核验替代；未列入这9组的源材料继续保留。本次新增删除对话0条，已有8条可直接回读deleted:true回执保持原样，未覆盖来源继续保留。
+
+
+## E盘空间清理回执（2026-12-16）
+
+在逐文件hash与进程占用核验后，清理E盘证据内3组完全同构建副本：onnxruntime.dll、pdfium.dll、Sampan.exe。净删除5个文件、53,258,864 bytes；具体回执 `evidence/e-space-duplicate-deletion-receipts.jsonl`，汇总 `evidence/e-space-duplicate-deletion-summary.json`。可运行分发目录 `evidence/integrated-worktree/dist/search-demo-v01-20261216` 保留这3个文件；构建目录对应副本及`_deps`重复副本清除。其余`.obj`、`.lib`、`.ninja`、源码、论文、日志、Rust/Cargo相关内容未删除。D盘活动Light工作树与共享Git未删除。
