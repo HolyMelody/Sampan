@@ -80,4 +80,9 @@ D盘清理实际0文件/0 bytes。唯一有逐项manifest的D:/Wu/WinShunLite-ea
 
 ## E盘空间清理回执（2026-12-16）
 
-在逐文件hash与进程占用核验后，清理E盘证据内3组完全同构建副本：onnxruntime.dll、pdfium.dll、Sampan.exe。净删除5个文件、53,258,864 bytes；具体回执 `evidence/e-space-duplicate-deletion-receipts.jsonl`，汇总 `evidence/e-space-duplicate-deletion-summary.json`。可运行分发目录 `evidence/integrated-worktree/dist/search-demo-v01-20261216` 保留这3个文件；构建目录对应副本及`_deps`重复副本清除。其余`.obj`、`.lib`、`.ninja`、源码、论文、日志、Rust/Cargo相关内容未删除。D盘活动Light工作树与共享Git未删除。
+在逐文件hash与进程占用核验后，清理E盘证据内3组完全同构建副本：onnxruntime.dll、pdfium.dll、Sampan.exe。净删除5个文件、53,258,864 bytes；具体回执 `evidence/e-space-duplicate-deletion-receipts.jsonl`，汇总 `evidence/e-space-duplicate-deletion-summary.json`。可运行分发目录 `evidence/integrated-worktree/dist/search-demo-v01-20261216` 保留这3个文件；构建目录对应副本及`_deps`重复副本清除。其余编译中间物随后按E盘空间清理批次处理；源码、论文、日志、Rust/Cargo与可运行依赖仍保留。D盘活动Light工作树与共享Git未删除。
+
+
+## E盘可再生编译缓存清理（2026-12-16）
+
+从归档唯一构建树 `evidence/integrated-worktree/build/search-v03-20261216-a3` 删除148个可再生成C++编译中间文件：`.obj` 136,476,053 bytes、`.lib` 115,291,872 bytes，合计251,767,925 bytes。逐文件回执 `evidence/regenerable-object-cleanup.jsonl`，汇总 `evidence/regenerable-object-cleanup-summary.json`。CMakeCache、build.ninja、失败/成功日志、源码/patch、EXE、运行DLL与dist包保留；没有Cargo/Rust文件被触碰。清理前E可用16,055,046,144 bytes，后16,307,064,832 bytes；可用量增长252,018,688 bytes。系统其他活动可能造成读数差异，实际删除量以逐文件回执为准。ARke本轮未使用，未获得可调用入口；实际操作使用Codex Node REPL文件系统和Git CLI。
