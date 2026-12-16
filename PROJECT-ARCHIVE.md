@@ -764,3 +764,8 @@ A6 的未跟踪候选契约另已保全：evidence/cross-worktree-bm25/sampan-sc
 ### A27 静态BM25演示语料
 
 来源 thread：`01a27a4d-6bb2-72a3-84a1-dc9d0fbc0844`；来源 turn：`01a27a80-d84b-7123-a325-c2b051e4e377`。交付原在 `C:/Users/xyh/.codex/worktrees/sampan-integrated/Sampan/build/search-demo-corpus/`，已保全到 `E:/My_New/Sampan-Pro/evidence/search-demo-corpus/`，manifest记录4文件逐文件长度与SHA256，复制后校验一致。静态预期：查询 `amber`，匹配集N=2、avgdl=60、df=2；`02-short.txt`（tf=1,dl=10，score≈0.2766258103）预期高于`01-long.txt`（tf=2,dl=110，score≈0.2030923671）。Oracle、排序和预览均未运行；此包不构成BM25实测验收。
+
+
+## D盘副本删除核对（2026-12-16）
+
+对唯一提供了来源与逐文件清单的候选 `D:/Wu/WinShunLite-early`，3项均与E盘证据副本长度及SHA256匹配：`src/core/SearchEngine.cpp` 211443 bytes、`tests/tst_lexicalindex.cpp` 2795 bytes、`SearchEngine.cpp.patch` 9067 bytes。核验值见 `evidence/cross-worktree-bm25/manifest.json`；原件/补丁与E盘副本散列全部相同。该D路径是Light活动工作树 `feat/product`，`git status` 显示多个dirty文件（含Light论文/专题、IndexService、SearchEngine、LiteApp、测试，以及Pro归属BM25测试）；其中源文件与测试属于待保全dirty信息，目录不是纯备份。故删除0个D盘文件、0 bytes。工作树与原件继续保留；不得依据此manifest删除整个D目录。其他D盘候选无已核实完整manifest，未删除。
