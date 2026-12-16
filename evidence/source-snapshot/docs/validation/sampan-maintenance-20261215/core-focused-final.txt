@@ -1,0 +1,12 @@
+********* Start testing of CoreTest *********
+Config: Using QtTest library 6.10.3, Qt 6.10.3 (x86_64-little_endian-llp64 shared (dynamic) release build; by MSVC 2022), windows 10
+PASS   : CoreTest::initTestCase()
+PASS   : CoreTest::pinyinBasics()
+PASS   : CoreTest::pinyinFind()
+PASS   : CoreTest::pinyinSearch()
+PASS   : CoreTest::homophoneQueriesCoverEarlyPolyphonicCharacters()
+PASS   : CoreTest::homophoneQueries()
+PASS   : CoreTest::indexRevisionTracksSemanticChanges()
+PASS   : CoreTest::cleanupTestCase()
+Totals: 8 passed, 0 failed, 0 skipped, 0 blacklisted, 25ms
+********* Finished testing of CoreTest *********

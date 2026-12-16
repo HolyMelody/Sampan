@@ -1,0 +1,10 @@
+********* Start testing of NamePagingTest *********
+Config: Using QtTest library 6.10.3, Qt 6.10.3 (x86_64-little_endian-llp64 shared (dynamic) release build; by MSVC 2022), windows 10
+PASS   : NamePagingTest::initTestCase()
+PASS   : NamePagingTest::cursorRequiresPresentationOrder()
+PASS   : NamePagingTest::rankedPagesContinueAfterLastHit()
+PASS   : NamePagingTest::pagesMatchWholePresentationOrderForModes()
+PASS   : NamePagingTest::cursorRetainsFullTotalAndTallyAndCanCancel()
+PASS   : NamePagingTest::cleanupTestCase()
+Totals: 6 passed, 0 failed, 0 skipped, 0 blacklisted, 21ms
+********* Finished testing of NamePagingTest *********

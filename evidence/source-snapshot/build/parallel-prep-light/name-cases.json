@@ -1,0 +1,20 @@
+{
+  "kind": "synthetic-contract",
+  "executed": false,
+  "cases": [
+    {"mode":"match","query":"红楼梦","name":"紅樓夢.epub","expected":true},
+    {"mode":"match","query":"紅樓夢","name":"红楼梦.epub","expected":true},
+    {"mode":"rank","query":"红楼梦","names":["紅樓夢.epub","红楼梦.epub"],"first":"红楼梦.epub"},
+    {"mode":"match","query":"红楼梦v2","name":"紅樓夢V2.epub","expected":true},
+    {"mode":"match","query":"redbookv2","name":"RedBookV2.pdf","expected":true},
+    {"mode":"matchPath","query":"图书\\红楼梦","path":"C:\\圖書\\紅樓夢.epub","expected":true},
+    {"mode":"matchPath","query":"图书\\红楼梦","path":"C:\\其他\\圖書紅樓夢.epub","expected":false},
+    {"mode":"match","query":"睡着的猫","name":"睡著的貓.txt","expected":true,"status":"known-failing-before-variant-layer"},
+    {"mode":"match","query":"着","name":"睡著的貓.txt","expected":true,"status":"not-run"},
+    {"mode":"match","query":"著作","name":"著作集.pdf","expected":true},
+    {"mode":"match","query":"干隆","name":"乾隆年間.pdf","expected":false},
+    {"mode":"folder","query":"图书\\明史","path":"C:\\圖書\\明史.pdf","expected":true},
+    {"mode":"folder","query":"图书\\明史","path":"C:\\其他\\圖書目錄明史.pdf","expected":false},
+    {"mode":"exclude-folder","query":"明史 !图书\\","path":"C:\\圖書\\明史.pdf","expected":false}
+  ]
+}

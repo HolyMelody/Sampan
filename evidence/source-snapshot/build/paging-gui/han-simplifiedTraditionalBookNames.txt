@@ -1,0 +1,8 @@
+********* Start testing of CoreTest *********
+Config: Using QtTest library 6.10.3, Qt 6.10.3 (x86_64-little_endian-llp64 shared (dynamic) release build; by MSVC 2022), windows 10
+PASS   : CoreTest::initTestCase()
+FAIL!  : CoreTest::simplifiedTraditionalBookNames() 'NameMatcher(ws::parseQuery(u"睡着的猫"_s)).match(index, index.scan(sleepingCat)) > 0' returned FALSE. ()
+D:\Wu\WinShunLite-early\tests\tst_core.cpp(7114) : failure location
+PASS   : CoreTest::cleanupTestCase()
+Totals: 2 passed, 1 failed, 0 skipped, 0 blacklisted, 56ms
+********* Finished testing of CoreTest *********

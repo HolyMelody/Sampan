@@ -1,0 +1,12 @@
+********* Start testing of LitePagingTest *********
+Config: Using QtTest library 6.10.3, Qt 6.10.3 (x86_64-little_endian-llp64 shared (dynamic) release build; by MSVC 2022), windows 10
+PASS   : LitePagingTest::initTestCase()
+PASS   : LitePagingTest::fourRankOrdersGrowFrom300To600ThroughWheel(match)
+PASS   : LitePagingTest::fourRankOrdersGrowFrom300To600ThroughWheel(newest)
+PASS   : LitePagingTest::fourRankOrdersGrowFrom300To600ThroughWheel(oldest)
+PASS   : LitePagingTest::fourRankOrdersGrowFrom300To600ThroughWheel(most-opened)
+PASS   : LitePagingTest::lateOldAnswerCannotReplaceCurrentQuery()
+PASS   : LitePagingTest::capClosesPagingAndShowsActualCount()
+PASS   : LitePagingTest::cleanupTestCase()
+Totals: 8 passed, 0 failed, 0 skipped, 0 blacklisted, 1916ms
+********* Finished testing of LitePagingTest *********

@@ -1,0 +1,157 @@
+[
+  {
+    "RelativePath": "docs/专题/本地文件搜索.md",
+    "Bytes": 168418,
+    "SHA256": "F1B71BF97C1DA55A14032D732D2CED392652019BF796E6FDB800E86BB5743C12"
+  },
+  {
+    "RelativePath": "docs/专题/稳定性.md",
+    "Bytes": 55290,
+    "SHA256": "EA000B29B6E9F52CECDE0008C38DFA96D29918EF98B796E0C145E2F6AAB75016"
+  },
+  {
+    "RelativePath": "docs/调研/外部问题台账.md",
+    "Bytes": 16449,
+    "SHA256": "A3486DBEB0971D18E571A99CD001F142D6E9B38CD2B3B7B6682F7D716B8F1663"
+  },
+  {
+    "RelativePath": "docs/validation/search-results-handoff-20261214.md",
+    "Bytes": 17878,
+    "SHA256": "D8D704F2A35BE96292DBB3C6E1797D7B10330A1FF35816D0A3DF6D490B9DC595"
+  },
+  {
+    "RelativePath": "docs/validation/search-paging-20261215/README.md",
+    "Bytes": 2725,
+    "SHA256": "55DAE0B72E19AA9EB011E7BE0D6BBBD7CC83DF6A19805D9198D5D89E60E40E5C"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/README.md",
+    "Bytes": 5092,
+    "SHA256": "F823C9BF7A28CDBE4B3B52030CA204A96A95413A2B37D19D0C5EACCFF4F7BD86"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/han-name-regression-before.txt",
+    "Bytes": 596,
+    "SHA256": "148DDC064DF1A02EB384D0FF5445101D2E4B0E4B0317C844E023348BC0B7AB6D"
+  },
+  {
+    "RelativePath": "build/paging-gui/dependency-rebuild-final.txt",
+    "Bytes": 17806,
+    "SHA256": "BC802FBACA832FA0C0FAEE1EC3DE3C638295E511F945AA31D3F6484E664C4039"
+  },
+  {
+    "RelativePath": "build/paging-gui/CMakeCache.txt",
+    "Bytes": 62616,
+    "SHA256": "F9542EA05AC99E06FFA5858B10197D7692CE246CD62816C5F584E7FEE5DC2049"
+  },
+  {
+    "RelativePath": "build/paging-gui/ctest-final.txt",
+    "Bytes": 658,
+    "SHA256": "66644DEC6BECC8B61A0668AAA82F7E88A5F509BBF8743158AADAACD90CCDD7A1"
+  },
+  {
+    "RelativePath": "build/paging-gui/result.txt",
+    "Bytes": 1849,
+    "SHA256": "B2DF149AC389A18BDF811885EF0EE82532B80FD473B55F67AE972401109AC9FA"
+  },
+  {
+    "RelativePath": "build/paging-gui/han-simplifiedTraditionalBookNames.txt",
+    "Bytes": 596,
+    "SHA256": "148DDC064DF1A02EB384D0FF5445101D2E4B0E4B0317C844E023348BC0B7AB6D"
+  },
+  {
+    "RelativePath": "build/parallel-prep-light/verify-han.ps1",
+    "Bytes": 2177,
+    "SHA256": "9735D8B83F96501421C9542A4A736ACBFC57E5E580A7575C3A7088BA4F999EF8"
+  },
+  {
+    "RelativePath": "build/paging-gui/Sampan.exe",
+    "Bytes": 4255744,
+    "SHA256": "1F869DCE3FC631699ADE90A93211FDF005A2477F5D42EEC41737BE4633B0E366"
+  },
+  {
+    "RelativePath": "docs/validation/search-paging-20261215/cap-status.jpg",
+    "Bytes": 4259,
+    "SHA256": "D7EDAD9613B6F80C51484B54E4A62E1876DD1828B8E491692FD6CE1E4BDDEC4E"
+  },
+  {
+    "RelativePath": "docs/validation/search-paging-20261215/ctest.txt",
+    "Bytes": 457,
+    "SHA256": "2F8CE323273C61E7946C29C709B2B87FBDE4BE585CE376A695101E24C9AFF7D5"
+  },
+  {
+    "RelativePath": "docs/validation/search-paging-20261215/litepaging.txt",
+    "Bytes": 832,
+    "SHA256": "3CE97174435617F552DA78542FBBC9F1766235F031C432DD8692C5561F1074D5"
+  },
+  {
+    "RelativePath": "docs/validation/search-paging-20261215/searchpresentation.txt",
+    "Bytes": 1547,
+    "SHA256": "76405EF25A1C8F4D7E9623E28A8303F0CACA6990C342496F09435DB365828B50"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/cap-current.jpg",
+    "Bytes": 37089,
+    "SHA256": "433BF69A75AB28F2CA1D1A6DAE94D969EFC29B2859C6018CC6E3BEBF00874A68"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/cli-regression-before.txt",
+    "Bytes": 582,
+    "SHA256": "CA592B5A44A970640026A5D9510C472C92A44155613704351D3B07AA28F4C78C"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/core-focused-final.txt",
+    "Bytes": 632,
+    "SHA256": "0110DD619ABAE6936CD2B4906B6540E790B7E6C2D79BC1DAE6C019D38EAB268C"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/ctest-final.txt",
+    "Bytes": 658,
+    "SHA256": "66644DEC6BECC8B61A0668AAA82F7E88A5F509BBF8743158AADAACD90CCDD7A1"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/tst_hhsearch-final.txt",
+    "Bytes": 725,
+    "SHA256": "7DA34A10ECBE806742695B9BD455B3F361D7CF28DE51336DDFCE751038B3F713"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/tst_litecli-final.txt",
+    "Bytes": 739,
+    "SHA256": "BC9A14974EB8F6E6539B6510F0ED085A4AE6EE6ADFC5F70BA7F246EAB88CD184"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/tst_litepaging-final.txt",
+    "Bytes": 1061,
+    "SHA256": "20A2AC8D5BB45C68637AB7F19D3068DF3F296D3310AAA538C929132C45CA27C5"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/tst_namepaging-final.txt",
+    "Bytes": 648,
+    "SHA256": "CE4A22DA83AB1C28318C6425A512494A1261CC7533E831178F239F6EC5AC806F"
+  },
+  {
+    "RelativePath": "docs/validation/sampan-maintenance-20261215/tst_searchpresentation-final.txt",
+    "Bytes": 1546,
+    "SHA256": "200CF7DEDBC0C179D3F8242AB42CDED878EB725DD18A25C680CBDA3B4F8B769F"
+  },
+  {
+    "RelativePath": "build/parallel-prep-light/name-cases.json",
+    "Bytes": 1435,
+    "SHA256": "6714DB1EBC9B65FEF6DD7BC52A41811B53AE42D8618919206D6EB29B1D1F74A8"
+  },
+  {
+    "RelativePath": "build/parallel-prep-light/README.md",
+    "Bytes": 1221,
+    "SHA256": "A698E86C388FD0C3353D3E6E27893F85C5F1676027A925237B0E6859F2C20FDA"
+  },
+  {
+    "RelativePath": "build/parallel-prep-light/opencc-upstream/common.py",
+    "Bytes": 6191,
+    "SHA256": "9F467C0AA1E1F44B0CCFB3C0170A873AF1043BEA7342C733F4ED61B3B5D8EAE5"
+  },
+  {
+    "RelativePath": "build/parallel-prep-light/opencc-upstream/reverse.py",
+    "Bytes": 274,
+    "SHA256": "2F1CDFFF49F3AF85E9F1F88FA92BE936B21E83AC3EC72D0FFCA214B49630BEC9"
+  }
+]

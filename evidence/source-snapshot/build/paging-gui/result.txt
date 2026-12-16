@@ -1,0 +1,19 @@
+********* Start testing of SearchPresentationTest *********
+Config: Using QtTest library 6.10.3, Qt 6.10.3 (x86_64-little_endian-llp64 shared (dynamic) release build; by MSVC 2022), windows 10
+PASS   : SearchPresentationTest::initTestCase()
+PASS   : SearchPresentationTest::allScopeNameSortComparesPlacesWithFiles()
+PASS   : SearchPresentationTest::keywordOnlyPlaceGivesWayToNameMatchedFiles()
+PASS   : SearchPresentationTest::pagedNameSearchDropsAppDuplicatesOnLaterPages()
+PASS   : SearchPresentationTest::oneShotOrderReportsTruncation()
+PASS   : SearchPresentationTest::rankOrderGrowsLimitAndAnswersPrefixes()
+PASS   : SearchPresentationTest::rankOrderGrowPageGoesStaleOnSnapshotChange()
+FAIL!  : SearchPresentationTest::rankGrowPagesByNewestAndOldest() Compared values are not the same
+   Actual   (order.at(0))                  : "C:\\tn0.txt"
+   Expected (QStringLiteral("C:\\tn2.txt")): "C:\\tn2.txt"
+D:\Wu\WinShunLite-early\tests\tst_searchpresentation.cpp(632) : failure location
+PASS   : SearchPresentationTest::rankGrowInAllScopeCountsUniqueRows()
+QWARN  : SearchPresentationTest::openCountResortKeepsShownRowsInOrder() WinShun: a name search took 522 ms (522 queued behind the one before, 0 for the index, 0 finding names, 0 asking the disk about recent items and favorites, 0 names that sound the same, 0 listing the open windows, 0 the rest; its parallel loops waited 0 for their turn and 0 for the pool's threads; ended at: done; running now in all of WinShun: 1 name searches, 0 content scans; Windows' memory 83% in use, 31 page faults in all of WinShun meanwhile)
+PASS   : SearchPresentationTest::openCountResortKeepsShownRowsInOrder()
+PASS   : SearchPresentationTest::cleanupTestCase()
+Totals: 10 passed, 1 failed, 0 skipped, 0 blacklisted, 5271ms
+********* Finished testing of SearchPresentationTest *********
