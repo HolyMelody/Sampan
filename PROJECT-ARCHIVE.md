@@ -759,3 +759,8 @@ A6 的未跟踪候选契约另已保全：evidence/cross-worktree-bm25/sampan-sc
 ### A34 ReadingLedger PG-19 run sheet
 
 来源 thread：01a27a5d-0a22-72a0-af31-0c0ceb68623d；cwd 为 Light 工作区 `D:/Wu/WinShunLite-early`，内容归 Pro。关键 turns：`01a27a5d-2a64-7c61-a179-2a76992b35f3`、`01a27a6e-d78c-7f50-becf-ca9be36cdfdb`。来源只整理 PG-19/new-host run sheet，没有真实 validator、MCP、索引、构建、测试或 GUI 运行。历史 `tst_readingledger` 1/1 是单元测试证据，不能代替 PG-19 或新宿主恢复验收。证据索引：`C:/Users/xyh/.codex/worktrees/sampan-reading-ledger/docs/validation/ai-search/reading-ledger-pg19-ready.md`、`C:/Users/xyh/.codex/worktrees/sampan-reading-ledger/build/reading-ledger/Testing/Temporary/LastTest.log`；PG-19语料：`C:/Users/xyh/.codex/worktrees/ai-search/Sampan/build/ai-search/real-library/pg19-sample/books`，历史统计193 TXT、82,710,204 bytes。执行步骤、响应断言与隔离要求见来源 turns；语料与恢复均未在本轮验证。
+
+
+### A27 静态BM25演示语料
+
+来源 thread：`01a27a4d-6bb2-72a3-84a1-dc9d0fbc0844`；来源 turn：`01a27a80-d84b-7123-a325-c2b051e4e377`。交付原在 `C:/Users/xyh/.codex/worktrees/sampan-integrated/Sampan/build/search-demo-corpus/`，已保全到 `E:/My_New/Sampan-Pro/evidence/search-demo-corpus/`，manifest记录4文件逐文件长度与SHA256，复制后校验一致。静态预期：查询 `amber`，匹配集N=2、avgdl=60、df=2；`02-short.txt`（tf=1,dl=10，score≈0.2766258103）预期高于`01-long.txt`（tf=2,dl=110，score≈0.2030923671）。Oracle、排序和预览均未运行；此包不构成BM25实测验收。
