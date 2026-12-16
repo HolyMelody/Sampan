@@ -69,3 +69,10 @@ A10 01a27a30-8136-7673-a78f-4aa5805762f0全部1turn/29items已读，审阅JSON�
 剩余12条先前被分类Light侧静态来源，现须按双方内容进一步核对，不能仅凭cwd认定排除：A7 01a27a2d-2201-70b0-9ecd-0908aeaa62d9、A11 01a27a2f-fab9-7593-b3e2-d63e32b9872f、A14 01a27a30-f4cb-7212-bfc5-2510bb33e687、A17 01a27a38-150d-7592-974e-f81fc4676dd0、A18 01a27a38-5106-7d30-bb3b-26994182795d、A19 01a27a38-6f0a-7b93-813f-bd14be966245、A24 01a27a40-1416-7991-b988-76d5ff908de3、A25 01a27a4a-3189-7a83-9c7a-03213975561b、A28 01a27a49-92ae-7b11-b866-96920732018d、A31 01a27a53-a517-7992-a85e-23ec1a6c89f1、A32 01a27a53-f935-7300-83cf-c99d2b17db61、A33 01a27a58-5559-7451-abf6-9baec1982696（历史429未形成结论）。A8 01a27a42-2bae-75a0-ba2e-c4ceaca0662e尚无对应新审阅交付。项目专属辅助对话和混合Music来源也未完成全量清理；Skill不处理。未覆盖来源保持原状。
 
 D盘清理实际0文件/0 bytes。唯一有逐项manifest的D:/Wu/WinShunLite-early是活动Light工作树，并含论文/源文件dirty，不属于纯备份，按用户最新规则保留。其他D盘纯备份候选没有完整已核验manifest，不删除。E:/tmp-work历史报告顶层为空，本轮没有删除。没有审批拒绝记录；残留原因是未完成完整迁移/纯副本证明与跨产品归属，不是工具批准失败。
+
+
+## 最新冗余副本清理回执（2026-12-16）
+
+本次新增删除C:/Users/xyh/.codex/worktrees/sampan-integrated/Sampan下9组已完整保全的构建/交付副本：build/{search-v03-20261216-a3,search-test-plan,search-gui-plan,search-build-env-diagnosis,search-demo-corpus,search-demo-evidence,search-preview-integration,search-bm25-activation}及dist/search-demo-v01-20261216。共1585文件、471548560 bytes，1636个空目录；每个文件删除前均与E盘副本重新核对长度与SHA256，删除后又核验E盘1585/1585、471548560 bytes仍完全匹配。保留位置为evidence/integrated-worktree/相同相对路径。C盘旧产物路径现已删除，历史执行证据请按该E盘路径读取。源码/dirty/论文/分支工作树均未删；D盘活动Light树未删。没有自动审批拒绝或删除错误。
+
+完整逐文件清单：evidence/cleanup-preflight.json；逐文件真实删除回执：evidence/file-cleanup-receipts.jsonl；目录汇总：evidence/file-cleanup-summary.json。以前“缺统一manifest/尚未删除源证据目录”的状态被本段新核验替代；未列入这9组的源材料继续保留。本次新增删除对话0条，已有8条可直接回读deleted:true回执保持原样，未覆盖来源继续保留。
